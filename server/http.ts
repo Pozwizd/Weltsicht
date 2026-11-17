@@ -127,6 +127,11 @@ export function createApi(runtime: Runtime) {
         await runtime.deleteFragment(parts[2]);
         return send(response, 200, { ok: true });
       }
+      if (parts[1] === 'workflows' && parts.length === 3 && request.method === 'DELETE') {
+        await readBody(request);
+        await runtime.deleteWorkflow(parts[2]);
+        return send(response, 200, { ok: true });
+      }
       if (parts[1] === 'workflows' && parts.length === 3 && request.method === 'PUT') {
         const data = await body(request);
         let workflow;

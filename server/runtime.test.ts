@@ -14,7 +14,7 @@ import {
   validateWorkflow,
 } from '../shared/workflow.js';
 import type { RunState } from '../shared/workflow.js';
-import { ApiError, openRuntime } from './runtime.js';
+import { ApiError, openRuntime, WorkflowDoc, WorkspaceDoc } from './runtime.js';
 import { createApi } from './http.js';
 
 async function database(t: TestContext) {
@@ -213,3 +213,85 @@ test('HTTP API persists graphs and streams committed execution state', { timeout
     await runtime.close();
   }
 });
+
+test(
+  'migrates legacy WorkspaceDoc.workflows into WorkflowDoc family on reopen',
+  { timeout: 15000 },
+  async (t) => {
+    const path = await database(t);
+    let runtime = await openRuntime(path);
+    const legacyGraph = templateDiagram('starter');
+    try {
+      await runtime.harness.commit(async (tx) => {
+        const workspace = await tx.doc(WorkspaceDoc);
+        workspace.workflows.push({ workflow: legacyGraph, revision: 2, updatedAt: 123456 });
+      }, BACKGROUND_CONTEXT);
+    } finally {
+      await runtime.close();
+    }
+    runtime = await openRuntime(path);
+    try {
+      const workflows = await runtime.list();
+      assert.equal(workflows.length, 1);
+      assert.equal(workflows[0].workflow.id, legacyGraph.id);
+      assert.equal(workflows[0].revision, 2);
+      const workspace = await runtime.harness.snapshot(WorkspaceDoc, BACKGROUND_CONTEXT);
+      assert.equal(workspace?.workflows.length, 0);
+      assert.equal(workspace?.workflowIndex?.length, 1);
+      const doc = await runtime.harness.snapshot(WorkflowDoc, legacyGraph.id, BACKGROUND_CONTEXT);
+      assert.equal(doc?.workflow.title, legacyGraph.title);
+      const run = await settle(runtime, await runtime.start(legacyGraph.id, 2, 'После миграции', 'migrated'));
+      assert.equal(run.status, 'completed');
+    } finally {
+      await runtime.close();
+    }
+  },
+);
+
+test(
+  'DELETE /api/workflows/:id retires idle workflows, allows re-saving, and rejects active runs with 409',
+  { timeout: 15000 },
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
+    const server = createApi(runtime);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No address');
+    const base = `http://127.0.0.1:${address.port}/api`;
+    try {
+      const graph = emptyDiagram();
+      graph.nodes = [makeNode('input', 0, 0), makeNode('wait', 300, 0), makeNode('output', 600, 0)];
+      graph.nodes[1].config.seconds = 60;
+      graph.links = [
+        makeLink(graph.nodes[0].id, graph.nodes[1].id),
+        makeLink(graph.nodes[1].id, graph.nodes[2].id),
+      ];
+      await runtime.save(graph, 0);
+      const started = await runtime.start(graph.id, 1, 'Активное ожидание', 'active-delete');
+      for (let i = 0; i < 100; i++) {
+        if ((await runtime.run(started.id)).steps.some((s) => s.status === 'waiting')) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const blocked = await fetch(`${base}/workflows/${graph.id}`, { method: 'DELETE' });
+      assert.equal(blocked.status, 409);
+      const stopped = await fetch(`${base}/runs/${started.id}/stop`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      });
+      assert.equal(stopped.status, 200);
+      await settle(runtime, started);
+      const deleted = await fetch(`${base}/workflows/${graph.id}`, { method: 'DELETE' });
+      assert.equal(deleted.status, 200);
+      assert.equal((await runtime.list()).length, 0);
+      const missing = await fetch(`${base}/workflows/${graph.id}`, { method: 'DELETE' });
+      assert.equal(missing.status, 200);
+      const resaved = await runtime.save(graph, 0);
+      assert.equal(resaved.revision, 1);
+      assert.equal((await runtime.list()).length, 1);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      await runtime.close();
+    }
+  },
+);

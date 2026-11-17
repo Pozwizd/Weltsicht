@@ -8,6 +8,7 @@ import {
   configure,
   createRegistry,
   defineDoc,
+  defineDocFamily,
   defineExtension,
   defineTask,
   Harness,
@@ -36,13 +37,37 @@ type RunRef = {
   parentRunId?: string;
   restartNodeId?: string;
 };
-type WorkspaceState = { workflows: SavedWorkflow[]; runs: RunRef[]; fragments?: WorkflowFragment[] };
+type WorkflowIndexItem = {
+  id: string;
+  title: string;
+  nodeCount: number;
+  revision: number;
+  updatedAt: number;
+};
+type WorkspaceState = {
+  workflows: SavedWorkflow[];
+  workflowIndex?: WorkflowIndexItem[];
+  runs: RunRef[];
+  fragments?: WorkflowFragment[];
+};
 export const WorkspaceDoc = defineDoc<WorkspaceState>({
   kind: 'weltsicht.workspace',
   version: 1,
   scope: 'session',
-  initial: () => ({ workflows: [], runs: [] }),
-  checkpointWhen: () => true,
+  initial: () => ({ workflows: [], workflowIndex: [], runs: [] }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 25,
+});
+export const WorkflowDoc = defineDocFamily<SavedWorkflow, string>({
+  kind: 'weltsicht.workflow',
+  version: 1,
+  scope: 'session',
+  family: true,
+  initial: (id) => ({
+    workflow: { version: 3, id, title: '', nodes: [], links: [] },
+    revision: 0,
+    updatedAt: 0,
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 10,
 });
 export const RunDoc = defineDoc<RunState>({
   kind: 'weltsicht.run',
@@ -330,7 +355,30 @@ export async function openRuntime(database: string, injectedModels?: Models) {
     context,
   );
   await harness.commit(async (tx) => {
-    await tx.doc(WorkspaceDoc);
+    const state = await tx.doc(WorkspaceDoc);
+    state.workflowIndex ??= [];
+    if (state.workflows.length > 0) {
+      for (const legacy of state.workflows) {
+        const parsed = parseDiagram(legacy.workflow);
+        const saved: SavedWorkflow = {
+          workflow: parsed,
+          revision: legacy.revision,
+          updatedAt: legacy.updatedAt,
+        };
+        const doc = await tx.doc(WorkflowDoc, parsed.id, parsed.id);
+        Object.assign(doc, saved);
+        if (!state.workflowIndex.some((item) => item.id === parsed.id)) {
+          state.workflowIndex.push({
+            id: parsed.id,
+            title: parsed.title,
+            nodeCount: parsed.nodes.length,
+            revision: saved.revision,
+            updatedAt: saved.updatedAt,
+          });
+        }
+      }
+      state.workflows = [];
+    }
   }, context);
   harness.resume();
   const workspace = async () => (await harness.snapshot(WorkspaceDoc, context))!;
@@ -380,24 +428,51 @@ export async function openRuntime(database: string, injectedModels?: Models) {
         state.fragments = (state.fragments ?? []).filter((fragment) => fragment.id !== id);
       }, context);
     },
-    list: async () =>
-      (await workspace()).workflows.map((saved) => ({ ...saved, workflow: parseDiagram(saved.workflow) })),
+    list: async (): Promise<SavedWorkflow[]> => {
+      const index = (await workspace()).workflowIndex ?? [];
+      const docs = await Promise.all(index.map((item) => harness.snapshot(WorkflowDoc, item.id, context)));
+      return docs.flatMap((doc) => (doc ? [structuredClone(doc) as SavedWorkflow] : []));
+    },
     save: async (workflow: Diagram, expectedRevision: number): Promise<SavedWorkflow> => {
       workflow = parseDiagram(workflow);
       let saved!: SavedWorkflow;
       await harness.commit(async (tx) => {
         const state = await tx.doc(WorkspaceDoc);
-        const previous = state.workflows.find((w) => w.workflow.id === workflow.id);
+        state.workflowIndex ??= [];
+        const previous = state.workflowIndex.find((w) => w.id === workflow.id);
         if ((previous?.revision ?? 0) !== expectedRevision)
           throw new ApiError(
             409,
             'Граф изменён в другой вкладке. Откройте сохранённую версию или экспортируйте свой черновик.',
           );
         saved = { workflow, revision: expectedRevision + 1, updatedAt: Date.now() };
-        if (previous) state.workflows[state.workflows.indexOf(previous)] = saved;
-        else state.workflows.push(saved);
+        const doc = await tx.doc(WorkflowDoc, workflow.id, workflow.id);
+        Object.assign(doc, saved);
+        const entry: WorkflowIndexItem = {
+          id: workflow.id,
+          title: workflow.title,
+          nodeCount: workflow.nodes.length,
+          revision: saved.revision,
+          updatedAt: saved.updatedAt,
+        };
+        if (previous) state.workflowIndex[state.workflowIndex.indexOf(previous)] = entry;
+        else state.workflowIndex.push(entry);
       }, context);
       return saved;
+    },
+    deleteWorkflow: async (id: string): Promise<void> => {
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.workflowIndex ??= [];
+        if (!state.workflowIndex.some((item) => item.id === id)) return;
+        for (const ref of state.runs.filter((item) => item.workflowId === id)) {
+          const run = await tx.doc(RunDoc, ref.conversationId);
+          if (run.status === 'running' || run.status === 'waiting')
+            throw new ApiError(409, 'Сначала остановите активный запуск этого графа.');
+        }
+        state.workflowIndex = state.workflowIndex.filter((item) => item.id !== id);
+        await tx.retireDoc(WorkflowDoc, id);
+      }, context);
     },
     start: async (
       workflowId: string,
@@ -410,6 +485,7 @@ export async function openRuntime(database: string, injectedModels?: Models) {
       let ref!: RunRef;
       await harness.commit(async (tx) => {
         const state = await tx.doc(WorkspaceDoc);
+        state.workflowIndex ??= [];
         const existing = state.runs.find((r) => r.workflowId === workflowId && r.requestId === requestId);
         if (existing) {
           if (
@@ -422,8 +498,11 @@ export async function openRuntime(database: string, injectedModels?: Models) {
           ref = { ...existing };
           return;
         }
-        const saved = state.workflows.find((w) => w.workflow.id === workflowId);
-        if (!saved) throw new ApiError(404, 'Сначала сохраните граф.');
+        const indexed = state.workflowIndex.find((w) => w.id === workflowId);
+        if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
+        if (indexed.revision !== revision)
+          throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+        const saved = await tx.doc(WorkflowDoc, workflowId, workflowId);
         if (saved.revision !== revision)
           throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
         const graph = parseDiagram(saved.workflow);
@@ -488,6 +567,15 @@ export async function openRuntime(database: string, injectedModels?: Models) {
           ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
         });
         state.runs.push(ref);
+        const workflowRuns = state.runs.filter((item) => item.workflowId === workflowId);
+        if (workflowRuns.length > 200) {
+          const drop = new Set<string>();
+          for (const old of workflowRuns.slice(0, workflowRuns.length - 200)) {
+            const oldRun = await tx.doc(RunDoc, old.conversationId);
+            if (!['running', 'waiting'].includes(oldRun.status)) drop.add(old.id);
+          }
+          if (drop.size) state.runs = state.runs.filter((item) => !drop.has(item.id));
+        }
       }, context);
       harness.resume();
       return (await harness.snapshot(RunDoc, ref.conversationId, context))!;

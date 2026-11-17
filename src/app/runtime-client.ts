@@ -21,6 +21,7 @@ export const runtimeApi = {
       method: 'PUT',
       body: JSON.stringify({ workflow, revision }),
     }),
+  deleteWorkflow: (id: string) => api(`/workflows/${id}`, { method: 'DELETE' }),
   start: (id: string, revision: number, input: string, requestId: string) =>
     api<RunState>(`/workflows/${id}/runs`, {
       method: 'POST',
