@@ -12,8 +12,9 @@ import {
   defineExtension,
   defineTask,
   Harness,
+  LiveDoc,
 } from '@earendil-works/pi-durable';
-import type { ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { ConversationId, LiveState, TaskId, Tx } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { interpolate, validateWorkflow, parseDiagram } from '../shared/workflow.js';
 import type { CanvasNode, Diagram, RunState, RuntimeHealth, SavedWorkflow } from '../shared/workflow.js';
@@ -123,6 +124,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
       if (node.type === 'agent') {
         await runtime.commit(async (tx) => {
           const child = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
+          await tx.doc(LiveDoc, child.id);
           await configure(tx, child.id, {
             model: { provider: node.config.provider, modelId: node.config.model },
             instructions:
@@ -163,17 +165,63 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
       await runtime.commit((tx) => completeNode(tx, runtime.conversationId, task.id, result), ctx);
     },
     agent: async (task, runtime, ctx) => {
-      const child = await runtime.conversation(task.state.checkpoint.conversationId, ctx);
+      const childId = task.state.checkpoint.conversationId;
+      const child = await runtime.conversation(childId, ctx);
       if (!child) throw new Error('Не найдена сохранённая сессия AI-узла.');
-      const submission = await child.submit(
-        {
-          type: 'input',
-          content: interpolate(task.input.node.config.prompt, task.input.values),
-          requestId: `node-${task.id}`,
-        },
-        ctx,
-      );
-      const settled = await submission.wait(ctx);
+      const liveWatch = await runtime.watchDoc(LiveDoc, childId, ctx);
+      let stopped = false;
+      let lastText = '';
+      let pendingCommit: Promise<void> = Promise.resolve();
+      const extractText = (live: Readonly<LiveState> | null | undefined) => {
+        const content = live?.generation?.message?.content;
+        if (!Array.isArray(content)) return '';
+        return content
+          .filter(
+            (part): part is { type: 'text'; text: string } =>
+              typeof part === 'object' &&
+              part !== null &&
+              part['type'] === 'text' &&
+              typeof part['text'] === 'string',
+          )
+          .map((part) => part.text)
+          .join('\n')
+          .slice(0, 100000);
+      };
+      const pushPartial = (partial: string) => {
+        if (!partial || partial === lastText || stopped || runtime.signal.aborted) return;
+        lastText = partial;
+        pendingCommit = pendingCommit
+          .then(async () => {
+            if (stopped || runtime.signal.aborted) return;
+            await runtime.commit(async (tx) => {
+              const run = await tx.doc(RunDoc, runtime.conversationId);
+              const step = run.steps.find((s) => s.id === String(task.id));
+              if (step && step.status === 'running') step.output = partial;
+              return undefined;
+            }, ctx);
+          })
+          .catch(() => undefined);
+      };
+      liveWatch?.start(async (live) => {
+        pushPartial(extractText(live));
+      });
+      const settled = await (async () => {
+        try {
+          const submission = await child.submit(
+            {
+              type: 'input',
+              content: interpolate(task.input.node.config.prompt, task.input.values),
+              requestId: `node-${task.id}`,
+            },
+            ctx,
+          );
+          return await submission.wait(ctx);
+        } finally {
+          stopped = true;
+          await liveWatch?.stop();
+          await pendingCommit;
+        }
+      })();
       await runtime.commit(async (tx) => {
         if (settled.status !== 'done' || settled.type !== 'input') {
           const reason =

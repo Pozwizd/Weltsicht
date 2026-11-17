@@ -344,3 +344,135 @@ test(
     }
   },
 );
+
+test(
+  'executes independent branches in parallel and cancels siblings fail-fast on branch failure',
+  { timeout: 15000 },
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
+    try {
+      const parallel = emptyDiagram();
+      parallel.nodes = [
+        makeNode('input', 0, 0),
+        makeNode('wait', 200, 0, 'Ветвь 1'),
+        makeNode('wait', 200, 120, 'Ветвь 2'),
+        makeNode('wait', 200, 240, 'Ветвь 3'),
+        makeNode('collect', 500, 120),
+        makeNode('output', 800, 120),
+      ];
+      for (const index of [1, 2, 3]) parallel.nodes[index].config.seconds = 0.35;
+      parallel.links = [
+        makeLink(parallel.nodes[0].id, parallel.nodes[1].id),
+        makeLink(parallel.nodes[0].id, parallel.nodes[2].id),
+        makeLink(parallel.nodes[0].id, parallel.nodes[3].id),
+        makeLink(parallel.nodes[1].id, parallel.nodes[4].id, 'default', 'items'),
+        makeLink(parallel.nodes[2].id, parallel.nodes[4].id, 'default', 'items'),
+        makeLink(parallel.nodes[3].id, parallel.nodes[4].id, 'default', 'items'),
+        makeLink(parallel.nodes[4].id, parallel.nodes[5].id),
+      ];
+      await runtime.save(parallel, 0);
+      const startedAt = Date.now();
+      const started = await runtime.start(parallel.id, 1, 'Параллельный тест', 'parallel-waits');
+      let allWaiting = false;
+      for (let i = 0; i < 100; i++) {
+        const snapshot = await runtime.run(started.id);
+        if (snapshot.steps.filter((step) => step.type === 'wait' && step.status === 'waiting').length === 3) {
+          allWaiting = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      assert.ok(allWaiting, 'all three wait branches should enter waiting simultaneously');
+      const finished = await settled(runtime, started);
+      assert.equal(finished.status, 'completed', finished.error);
+      assert.equal(finished.steps.find((step) => step.type === 'collect')?.inputs?.length, 3);
+      assert.ok(Date.now() - startedAt < 950);
+    } finally {
+      await runtime.close();
+    }
+
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    faux.setResponses([() => fauxAssistantMessage('')]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const failRuntime = await openRuntime(await database(t), models);
+    try {
+      const failing = emptyDiagram();
+      failing.nodes = [
+        makeNode('input', 0, 0),
+        makeNode('wait', 200, 0, 'Долгое ожидание'),
+        makeNode('agent', 200, 150, 'Пустой ответ'),
+        makeNode('collect', 500, 80),
+        makeNode('output', 800, 80),
+      ];
+      failing.nodes[1].config.seconds = 60;
+      failing.links = [
+        makeLink(failing.nodes[0].id, failing.nodes[1].id),
+        makeLink(failing.nodes[0].id, failing.nodes[2].id),
+        makeLink(failing.nodes[1].id, failing.nodes[3].id, 'default', 'items'),
+        makeLink(failing.nodes[2].id, failing.nodes[3].id, 'default', 'items'),
+        makeLink(failing.nodes[3].id, failing.nodes[4].id),
+      ];
+      await failRuntime.save(failing, 0);
+      const startedAt = Date.now();
+      const failed = await settled(
+        failRuntime,
+        await failRuntime.start(failing.id, 1, 'Сбой одной ветви', 'parallel-failfast'),
+      );
+      assert.equal(failed.status, 'failed');
+      assert.match(failed.error, /без текстового ответа/);
+      assert.equal(failed.steps.find((step) => step.type === 'wait')?.status, 'aborted');
+      assert.equal(failed.steps.find((step) => step.type === 'agent')?.status, 'failed');
+      assert.ok(Date.now() - startedAt < 3000);
+    } finally {
+      await failRuntime.close();
+    }
+  },
+);
+
+test(
+  'streams partial AI node output to RunDoc while generation is running',
+  { timeout: 15000 },
+  async (t) => {
+    const longAnswer = Array.from({ length: 40 }, (_, i) => `фрагмент-${i + 1}`).join(' ');
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 40 });
+    faux.setResponses([() => fauxAssistantMessage(longAnswer)]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const runtime = await openRuntime(await database(t), models);
+    try {
+      const graph = emptyDiagram();
+      graph.nodes = [
+        makeNode('input', 0, 0),
+        makeNode('agent', 300, 0, 'Аналитик'),
+        makeNode('output', 600, 0),
+      ];
+      graph.links = [
+        makeLink(graph.nodes[0].id, graph.nodes[1].id),
+        makeLink(graph.nodes[1].id, graph.nodes[2].id),
+      ];
+      await runtime.save(graph, 0);
+      const started = await runtime.start(graph.id, 1, 'Стриминг ответа', 'stream-test');
+      const watch = await runtime.watch(started.id);
+      const partials: string[] = [];
+      watch.start(async (value) => {
+        const agentStep = value?.steps.find((step) => step.type === 'agent');
+        if (agentStep?.status === 'running' && agentStep.output) partials.push(agentStep.output);
+      });
+      try {
+        const run = await settled(runtime, started);
+        assert.equal(run.status, 'completed', run.error);
+        assert.equal(run.output, longAnswer);
+        assert.ok(partials.length > 0, 'expected at least one intermediate partial output');
+        assert.ok(
+          partials.some((text) => text.length < longAnswer.length),
+          'expected streamed partial text before final answer',
+        );
+      } finally {
+        await watch.stop();
+      }
+    } finally {
+      await runtime.close();
+    }
+  },
+);

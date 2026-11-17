@@ -215,3 +215,33 @@ test('works on a narrow touch screen with node configuration and execution', asy
   await page.screenshot({ path: testInfo.outputPath('mobile-thinking.png') });
   await context.close();
 });
+
+test('deletes a saved workflow from the library and undoes node type changes atomically', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const title = `Удаляемый ${Date.now()}`;
+  await page.getByRole('button', { name: 'Структуры', exact: true }).click();
+  await page.getByRole('button', { name: 'Разбор по условию', exact: false }).click();
+  await page.getByRole('textbox', { name: 'Название графа' }).fill(title);
+  await page.getByRole('textbox', { name: 'Название графа' }).press('Enter');
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+  await page.getByRole('button', { name: /^Мои графы/ }).click();
+  const savedItem = page.locator('.saved-graph-item').filter({ hasText: title });
+  await expect(savedItem).toHaveCount(1);
+  await savedItem.getByRole('button', { name: 'Удалить граф', exact: true }).click();
+  await expect(savedItem).toHaveCount(0);
+  await expect(page.locator('.element')).toHaveCount(4);
+  await expect(page.locator('.save-graph')).toContainText('Сохранить');
+
+  await page.locator('.element[data-type="condition"]').click();
+  const typeSelect = page.getByRole('combobox', { name: 'Тип узла' });
+  await typeSelect.selectOption('output');
+  await expect(page.locator('.element[data-type="condition"]')).toHaveCount(0);
+  await expect(page.locator('.link')).toHaveCount(1);
+  await page.locator('.canvas').click({ position: { x: 20, y: 20 } });
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.element[data-type="condition"]')).toHaveCount(1);
+  await expect(page.locator('.link')).toHaveCount(3);
+});

@@ -9,9 +9,10 @@ type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact 
 type Ledger = { edges: Record<string, EdgeValue>; done: string[]; count: number };
 type Input = { graph: Diagram; input: string; reused: RunStep[] };
 type NodeResult = { output: string; context: string; branch: string };
+type ChildWait = { child: TaskId<NodeResult>; nodeId: string; inputs: Artifact[] };
 type Phase =
   | (Ledger & { phase: 'dispatch' })
-  | (Ledger & { phase: 'result'; child: TaskId<NodeResult>; nodeId: string; inputs: Artifact[] })
+  | (Ledger & { phase: 'result'; children: ChildWait[] })
   | (Ledger & { phase: 'human'; nodeId: string; stepId: string; inputs: Artifact[]; values: Values });
 
 function route(
@@ -114,7 +115,29 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
   };
   return defineTask<Input, Phase, string>({
     name: 'weltsicht.graph-with-ports',
-    version: 1,
+    version: 2,
+    migrate: (rawInput, rawCheckpoint, fromVersion) => {
+      const checkpoint = rawCheckpoint as Record<string, unknown>;
+      if (fromVersion === 1 && checkpoint['phase'] === 'result' && !('children' in checkpoint)) {
+        return {
+          input: rawInput as Input,
+          checkpoint: {
+            edges: checkpoint['edges'] as Record<string, EdgeValue>,
+            done: checkpoint['done'] as string[],
+            count: checkpoint['count'] as number,
+            phase: 'result',
+            children: [
+              {
+                child: checkpoint['child'] as TaskId<NodeResult>,
+                nodeId: checkpoint['nodeId'] as string,
+                inputs: checkpoint['inputs'] as Artifact[],
+              },
+            ],
+          },
+        };
+      }
+      return { input: rawInput as Input, checkpoint: rawCheckpoint as Phase };
+    },
     initial: ({ graph, reused }) => {
       let ledger: Ledger = {
         edges: Object.fromEntries(
@@ -137,102 +160,129 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             count: task.state.checkpoint.count,
           };
           const graph = task.input.graph;
+          const inputsFor = (nodeId: string) =>
+            graph.links
+              .filter((link) => link.to === nodeId)
+              .flatMap((link) => (ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : []));
           while (ledger.done.length < graph.nodes.length) {
-            const node = graph.nodes.find(
+            const ready = graph.nodes.filter(
               (candidate) =>
                 !ledger.done.includes(candidate.id) &&
                 graph.links
                   .filter((link) => link.to === candidate.id)
                   .every((link) => ledger.edges[link.id].status !== 'pending'),
             );
-            if (!node) {
+            if (!ready.length) {
               run.status = 'failed';
               run.error = 'Невозможно разрешить зависимости графа.';
               run.finishedAt = runtime.now();
               return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
             }
-            const inputs = graph.links
-              .filter((link) => link.to === node.id)
-              .flatMap((link) => (ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : []));
-            const values = valuesFor(task.input.input, inputs);
-            if (node.type !== 'input' && !inputs.length) {
-              const step = stepFor(node, crypto.randomUUID(), values, [], runtime.now());
-              step.status = 'skipped';
-              step.finishedAt = runtime.now();
-              run.steps.push(step);
-              ledger = route(graph, ledger, node.id, '', null);
-              continue;
-            }
-            if (ledger.count >= 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
-            if (node.type === 'agent' || node.type === 'wait') {
-              const child = await tx.createTask(
-                nodeTask,
-                { node, values },
-                { ownership: { kind: 'task', taskId: task.id } },
+            const nextFast = ready.find((candidate) => {
+              const inputs = inputsFor(candidate.id);
+              return (
+                (candidate.type !== 'input' && !inputs.length) ||
+                !['agent', 'wait', 'approval'].includes(candidate.type)
               );
-              run.steps.push(stepFor(node, String(child), values, inputs, runtime.now()));
+            });
+            if (nextFast) {
+              const inputs = inputsFor(nextFast.id);
+              const values = valuesFor(task.input.input, inputs);
+              if (nextFast.type !== 'input' && !inputs.length) {
+                const step = stepFor(nextFast, crypto.randomUUID(), values, [], runtime.now());
+                step.status = 'skipped';
+                step.finishedAt = runtime.now();
+                run.steps.push(step);
+                ledger = route(graph, ledger, nextFast.id, '', null);
+                continue;
+              }
+              if (ledger.count >= 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
+              const stepId = crypto.randomUUID();
+              run.steps.push(stepFor(nextFast, stepId, values, inputs, runtime.now()));
+              let output = values.previous;
+              let context = values.context;
+              let branch = 'default';
+              if (nextFast.type === 'input') output = values.input;
+              if (nextFast.type === 'context')
+                context = [context, interpolate(nextFast.config.text, values)].filter(Boolean).join('\n\n');
+              if (nextFast.type === 'output' || nextFast.type === 'transform')
+                output = interpolate(nextFast.config.text, values);
+              if (nextFast.type === 'condition')
+                branch = String(
+                  nextFast.config.operator === 'equals'
+                    ? values[nextFast.config.source].toLocaleLowerCase() ===
+                        nextFast.config.value.toLocaleLowerCase()
+                    : values[nextFast.config.source]
+                        .toLocaleLowerCase()
+                        .includes(nextFast.config.value.toLocaleLowerCase()),
+                );
+              if (nextFast.type === 'collect')
+                output = inputs.map((item) => '### ' + item.sourceLabel + '\n' + item.text).join('\n\n');
+              if (output.length > 100000 || context.length > 100000) {
+                run.status = 'failed';
+                run.error = 'Превышен лимит текста шага (100 000 символов).';
+                run.finishedAt = runtime.now();
+                Object.assign(run.steps.at(-1)!, {
+                  status: 'failed',
+                  input: run.steps.at(-1)!.input.slice(0, 100000),
+                  error: run.error,
+                  finishedAt: runtime.now(),
+                });
+                return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
+              }
+              const artifact = artifactFor(nextFast, output, context, inputs);
+              complete(run, stepId, artifact, branch, runtime.now());
+              ledger = route(graph, ledger, nextFast.id, branch, artifact);
+              // Keep the transaction short and put the resolved edges on the same commit as the step result.
+              return { status: 'running', checkpoint: { phase: 'dispatch', ...ledger } };
+            }
+            const asyncNodes = ready.filter(
+              (candidate) => candidate.type === 'agent' || candidate.type === 'wait',
+            );
+            if (asyncNodes.length) {
+              if (ledger.count + asyncNodes.length > 200)
+                throw new Error('Превышен лимит: 200 шагов за запуск.');
+              const children: ChildWait[] = [];
+              for (const node of asyncNodes) {
+                const inputs = inputsFor(node.id);
+                const values = valuesFor(task.input.input, inputs);
+                const child = await tx.createTask(
+                  nodeTask,
+                  { node, values },
+                  { ownership: { kind: 'task', taskId: task.id } },
+                );
+                run.steps.push(stepFor(node, String(child), values, inputs, runtime.now()));
+                children.push({ child, nodeId: node.id, inputs });
+              }
               return {
                 status: 'waiting',
-                checkpoint: { phase: 'result', ...ledger, child, nodeId: node.id, inputs },
-                on: [child],
-                policy: 'allSettled',
+                checkpoint: { phase: 'result', ...ledger, children },
+                on: children.map((item) => item.child),
+                policy: 'failFast',
               };
             }
+            if (ledger.count >= 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
+            const humanNode = ready.find((candidate) => candidate.type === 'approval')!;
+            const inputs = inputsFor(humanNode.id);
+            const values = valuesFor(task.input.input, inputs);
             const stepId = crypto.randomUUID();
-            run.steps.push(stepFor(node, stepId, values, inputs, runtime.now()));
-            if (node.type === 'approval') {
-              run.status = 'waiting';
-              run.pending = {
-                id: crypto.randomUUID(),
-                nodeId: node.id,
-                stepId,
-                prompt: interpolate(node.config.text, values),
-                createdAt: runtime.now(),
-                expiresAt: node.config.seconds ? runtime.now() + node.config.seconds * 1000 : 0,
-                answer: '',
-                note: '',
-              };
-              run.steps.at(-1)!.status = 'waiting';
-              return {
-                status: 'running',
-                checkpoint: { phase: 'human', ...ledger, nodeId: node.id, stepId, inputs, values },
-              };
-            }
-            let output = values.previous;
-            let context = values.context;
-            let branch = 'default';
-            if (node.type === 'input') output = values.input;
-            if (node.type === 'context')
-              context = [context, interpolate(node.config.text, values)].filter(Boolean).join('\n\n');
-            if (node.type === 'output' || node.type === 'transform')
-              output = interpolate(node.config.text, values);
-            if (node.type === 'condition')
-              branch = String(
-                node.config.operator === 'equals'
-                  ? values[node.config.source].toLocaleLowerCase() === node.config.value.toLocaleLowerCase()
-                  : values[node.config.source]
-                      .toLocaleLowerCase()
-                      .includes(node.config.value.toLocaleLowerCase()),
-              );
-            if (node.type === 'collect')
-              output = inputs.map((item) => '### ' + item.sourceLabel + '\n' + item.text).join('\n\n');
-            if (output.length > 100000 || context.length > 100000) {
-              run.status = 'failed';
-              run.error = 'Превышен лимит текста шага (100 000 символов).';
-              run.finishedAt = runtime.now();
-              Object.assign(run.steps.at(-1)!, {
-                status: 'failed',
-                input: run.steps.at(-1)!.input.slice(0, 100000),
-                error: run.error,
-                finishedAt: runtime.now(),
-              });
-              return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
-            }
-            const artifact = artifactFor(node, output, context, inputs);
-            complete(run, stepId, artifact, branch, runtime.now());
-            ledger = route(graph, ledger, node.id, branch, artifact);
-            // Keep the transaction short and put the resolved edges on the same commit as the step result.
-            return { status: 'running', checkpoint: { phase: 'dispatch', ...ledger } };
+            run.steps.push(stepFor(humanNode, stepId, values, inputs, runtime.now()));
+            run.status = 'waiting';
+            run.pending = {
+              id: crypto.randomUUID(),
+              nodeId: humanNode.id,
+              stepId,
+              prompt: interpolate(humanNode.config.text, values),
+              createdAt: runtime.now(),
+              expiresAt: humanNode.config.seconds ? runtime.now() + humanNode.config.seconds * 1000 : 0,
+              answer: '',
+              note: '',
+            };
+            run.steps.at(-1)!.status = 'waiting';
+            return {
+              status: 'running',
+              checkpoint: { phase: 'human', ...ledger, nodeId: humanNode.id, stepId, inputs, values },
+            };
           }
           run.output = graph.nodes
             .filter((node) => node.type === 'output')
@@ -249,39 +299,65 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
       }),
       result: guarded<'result'>(async (task, runtime, ctx) => {
         const state = task.state.checkpoint;
-        const [outcome] = await runtime.outcomes([state.child], ctx);
+        const outcomes = await runtime.outcomes(
+          state.children.map((item) => item.child),
+          ctx,
+        );
         await runtime.commit(async (tx) => {
           const run = await tx.doc(runDoc, runtime.conversationId);
-          if (outcome.status !== 'completed') {
-            run.status = 'failed';
-            run.finishedAt = runtime.now();
-            run.error = 'error' in outcome ? (outcome.error?.message ?? 'Ошибка шага.') : 'Шаг остановлен.';
-            const step = run.steps.find((item) => item.id === String(state.child))!;
-            Object.assign(step, { status: 'failed', error: run.error, finishedAt: runtime.now() });
-            return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
-          }
-          const node = task.input.graph.nodes.find((item) => item.id === state.nodeId)!;
-          if (outcome.result.output.length > 100000 || outcome.result.context.length > 100000) {
-            run.status = 'failed';
-            run.error = 'Превышен лимит текста шага (100 000 символов).';
-            run.finishedAt = runtime.now();
-            Object.assign(run.steps.find((step) => step.id === String(state.child))!, {
-              status: 'failed',
-              output: '',
-              error: run.error,
-              finishedAt: runtime.now(),
-            });
-            return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
-          }
-          const artifact = artifactFor(node, outcome.result.output, outcome.result.context, state.inputs);
-          complete(run, String(state.child), artifact, outcome.result.branch, runtime.now());
-          return {
-            status: 'running',
-            checkpoint: {
-              phase: 'dispatch',
-              ...route(task.input.graph, state, node.id, outcome.result.branch, artifact),
-            },
+          let ledger: Ledger = {
+            edges: structuredClone(state.edges),
+            done: [...state.done],
+            count: state.count,
           };
+          let failureError = '';
+          let abortedError = '';
+          for (let index = 0; index < state.children.length; index++) {
+            const item = state.children[index];
+            const outcome = outcomes[index];
+            const step = run.steps.find((entry) => entry.id === String(item.child));
+            if (outcome.status !== 'completed') {
+              const message =
+                outcome.status === 'aborted'
+                  ? 'Шаг остановлен.'
+                  : 'error' in outcome
+                    ? (outcome.error?.message ?? 'Ошибка шага.')
+                    : 'Шаг остановлен.';
+              if (step && step.status !== 'completed')
+                Object.assign(step, {
+                  status: outcome.status === 'aborted' ? 'aborted' : 'failed',
+                  error: outcome.status === 'aborted' ? '' : message,
+                  finishedAt: step.finishedAt || runtime.now(),
+                });
+              if (outcome.status === 'aborted') abortedError ||= message;
+              else failureError ||= message;
+              continue;
+            }
+            const node = task.input.graph.nodes.find((entry) => entry.id === item.nodeId)!;
+            if (outcome.result.output.length > 100000 || outcome.result.context.length > 100000) {
+              const message = 'Превышен лимит текста шага (100 000 символов).';
+              if (step)
+                Object.assign(step, {
+                  status: 'failed',
+                  output: '',
+                  error: message,
+                  finishedAt: runtime.now(),
+                });
+              failureError ||= message;
+              continue;
+            }
+            const artifact = artifactFor(node, outcome.result.output, outcome.result.context, item.inputs);
+            complete(run, String(item.child), artifact, outcome.result.branch, runtime.now());
+            ledger = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact);
+          }
+          const error = failureError || abortedError;
+          if (error) {
+            run.status = 'failed';
+            run.finishedAt = runtime.now();
+            run.error = error;
+            return { status: 'terminal', outcome: { status: 'failed', error: { message: error } } };
+          }
+          return { status: 'running', checkpoint: { phase: 'dispatch', ...ledger } };
         }, ctx);
       }),
       human: guarded<'human'>(async (task, runtime, ctx) => {
