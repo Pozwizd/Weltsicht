@@ -806,7 +806,9 @@
                 История
               </button>
               <button [class.active]="runTab() === 'compare'" (click)="runTab.set('compare'); refreshRuns()">
-                Сравнить
+                Сравнить</button
+              ><button [class.active]="runTab() === 'eval'" (click)="runTab.set('eval'); refreshEvals()">
+                Проверка
               </button>
             </div>
             <div class="run-state-label" [attr.data-status]="runState()?.status">
@@ -936,6 +938,20 @@
                     <p class="run-placeholder">Здесь будут запуски этого графа.</p>
                   }
                 </div>
+              } @else if (runTab() === 'eval') {
+                @defer (when runTab() === 'eval') {
+                  <app-eval-panel
+                    [workflowId]="diagram().id"
+                    [suite]="evalSuite()"
+                    [busy]="evalBusy()"
+                    [error]="evalError()"
+                    (saveCases)="saveEvalCases($event)"
+                    (runBatch)="runEvalSuite($event)"
+                    (openRun)="showRun($event)"
+                  />
+                } @placeholder {
+                  <p class="run-placeholder">Загрузка панели проверки…</p>
+                }
               } @else if (runTab() === 'compare' && runState()) {
                 <app-run-comparison
                   [current]="runState()!"
@@ -1342,6 +1358,16 @@
             <button class="button secondary" (click)="openRunner()">
               <svg class="icon small"><use href="#i-play" /></svg>Открыть запуск
             </button>
+            <div class="mcp-status-bar">
+              <span>
+                @if (mcpServers().length) {
+                  MCP: {{ connectedMcpCount() }} / {{ mcpServers().length }}
+                } @else {
+                  MCP не настроен
+                }
+              </span>
+              <button type="button" class="show-skipped" (click)="reloadMcp()">Обновить MCP</button>
+            </div>
           </div>
         }
       </div>

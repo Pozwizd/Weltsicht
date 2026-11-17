@@ -97,6 +97,12 @@ export function createApi(runtime: Runtime) {
       }
       if (request.method === 'GET' && url.pathname === '/api/tools')
         return send(response, 200, runtime.tools());
+      if (request.method === 'GET' && url.pathname === '/api/mcp')
+        return send(response, 200, runtime.mcpStatus());
+      if (request.method === 'POST' && url.pathname === '/api/mcp/reload') {
+        await emptyPostBody(request);
+        return send(response, 200, await runtime.reloadMcp());
+      }
       if (url.pathname === '/api/knowledge') {
         if (request.method === 'GET') return send(response, 200, await runtime.listKnowledge());
         if (request.method === 'POST') {
@@ -186,6 +192,26 @@ export function createApi(runtime: Runtime) {
         )
           throw new ApiError(400, 'Некорректная версия или идентификатор графа.');
         return send(response, 200, await runtime.save(workflow, Number(data['revision'])));
+      }
+      if (parts[1] === 'workflows' && parts[3] === 'evals' && parts.length === 4) {
+        if (request.method === 'GET') return send(response, 200, await runtime.getEvals(parts[2]));
+        if (request.method === 'PUT') {
+          const data = await body(request);
+          if (!Array.isArray(data['cases'])) throw new ApiError(400, 'Ожидался массив cases.');
+          return send(response, 200, await runtime.saveEvals(parts[2], data['cases']));
+        }
+      }
+      if (
+        parts[1] === 'workflows' &&
+        parts[3] === 'evals' &&
+        parts[4] === 'run' &&
+        parts.length === 5 &&
+        request.method === 'POST'
+      ) {
+        const data = await body(request);
+        if (!Number.isSafeInteger(data['revision']) || Number(data['revision']) < 1)
+          throw new ApiError(400, 'Укажите сохранённую версию графа.');
+        return send(response, 200, await runtime.runEvals(parts[2], Number(data['revision'])));
       }
       if (parts[1] === 'workflows' && parts[3] === 'runs' && parts.length === 4) {
         if (request.method === 'GET') return send(response, 200, await runtime.runs(parts[2]));

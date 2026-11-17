@@ -1542,3 +1542,127 @@ app-run-comparison {
   color: #cbe2b5;
   margin-bottom: 4px;
 }
+
+.eval-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.eval-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.eval-cases {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.eval-case-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #35452e;
+  border-radius: 8px;
+  background: #172118;
+}
+.eval-case-header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.eval-case-header input,
+.eval-case-card textarea,
+.eval-case-rule select,
+.eval-case-rule input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #35452e;
+  border-radius: 6px;
+  background: #111912;
+  color: #e4eedc;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 11px;
+}
+.eval-case-rule {
+  display: flex;
+  gap: 8px;
+}
+.eval-case-rule select {
+  width: auto;
+  min-width: 170px;
+}
+.eval-batch-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 6px 2px;
+  font-size: 12px;
+  color: #d6e9c4;
+}
+.eval-batch-header small {
+  color: #8ea67e;
+}
+.eval-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.eval-result-row {
+  padding: 10px;
+  border: 1px solid #36472f;
+  border-radius: 8px;
+  background: #161f17;
+}
+.eval-result-row.passed {
+  border-color: #4d703c;
+}
+.eval-result-row.failed {
+  border-color: #70414a;
+}
+.eval-result-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.eval-result-top strong {
+  font-size: 12px;
+  color: #e4eedc;
+}
+.eval-result-top small {
+  color: #8fa77f;
+  margin-right: auto;
+}
+.eval-badge {
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #2b3c25;
+  color: #c5e898;
+}
+.eval-result-row.failed .eval-badge {
+  background: #47262d;
+  color: #eeb0b7;
+}
+.eval-result-row pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 11px;
+  color: #c8d8bc;
+}
+.mcp-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #2e3c27;
+  font-size: 10px;
+  color: #93aa84;
+}

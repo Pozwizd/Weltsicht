@@ -1,11 +1,14 @@
 import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
 import type {
+  EvalCase,
   KnowledgeDocSummary,
+  McpServerStatus,
   RunState,
   RunSummary,
   RuntimeHealth,
   SavedWorkflow,
   ToolCatalogItem,
+  WorkflowEvalSuite,
 } from './diagram.model';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { api, runtimeApi } from './runtime-client';
@@ -28,6 +31,10 @@ export class RunExecutionStore {
   readonly fragments = signal<WorkflowFragment[]>([]);
   readonly availableTools = signal<ToolCatalogItem[]>([]);
   readonly knowledgeDocs = signal<KnowledgeDocSummary[]>([]);
+  readonly mcpServers = signal<McpServerStatus[]>([]);
+  readonly evalSuite = signal<WorkflowEvalSuite | null>(null);
+  readonly evalBusy = signal(false);
+  readonly evalError = signal('');
   readonly saveBusy = signal(false);
   readonly runBusy = signal(false);
   readonly runnerOpen = signal(false);
@@ -35,7 +42,7 @@ export class RunExecutionStore {
   readonly runState = signal<RunState | null>(null);
   readonly runHistory = signal<RunSummary[]>([]);
   readonly runId = signal('');
-  readonly runTab = signal<'trace' | 'result' | 'history' | 'compare'>('trace');
+  readonly runTab = signal<'trace' | 'result' | 'history' | 'compare' | 'eval'>('trace');
   readonly comparisonRun = signal<RunState | null>(null);
   readonly showSkipped = signal(false);
   readonly decisionNote = signal('');
@@ -79,12 +86,14 @@ export class RunExecutionStore {
       this.health.set(await runtimeApi.health());
       this.library.set(await runtimeApi.list());
       this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
-      const [tools, knowledge] = await Promise.all([
+      const [tools, knowledge, mcp] = await Promise.all([
         runtimeApi.tools().catch(() => []),
         runtimeApi.knowledge().catch(() => []),
+        runtimeApi.mcpStatus().catch(() => []),
       ]);
       this.availableTools.set(tools);
       this.knowledgeDocs.set(knowledge);
+      this.mcpServers.set(mcp);
       this.serverError.set('');
       const runId = this.runId();
       if (runId && !this.stream) {
@@ -155,6 +164,49 @@ export class RunExecutionStore {
   async deleteKnowledgeDoc(name: string): Promise<void> {
     await runtimeApi.deleteKnowledge(name);
     this.knowledgeDocs.update((all) => all.filter((doc) => doc.name !== name));
+  }
+
+  async reloadMcp(): Promise<McpServerStatus[]> {
+    const status = await runtimeApi.reloadMcp();
+    this.mcpServers.set(status);
+    this.availableTools.set(await runtimeApi.tools().catch(() => []));
+    return status;
+  }
+
+  async refreshEvals(): Promise<void> {
+    this.evalError.set('');
+    try {
+      this.evalSuite.set(await runtimeApi.evalsGet(this.docStore.diagram().id));
+    } catch {
+      this.evalSuite.set({ workflowId: this.docStore.diagram().id, cases: [], batches: [] });
+    }
+  }
+
+  async saveEvalCases(cases: EvalCase[]): Promise<WorkflowEvalSuite> {
+    this.evalError.set('');
+    const saved = await runtimeApi.evalsSave(this.docStore.diagram().id, cases);
+    this.evalSuite.set(saved);
+    return saved;
+  }
+
+  async runEvalSuite(cases?: EvalCase[]): Promise<WorkflowEvalSuite | undefined> {
+    if (this.evalBusy() || this.saveBusy()) return undefined;
+    this.evalBusy.set(true);
+    this.evalError.set('');
+    try {
+      const saved = await this.saveWorkflow();
+      if (!saved) return undefined;
+      if (cases) await this.saveEvalCases(cases);
+      const result = await runtimeApi.evalsRun(saved.workflow.id, saved.revision);
+      this.evalSuite.set(result);
+      void this.refreshRuns();
+      return result;
+    } catch (error) {
+      this.evalError.set(error instanceof Error ? error.message : 'Не удалось выполнить проверку.');
+      throw error;
+    } finally {
+      this.evalBusy.set(false);
+    }
   }
 
   async refreshRuns(): Promise<void> {

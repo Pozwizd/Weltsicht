@@ -228,3 +228,91 @@ test('selects by rectangle, drags the whole selection, and duplicates internal l
   await expect(page.locator('.element')).toHaveCount(3);
   await expect(page.locator('.link')).toHaveCount(2);
 });
+
+test('aligns DAG layout and runs batch evaluation in Проверка tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const graph = templateDiagram('perspectives');
+  graph.nodes = graph.nodes.map((node) => ({ ...node, x: 100, y: 100 }));
+  await importGraph(page, graph);
+
+  await page.getByRole('button', { name: 'Выровнять граф' }).click();
+  const aligned = await page.evaluate(
+    (key) => JSON.parse(localStorage.getItem(key)!).graph as Diagram,
+    STORAGE_KEY,
+  );
+  for (const link of aligned.links) {
+    const from = aligned.nodes.find((n) => n.id === link.from)!;
+    const to = aligned.nodes.find((n) => n.id === link.to)!;
+    expect(from.x).toBeLessThan(to.x);
+  }
+
+  await importGraph(page, templateDiagram('starter'));
+  await page.getByRole('button', { name: 'Журнал выполнения' }).click();
+  await page.getByRole('button', { name: 'Проверка', exact: true }).click();
+  await page.getByRole('button', { name: '+ Добавить кейс' }).click();
+  await page.getByLabel('Входная задача кейса').fill('Проверка пакета альфа');
+  await page.getByLabel('Правило проверки').selectOption('contains');
+  await page.getByLabel('Ожидаемая подстрока').fill('альфа');
+  await page.getByRole('button', { name: 'Прогнать набор' }).click();
+
+  await expect(page.locator('.eval-batch-header')).toContainText('Пройдено 1 из 1');
+  await page.locator('.eval-results').getByRole('button', { name: 'Открыть запуск' }).click();
+  await expect(page.locator('app-run-step')).toContainText('альфа');
+});
+
+test('edits draft output during human approval pause and propagates edited text', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const graph = templateDiagram('starter');
+  const outReject = {
+    ...structuredClone(graph.nodes[2]),
+    id: 'out-reject-node',
+    x: 780,
+    y: 420,
+    label: 'Отклонено',
+  };
+  graph.nodes[1] = {
+    ...graph.nodes[1],
+    type: 'approval',
+    kind: 'decision',
+    color: 'amber',
+    label: 'Проверка человеком',
+    config: {
+      ...graph.nodes[1].config,
+      text: 'Проверьте текст:\n{{previous}}',
+      seconds: 0,
+    },
+  };
+  graph.nodes[2] = {
+    ...graph.nodes[2],
+    y: 120,
+    config: { ...graph.nodes[2].config, text: 'Итог: {{previous}}' },
+  };
+  graph.nodes.push(outReject);
+  graph.links[1] = { ...graph.links[1], output: 'true', label: 'Да' };
+  graph.links.push({
+    ...structuredClone(graph.links[1]),
+    id: 'link-approval-false',
+    to: outReject.id,
+    output: 'false',
+    label: 'Нет',
+  });
+
+  await importGraph(page, graph);
+  await page.getByRole('button', { name: 'Журнал выполнения' }).click();
+  await page.getByLabel('Входная задача').fill('Первичный черновик');
+  await page.getByRole('button', { name: 'Выполнить' }).click();
+
+  await expect(page.locator('.human-request')).toBeVisible();
+  const draftBox = page.getByLabel('Текст для следующего шага');
+  await expect(draftBox).toHaveValue('Первичный черновик');
+  await draftBox.fill('Отредактированный финальный текст');
+  await page.getByLabel('Комментарий к решению').fill('Утверждено');
+  await page.getByRole('button', { name: 'Да, продолжить' }).click();
+
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await page.getByRole('button', { name: 'Результат', exact: true }).click();
+  await expect(page.locator('.result-output')).toContainText('Итог: Отредактированный финальный текст');
+  await page.getByRole('button', { name: 'Шаги', exact: true }).click();
+  await page.locator('.step-list button', { hasText: 'Проверка человеком' }).click();
+  await expect(page.locator('app-run-step')).toContainText('Текст отредактирован человеком');
+});

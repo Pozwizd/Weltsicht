@@ -1,11 +1,14 @@
 import type {
   Diagram,
+  EvalCase,
   KnowledgeDocSummary,
+  McpServerStatus,
   RunState,
   RunSummary,
   RuntimeHealth,
   SavedWorkflow,
   ToolCatalogItem,
+  WorkflowEvalSuite,
 } from '../../shared/workflow';
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -24,6 +27,8 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 export const runtimeApi = {
   health: () => api<RuntimeHealth>('/health'),
   tools: () => api<ToolCatalogItem[]>('/tools'),
+  mcpStatus: () => api<McpServerStatus[]>('/mcp'),
+  reloadMcp: () => api<McpServerStatus[]>('/mcp/reload', { method: 'POST', body: '{}' }),
   knowledge: () => api<KnowledgeDocSummary[]>('/knowledge'),
   saveKnowledge: (name: string, content: string) =>
     api<KnowledgeDocSummary>('/knowledge', {
@@ -60,5 +65,17 @@ export const runtimeApi = {
     api<RunState>(`/runs/${id}/answer`, {
       method: 'POST',
       body: JSON.stringify({ requestId, answer, note, ...(output !== undefined ? { output } : {}) }),
+    }),
+  evalsGet: (workflowId: string) => api<WorkflowEvalSuite>(`/workflows/${workflowId}/evals`),
+  evalsSave: (workflowId: string, cases: EvalCase[]) =>
+    api<WorkflowEvalSuite>(`/workflows/${workflowId}/evals`, {
+      method: 'PUT',
+      body: JSON.stringify({ cases }),
+    }),
+  evalsRun: (workflowId: string, revision: number) =>
+    api<WorkflowEvalSuite>(`/workflows/${workflowId}/evals/run`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(120000),
+      body: JSON.stringify({ revision }),
     }),
 };

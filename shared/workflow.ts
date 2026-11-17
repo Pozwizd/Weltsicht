@@ -88,6 +88,48 @@ export type ToolCatalogItem = {
   description: string;
   source: 'builtin' | 'mcp';
 };
+export type McpServerStatus = {
+  name: string;
+  url: string;
+  connected: boolean;
+  toolCount: number;
+  tools: string[];
+  error?: string;
+};
+export type EvalAssertionType = 'not_empty' | 'contains';
+export type EvalCase = {
+  id: string;
+  label: string;
+  input: string;
+  assertion: EvalAssertionType;
+  expected: string;
+};
+export type EvalCaseResult = {
+  caseId: string;
+  label: string;
+  runId: string;
+  passed: boolean;
+  status: RunStatus;
+  output: string;
+  expected: string;
+  assertion: EvalAssertionType;
+  durationMs: number;
+  totalTokens: number;
+  error?: string;
+};
+export type EvalBatchResult = {
+  id: string;
+  revision: number;
+  createdAt: number;
+  passedCount: number;
+  totalCount: number;
+  results: EvalCaseResult[];
+};
+export type WorkflowEvalSuite = {
+  workflowId: string;
+  cases: EvalCase[];
+  batches: EvalBatchResult[];
+};
 export type HumanRequest = {
   id: string;
   nodeId: string;

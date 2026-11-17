@@ -19,6 +19,7 @@ import {
   diagramSvg,
   edge,
   emptyDiagram,
+  EvalCase,
   layoutDiagram,
   makeLink,
   makeNode,
@@ -44,6 +45,7 @@ import { OpenAIAuthComponent } from './openai-auth.component';
 import { CanvasMenuComponent, CanvasMenu } from './canvas-menu.component';
 import { RunStepComponent } from './run-step.component';
 import { RunComparisonComponent } from './run-comparison.component';
+import { EvalPanelComponent } from './eval-panel.component';
 import { extractFragment, instantiateFragment } from '../../shared/fragments';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
@@ -65,6 +67,7 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
     CanvasMenuComponent,
     RunStepComponent,
     RunComparisonComponent,
+    EvalPanelComponent,
   ],
   templateUrl: './app.component.html',
 })
@@ -125,6 +128,11 @@ export class AppComponent {
   readonly fragments = this.runStore.fragments;
   readonly availableTools = this.runStore.availableTools;
   readonly knowledgeDocs = this.runStore.knowledgeDocs;
+  readonly mcpServers = this.runStore.mcpServers;
+  readonly connectedMcpCount = computed(() => this.mcpServers().filter((s) => s.connected).length);
+  readonly evalSuite = this.runStore.evalSuite;
+  readonly evalBusy = this.runStore.evalBusy;
+  readonly evalError = this.runStore.evalError;
   readonly saveBusy = this.runStore.saveBusy;
   readonly runBusy = this.runStore.runBusy;
   readonly runnerOpen = this.runStore.runnerOpen;
@@ -1467,6 +1475,7 @@ export class AppComponent {
     this.resetSelection();
     this.sidebarOpen.set(false);
     this.fit();
+    if (this.runTab() === 'eval') void this.refreshEvals();
   }
 
   openRunner(): void {
@@ -1479,6 +1488,45 @@ export class AppComponent {
 
   async refreshRuns(): Promise<void> {
     await this.runStore.refreshRuns();
+  }
+
+  async refreshEvals(): Promise<void> {
+    await this.runStore.refreshEvals();
+  }
+
+  async saveEvalCases(cases: EvalCase[]): Promise<void> {
+    try {
+      await this.runStore.saveEvalCases(cases);
+      this.notify('Набор тестов сохранён.');
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось сохранить набор тестов.');
+    }
+  }
+
+  async runEvalSuite(cases: EvalCase[]): Promise<void> {
+    try {
+      const result = await this.runStore.runEvalSuite(cases);
+      const latest = result?.batches[0];
+      if (latest) {
+        this.notify(`Проверка завершена: пройдено ${latest.passedCount} из ${latest.totalCount}.`);
+      }
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось выполнить пакетную проверку.');
+    }
+  }
+
+  async reloadMcp(): Promise<void> {
+    try {
+      const status = await this.runStore.reloadMcp();
+      const connected = status.filter((item) => item.connected).length;
+      this.notify(
+        status.length
+          ? `MCP обновлён: подключено серверов ${connected} из ${status.length}.`
+          : 'Конфигурация MCP (.mcp.json) не содержит серверов.',
+      );
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось обновить MCP.');
+    }
   }
 
   async launch(): Promise<void> {

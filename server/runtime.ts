@@ -22,13 +22,18 @@ import { interpolate, validateWorkflow, parseDiagram } from '../shared/workflow.
 import type {
   CanvasNode,
   Diagram,
+  EvalBatchResult,
+  EvalCase,
+  EvalCaseResult,
   KnowledgeDocSummary,
+  McpServerStatus,
   RunState,
   RuntimeHealth,
   SavedWorkflow,
   StepUsage,
   ToolCallTrace,
   ToolCatalogItem,
+  WorkflowEvalSuite,
 } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
@@ -36,6 +41,7 @@ import { ApiError } from './errors.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
 import { createBuiltinTools, createKnowledgeStore, type LookupFn } from './tools.js';
+import { createMcpBridge } from './mcp-bridge.js';
 import { extractFragment } from '../shared/fragments.js';
 import type { WorkflowFragment } from '../shared/fragments.js';
 export { ApiError } from './errors.js';
@@ -105,6 +111,14 @@ export const RunDoc = defineDoc<RunState>({
     taskId: '',
   }),
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 30,
+});
+export const EvalSuiteDoc = defineDocFamily<WorkflowEvalSuite, string>({
+  kind: 'weltsicht.eval-suite',
+  version: 1,
+  scope: 'session',
+  family: true,
+  initial: (workflowId) => ({ workflowId, cases: [], batches: [] }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
 });
 
 type Values = { input: string; previous: string; context: string };
@@ -544,6 +558,8 @@ export async function openRuntime(
     }
   }, context);
   harness.resume();
+  const mcp = createMcpBridge(`${database}.mcp.json`, registry);
+  await mcp.reload();
   const workspace = async () => (await harness.snapshot(WorkspaceDoc, context))!;
   const getRunRef = async (runId: string) => {
     const ref = (await workspace()).runs.find((r) => r.id === runId);
@@ -563,11 +579,117 @@ export async function openRuntime(
       ],
     };
   };
+  const startRun = async (
+    workflowId: string,
+    revision: number,
+    input: string,
+    requestId: string,
+    replay?: { runId: string; nodeId: string },
+  ): Promise<RunState> => {
+    const providerStatus = !injectedModels ? await health() : null;
+    let ref!: RunRef;
+    await harness.commit(async (tx) => {
+      const state = await tx.doc(WorkspaceDoc);
+      state.workflowIndex ??= [];
+      const existing = state.runs.find((r) => r.workflowId === workflowId && r.requestId === requestId);
+      if (existing) {
+        if (
+          existing.input !== input ||
+          existing.revision !== revision ||
+          existing.parentRunId !== replay?.runId ||
+          existing.restartNodeId !== replay?.nodeId
+        )
+          throw new ApiError(409, 'Этот идентификатор запуска уже использован с другими данными.');
+        ref = { ...existing };
+        return;
+      }
+      const indexed = state.workflowIndex.find((w) => w.id === workflowId);
+      if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
+      if (indexed.revision !== revision)
+        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+      const saved = await tx.doc(WorkflowDoc, workflowId, workflowId);
+      if (saved.revision !== revision)
+        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+      const graph = parseDiagram(saved.workflow);
+      const issues = validateWorkflow(graph);
+      if (issues.length) throw new ApiError(422, issues.map((i) => i.message).join('\n'));
+      let reused: RunState['steps'] = [];
+      if (replay) {
+        const parent = state.runs.find((item) => item.id === replay.runId && item.workflowId === workflowId);
+        if (!parent) throw new ApiError(404, 'Исходный запуск не найден.');
+        const source = await tx.doc(RunDoc, parent.conversationId);
+        if (source.status === 'running' || source.status === 'waiting')
+          throw new ApiError(409, 'Дождитесь завершения или остановите исходный запуск.');
+        if (source.input !== input) throw new ApiError(409, 'Для повтора используется исходная задача.');
+        try {
+          reused = reusableSteps(graph, JSON.parse(JSON.stringify(source)) as RunState, replay.nodeId);
+        } catch (error) {
+          throw new ApiError(422, error instanceof Error ? error.message : 'Повтор недоступен.');
+        }
+      }
+      if (!injectedModels)
+        for (const node of graph.nodes.filter(
+          (n) => n.type === 'agent' && !reused.some((step) => step.nodeId === n.id),
+        ))
+          if (!providerStatus?.providers.find((p) => p.id === node.config.provider)?.configured)
+            throw new ApiError(
+              422,
+              node.config.provider === 'openai'
+                ? 'Подключите ChatGPT через настройки OpenAI или задайте OPENAI_API_KEY в серверном .env.'
+                : 'Добавьте ANTHROPIC_API_KEY в серверный .env.',
+            );
+      const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+      const taskId = await tx.createTask(
+        ThinkingGraphWithPorts,
+        { graph, input, reused },
+        { ownership: { kind: 'conversation' }, conversationId: conversation.id },
+      );
+      ref = {
+        id: crypto.randomUUID(),
+        workflowId,
+        conversationId: conversation.id,
+        taskId,
+        requestId,
+        revision,
+        input,
+        ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
+      };
+      const run = await tx.doc(RunDoc, conversation.id);
+      Object.assign(run, {
+        id: ref.id,
+        workflowId,
+        title: saved.workflow.title,
+        revision,
+        input,
+        startedAt: Date.now(),
+        taskId: String(taskId),
+        graph,
+        steps: reused,
+        decisions: [],
+        pending: null,
+        ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
+      });
+      state.runs.push(ref);
+      const workflowRuns = state.runs.filter((item) => item.workflowId === workflowId);
+      if (workflowRuns.length > 200) {
+        const drop = new Set<string>();
+        for (const old of workflowRuns.slice(0, workflowRuns.length - 200)) {
+          const oldRun = await tx.doc(RunDoc, old.conversationId);
+          if (!['running', 'waiting'].includes(oldRun.status)) drop.add(old.id);
+        }
+        if (drop.size) state.runs = state.runs.filter((item) => !drop.has(item.id));
+      }
+    }, context);
+    harness.resume();
+    return (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+  };
   return {
     harness,
     auth,
     health,
     getRunRef,
+    mcpStatus: (): McpServerStatus[] => mcp.status(),
+    reloadMcp: (): Promise<McpServerStatus[]> => mcp.reload(),
     tools: (): ToolCatalogItem[] =>
       registry
         .snapshot()
@@ -652,111 +774,120 @@ export async function openRuntime(
         await tx.retireDoc(WorkflowDoc, id);
       }, context);
     },
-    start: async (
-      workflowId: string,
-      revision: number,
-      input: string,
-      requestId: string,
-      replay?: { runId: string; nodeId: string },
-    ): Promise<RunState> => {
-      const providerStatus = !injectedModels ? await health() : null;
-      let ref!: RunRef;
+    start: startRun,
+    getEvals: async (workflowId: string): Promise<WorkflowEvalSuite> => {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId))
+        throw new ApiError(400, 'Некорректный идентификатор графа.');
+      return (
+        (await harness.snapshot(EvalSuiteDoc, workflowId, context)) ?? {
+          workflowId,
+          cases: [],
+          batches: [],
+        }
+      );
+    },
+    saveEvals: async (workflowId: string, rawCases: unknown[]): Promise<WorkflowEvalSuite> => {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId))
+        throw new ApiError(400, 'Некорректный идентификатор графа.');
+      if (rawCases.length > 20) throw new ApiError(400, 'Допускается до 20 тестовых случаев в наборе.');
+      const cases: EvalCase[] = rawCases.map((raw, index) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+          throw new ApiError(400, 'Некорректный тестовый случай.');
+        const item = raw as Record<string, unknown>;
+        const input = typeof item['input'] === 'string' ? item['input'] : '';
+        if (!input.trim() || input.length > 20000)
+          throw new ApiError(400, `Кейс ${index + 1}: укажите входной текст до 20 000 символов.`);
+        const assertion = item['assertion'];
+        if (assertion !== 'not_empty' && assertion !== 'contains')
+          throw new ApiError(400, `Кейс ${index + 1}: неизвестный тип проверки.`);
+        const expected = typeof item['expected'] === 'string' ? item['expected'] : '';
+        if (expected.length > 2000)
+          throw new ApiError(400, `Кейс ${index + 1}: ожидаемый текст превышает 2000 символов.`);
+        if (assertion === 'contains' && !expected.trim())
+          throw new ApiError(400, `Кейс ${index + 1}: укажите подстроку для проверки «Содержит подстроку».`);
+        const label =
+          typeof item['label'] === 'string' && item['label'].trim()
+            ? item['label'].trim().slice(0, 120)
+            : `Кейс ${index + 1}`;
+        const id =
+          typeof item['id'] === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(item['id'])
+            ? item['id']
+            : crypto.randomUUID();
+        return { id, label, input, assertion, expected };
+      });
       await harness.commit(async (tx) => {
-        const state = await tx.doc(WorkspaceDoc);
-        state.workflowIndex ??= [];
-        const existing = state.runs.find((r) => r.workflowId === workflowId && r.requestId === requestId);
-        if (existing) {
-          if (
-            existing.input !== input ||
-            existing.revision !== revision ||
-            existing.parentRunId !== replay?.runId ||
-            existing.restartNodeId !== replay?.nodeId
-          )
-            throw new ApiError(409, 'Этот идентификатор запуска уже использован с другими данными.');
-          ref = { ...existing };
-          return;
-        }
-        const indexed = state.workflowIndex.find((w) => w.id === workflowId);
-        if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
-        if (indexed.revision !== revision)
-          throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
-        const saved = await tx.doc(WorkflowDoc, workflowId, workflowId);
-        if (saved.revision !== revision)
-          throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
-        const graph = parseDiagram(saved.workflow);
-        const issues = validateWorkflow(graph);
-        if (issues.length) throw new ApiError(422, issues.map((i) => i.message).join('\n'));
-        let reused: RunState['steps'] = [];
-        if (replay) {
-          const parent = state.runs.find(
-            (item) => item.id === replay.runId && item.workflowId === workflowId,
-          );
-          if (!parent) throw new ApiError(404, 'Исходный запуск не найден.');
-          const source = await tx.doc(RunDoc, parent.conversationId);
-          if (source.status === 'running' || source.status === 'waiting')
-            throw new ApiError(409, 'Дождитесь завершения или остановите исходный запуск.');
-          if (source.input !== input) throw new ApiError(409, 'Для повтора используется исходная задача.');
-          try {
-            reused = reusableSteps(graph, JSON.parse(JSON.stringify(source)) as RunState, replay.nodeId);
-          } catch (error) {
-            throw new ApiError(422, error instanceof Error ? error.message : 'Повтор недоступен.');
-          }
-        }
-        if (!injectedModels)
-          for (const node of graph.nodes.filter(
-            (n) => n.type === 'agent' && !reused.some((step) => step.nodeId === n.id),
-          ))
-            if (!providerStatus?.providers.find((p) => p.id === node.config.provider)?.configured)
-              throw new ApiError(
-                422,
-                node.config.provider === 'openai'
-                  ? 'Подключите ChatGPT через настройки OpenAI или задайте OPENAI_API_KEY в серверном .env.'
-                  : 'Добавьте ANTHROPIC_API_KEY в серверный .env.',
-              );
-        const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
-        const taskId = await tx.createTask(
-          ThinkingGraphWithPorts,
-          { graph, input, reused },
-          { ownership: { kind: 'conversation' }, conversationId: conversation.id },
-        );
-        ref = {
-          id: crypto.randomUUID(),
-          workflowId,
-          conversationId: conversation.id,
-          taskId,
-          requestId,
-          revision,
-          input,
-          ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
-        };
-        const run = await tx.doc(RunDoc, conversation.id);
-        Object.assign(run, {
-          id: ref.id,
-          workflowId,
-          title: saved.workflow.title,
-          revision,
-          input,
-          startedAt: Date.now(),
-          taskId: String(taskId),
-          graph,
-          steps: reused,
-          decisions: [],
-          pending: null,
-          ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
-        });
-        state.runs.push(ref);
-        const workflowRuns = state.runs.filter((item) => item.workflowId === workflowId);
-        if (workflowRuns.length > 200) {
-          const drop = new Set<string>();
-          for (const old of workflowRuns.slice(0, workflowRuns.length - 200)) {
-            const oldRun = await tx.doc(RunDoc, old.conversationId);
-            if (!['running', 'waiting'].includes(oldRun.status)) drop.add(old.id);
-          }
-          if (drop.size) state.runs = state.runs.filter((item) => !drop.has(item.id));
-        }
+        const doc = await tx.doc(EvalSuiteDoc, workflowId, workflowId);
+        doc.workflowId = workflowId;
+        doc.cases = cases;
       }, context);
-      harness.resume();
-      return (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+      return (await harness.snapshot(EvalSuiteDoc, workflowId, context))!;
+    },
+    runEvals: async (workflowId: string, revision: number): Promise<WorkflowEvalSuite> => {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId))
+        throw new ApiError(400, 'Некорректный идентификатор графа.');
+      const indexed = (await workspace()).workflowIndex?.find((item) => item.id === workflowId);
+      if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
+      if (indexed.revision !== revision)
+        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+      const saved = await harness.snapshot(WorkflowDoc, workflowId, context);
+      if (!saved || saved.revision !== revision)
+        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+      const graph = parseDiagram(saved.workflow);
+      const issues = validateWorkflow(graph);
+      if (issues.length) throw new ApiError(422, issues.map((item) => item.message).join('\n'));
+      if (graph.nodes.some((node) => node.type === 'approval' && node.config.seconds === 0))
+        throw new ApiError(
+          422,
+          'Пакетная проверка невозможна для графов с узлом подтверждения человеком без таймаута.',
+        );
+      const existing = (await harness.snapshot(EvalSuiteDoc, workflowId, context)) ?? {
+        workflowId,
+        cases: [],
+        batches: [],
+      };
+      if (!existing.cases.length)
+        throw new ApiError(400, 'Добавьте хотя бы один тестовый случай перед запуском проверки.');
+
+      const results: EvalCaseResult[] = [];
+      for (const evalCase of existing.cases) {
+        const launched = await startRun(workflowId, revision, evalCase.input, crypto.randomUUID());
+        const ref = await getRunRef(launched.id);
+        await harness.waitForTask(ref.taskId, context);
+        const finalRun = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+        const passed =
+          finalRun.status === 'completed' &&
+          (evalCase.assertion === 'not_empty'
+            ? finalRun.output.trim().length > 0
+            : finalRun.output.toLocaleLowerCase().includes(evalCase.expected.trim().toLocaleLowerCase()));
+        results.push({
+          caseId: evalCase.id,
+          label: evalCase.label,
+          runId: finalRun.id,
+          passed,
+          status: finalRun.status,
+          output: finalRun.output.slice(0, 2000),
+          expected: evalCase.expected,
+          assertion: evalCase.assertion,
+          durationMs: Math.max(0, (finalRun.finishedAt || Date.now()) - finalRun.startedAt),
+          totalTokens: finalRun.usage?.totalTokens ?? 0,
+          ...(finalRun.error ? { error: finalRun.error } : {}),
+        });
+      }
+
+      const batch: EvalBatchResult = {
+        id: crypto.randomUUID(),
+        revision,
+        createdAt: Date.now(),
+        passedCount: results.filter((item) => item.passed).length,
+        totalCount: results.length,
+        results,
+      };
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(EvalSuiteDoc, workflowId, workflowId);
+        doc.workflowId = workflowId;
+        doc.batches = [batch, ...doc.batches].slice(0, 20);
+      }, context);
+      return (await harness.snapshot(EvalSuiteDoc, workflowId, context))!;
     },
     run: async (runId: string) =>
       (await harness.snapshot(RunDoc, (await getRunRef(runId)).conversationId, context))!,
