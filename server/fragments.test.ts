@@ -14,7 +14,7 @@ async function database(t: TestContext) {
   await mkdir('.weltsicht/tests', { recursive: true });
   const path = resolve(`.weltsicht/tests/fragment-${crypto.randomUUID()}.sqlite`);
   t.after(async () => {
-    for (const suffix of ['', '-wal', '-shm', '.auth']) {
+    for (const suffix of ['', '-wal', '-shm', '.auth', '.knowledge', '.mcp.json']) {
       await rm(path + suffix, { recursive: true, force: true }).catch(() => undefined);
     }
   });

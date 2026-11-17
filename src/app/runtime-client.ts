@@ -1,4 +1,12 @@
-import type { Diagram, RunState, RunSummary, RuntimeHealth, SavedWorkflow } from '../../shared/workflow';
+import type {
+  Diagram,
+  KnowledgeDocSummary,
+  RunState,
+  RunSummary,
+  RuntimeHealth,
+  SavedWorkflow,
+  ToolCatalogItem,
+} from '../../shared/workflow';
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers);
@@ -15,6 +23,14 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 }
 export const runtimeApi = {
   health: () => api<RuntimeHealth>('/health'),
+  tools: () => api<ToolCatalogItem[]>('/tools'),
+  knowledge: () => api<KnowledgeDocSummary[]>('/knowledge'),
+  saveKnowledge: (name: string, content: string) =>
+    api<KnowledgeDocSummary>('/knowledge', {
+      method: 'POST',
+      body: JSON.stringify({ name, content }),
+    }),
+  deleteKnowledge: (name: string) => api(`/knowledge/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   list: () => api<SavedWorkflow[]>('/workflows'),
   save: (workflow: Diagram, revision: number) =>
     api<SavedWorkflow>(`/workflows/${workflow.id}`, {

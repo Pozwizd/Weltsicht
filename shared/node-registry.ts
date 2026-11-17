@@ -3,7 +3,7 @@ import type { NodeColor, NodeConfig, NodeType, ShapeKind } from './workflow';
 export type DataType = 'text' | 'bundle';
 export type PortDefinition = { id: string; name: string; accepts: DataType[]; multiple: boolean };
 export type ConfigField = {
-  key: keyof NodeConfig;
+  key: Exclude<keyof NodeConfig, 'tools'>;
   name: string;
   label: string;
   editor: 'text' | 'textarea' | 'number' | 'select';

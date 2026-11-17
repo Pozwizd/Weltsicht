@@ -1421,3 +1421,124 @@ app-run-comparison {
   color: #e6a1a8;
   margin: 0 0 14px;
 }
+
+.knowledge-section {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid #303e29;
+}
+.knowledge-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.knowledge-actions .button {
+  flex: 1;
+  justify-content: center;
+  padding: 7px 9px;
+  font-size: 11px;
+}
+.knowledge-upload {
+  cursor: pointer;
+}
+.knowledge-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid #3c4d33;
+  border-radius: 8px;
+  background: #172118;
+}
+.knowledge-form input,
+.knowledge-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #35452e;
+  border-radius: 6px;
+  background: #111912;
+  color: #e4eedc;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 11px;
+}
+.knowledge-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px solid #33432c;
+  border-radius: 7px;
+  background: #1a241b;
+}
+.knowledge-card strong {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: #d6e9c4;
+}
+.knowledge-card small {
+  font-size: 9px;
+  color: #8fa67f;
+}
+.node-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #35452e;
+  border-radius: 8px;
+  background: #19231a;
+}
+.node-tools .field-caption {
+  font-size: 11px;
+  font-weight: 500;
+  color: #c5dab2;
+}
+.tool-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.tool-option input[type='checkbox'] {
+  margin-top: 2px;
+  accent-color: #a4cc7a;
+}
+.tool-option strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #e2edd8;
+}
+.tool-option small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: #93a984;
+}
+.tool-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #2f4329;
+  color: #c7e89b;
+  font-size: 9px;
+  font-weight: 600;
+}
+.tool-trace-item {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #32422c;
+}
+.tool-trace-item strong {
+  display: block;
+  font-size: 11px;
+  color: #cbe2b5;
+  margin-bottom: 4px;
+}

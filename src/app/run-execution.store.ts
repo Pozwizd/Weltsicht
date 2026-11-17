@@ -1,5 +1,12 @@
 import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
-import type { RunState, RunSummary, RuntimeHealth, SavedWorkflow } from './diagram.model';
+import type {
+  KnowledgeDocSummary,
+  RunState,
+  RunSummary,
+  RuntimeHealth,
+  SavedWorkflow,
+  ToolCatalogItem,
+} from './diagram.model';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { api, runtimeApi } from './runtime-client';
 import { GraphDocumentStore } from './graph-document.store';
@@ -19,6 +26,8 @@ export class RunExecutionStore {
   readonly serverError = signal('');
   readonly library = signal<SavedWorkflow[]>([]);
   readonly fragments = signal<WorkflowFragment[]>([]);
+  readonly availableTools = signal<ToolCatalogItem[]>([]);
+  readonly knowledgeDocs = signal<KnowledgeDocSummary[]>([]);
   readonly saveBusy = signal(false);
   readonly runBusy = signal(false);
   readonly runnerOpen = signal(false);
@@ -70,6 +79,12 @@ export class RunExecutionStore {
       this.health.set(await runtimeApi.health());
       this.library.set(await runtimeApi.list());
       this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
+      const [tools, knowledge] = await Promise.all([
+        runtimeApi.tools().catch(() => []),
+        runtimeApi.knowledge().catch(() => []),
+      ]);
+      this.availableTools.set(tools);
+      this.knowledgeDocs.set(knowledge);
       this.serverError.set('');
       const runId = this.runId();
       if (runId && !this.stream) {
@@ -129,6 +144,17 @@ export class RunExecutionStore {
   async deleteFragment(id: string): Promise<void> {
     await api(`/fragments/${id}`, { method: 'DELETE' });
     this.fragments.update((all) => all.filter((item) => item.id !== id));
+  }
+
+  async saveKnowledgeDoc(name: string, content: string): Promise<KnowledgeDocSummary> {
+    const saved = await runtimeApi.saveKnowledge(name, content);
+    this.knowledgeDocs.update((all) => [saved, ...all.filter((doc) => doc.name !== saved.name)]);
+    return saved;
+  }
+
+  async deleteKnowledgeDoc(name: string): Promise<void> {
+    await runtimeApi.deleteKnowledge(name);
+    this.knowledgeDocs.update((all) => all.filter((doc) => doc.name !== name));
   }
 
   async refreshRuns(): Promise<void> {

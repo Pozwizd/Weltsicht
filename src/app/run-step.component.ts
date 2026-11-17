@@ -52,6 +52,33 @@ import type { RunState, RunStep } from './diagram.model';
               : '—')
       }}</pre>
     </div>
+    @if (step().toolCalls?.length) {
+      <details class="step-metadata" [open]="step().status === 'running'">
+        <summary>Вызовы инструментов · {{ step().toolCalls!.length }}</summary>
+        @for (call of step().toolCalls!; track call.id) {
+          <div class="tool-trace-item">
+            <strong
+              >{{ call.name }} ·
+              {{
+                call.status === 'done'
+                  ? call.isError
+                    ? 'ошибка'
+                    : call.durationMs !== undefined
+                      ? call.durationMs + ' мс'
+                      : 'готово'
+                  : 'выполняется'
+              }}</strong
+            >
+            @if (call.args) {
+              <pre>{{ call.args }}</pre>
+            }
+            @if (call.output) {
+              <pre [class.error-text]="call.isError">{{ call.output }}</pre>
+            }
+          </div>
+        }
+      </details>
+    }
     @if (step().context) {
       <details class="step-metadata">
         <summary>Контекст шага</summary>
@@ -105,10 +132,10 @@ export class RunStepComponent {
     const snapshot = this.step().snapshot;
     if (!snapshot) return '{}';
     const fields = nodeDefinition(snapshot.type).fields;
-    return JSON.stringify(
-      Object.fromEntries(fields.map((field) => [field.key, snapshot.config[field.key]])),
-      null,
-      2,
-    );
+    const entries: Array<[string, unknown]> = fields.map((field) => [field.key, snapshot.config[field.key]]);
+    if (snapshot.type === 'agent' && snapshot.config.tools.length) {
+      entries.push(['tools', snapshot.config.tools]);
+    }
+    return JSON.stringify(Object.fromEntries(entries), null, 2);
   }
 }

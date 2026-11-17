@@ -123,6 +123,8 @@ export class AppComponent {
   readonly serverError = this.runStore.serverError;
   readonly library = this.runStore.library;
   readonly fragments = this.runStore.fragments;
+  readonly availableTools = this.runStore.availableTools;
+  readonly knowledgeDocs = this.runStore.knowledgeDocs;
   readonly saveBusy = this.runStore.saveBusy;
   readonly runBusy = this.runStore.runBusy;
   readonly runnerOpen = this.runStore.runnerOpen;
@@ -193,6 +195,10 @@ export class AppComponent {
   readonly fragmentName = signal('');
   readonly fragmentBusy = signal(false);
   readonly fragmentFormOpen = signal(false);
+  readonly knowledgeFormOpen = signal(false);
+  readonly knowledgeName = signal('');
+  readonly knowledgeContent = signal('');
+  readonly knowledgeBusy = signal(false);
   readonly showValidation = signal(false);
   readonly isBranchNode = isBranchNode;
   readonly linkOutput = signal<CanvasLink['output']>('default');
@@ -1198,6 +1204,63 @@ export class AppComponent {
     }
   }
 
+  toggleNodeTool(toolName: string): void {
+    const node = this.selectedNode();
+    if (!node || node.type !== 'agent') return;
+    const current = node.config.tools ?? [];
+    const next = current.includes(toolName)
+      ? current.filter((item) => item !== toolName)
+      : [...current, toolName];
+    this.updateNode({ config: { ...node.config, tools: next } });
+  }
+
+  async saveKnowledge(): Promise<void> {
+    if (this.knowledgeBusy()) return;
+    const name = this.knowledgeName().trim();
+    const content = this.knowledgeContent();
+    if (!name || !content.trim()) {
+      this.notify('Укажите имя файла (например, rules.md) и текст документа.');
+      return;
+    }
+    this.knowledgeBusy.set(true);
+    try {
+      await this.runStore.saveKnowledgeDoc(name, content);
+      this.knowledgeName.set('');
+      this.knowledgeContent.set('');
+      this.knowledgeFormOpen.set(false);
+      this.notify(`Документ «${name}» сохранён в базе знаний.`);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось сохранить документ.');
+    } finally {
+      this.knowledgeBusy.set(false);
+    }
+  }
+
+  async uploadKnowledgeFile(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 500_000) throw new Error('Файл превышает лимит 500 КБ.');
+      const text = await file.text();
+      await this.runStore.saveKnowledgeDoc(file.name, text);
+      this.notify(`Документ «${file.name}» добавлен в базу знаний.`);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось загрузить файл в базу знаний.');
+    } finally {
+      input.value = '';
+    }
+  }
+
+  async deleteKnowledge(name: string): Promise<void> {
+    try {
+      await this.runStore.deleteKnowledgeDoc(name);
+      this.notify(`Документ «${name}» удалён из базы знаний.`);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось удалить документ.');
+    }
+  }
+
   insertFragment(fragment: WorkflowFragment): void {
     if (
       this.nodes().length + fragment.nodes.length > 200 ||
@@ -1296,7 +1359,7 @@ export class AppComponent {
     return this.definition(node.type).description;
   }
 
-  setConfig(field: keyof NodeConfig, event: Event): void {
+  setConfig(field: Exclude<keyof NodeConfig, 'tools'>, event: Event): void {
     const node = this.selectedNode();
     if (node)
       this.updateNode({
@@ -1310,7 +1373,7 @@ export class AppComponent {
       });
   }
 
-  editConfig(field: keyof NodeConfig, event: Event): void {
+  editConfig(field: Exclude<keyof NodeConfig, 'tools'>, event: Event): void {
     const node = this.selectedNode();
     if (!node) return;
     this.docStore.editConfig(node.id, field, this.textValue(event));

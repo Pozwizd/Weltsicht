@@ -95,6 +95,22 @@ export function createApi(runtime: Runtime) {
         await runtime.auth.logout();
         return send(response, 200, await runtime.auth.status());
       }
+      if (request.method === 'GET' && url.pathname === '/api/tools')
+        return send(response, 200, runtime.tools());
+      if (url.pathname === '/api/knowledge') {
+        if (request.method === 'GET') return send(response, 200, await runtime.listKnowledge());
+        if (request.method === 'POST') {
+          const data = await body(request);
+          if (typeof data['name'] !== 'string' || typeof data['content'] !== 'string')
+            throw new ApiError(400, 'Укажите имя файла и текстовое содержимое документа.');
+          return send(response, 201, await runtime.saveKnowledge(data['name'], data['content']));
+        }
+      }
+      if (parts[1] === 'knowledge' && parts.length === 3 && request.method === 'DELETE') {
+        await readBody(request);
+        await runtime.deleteKnowledge(decodeURIComponent(parts[2]));
+        return send(response, 200, { ok: true });
+      }
       if (request.method === 'GET' && url.pathname === '/api/workflows')
         return send(response, 200, await runtime.list());
       if (url.pathname === '/api/fragments') {

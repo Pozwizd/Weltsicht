@@ -247,6 +247,77 @@
               Выделите несколько узлов рамкой или Shift + клик и сохраните их как собственный приём мышления.
             </p>
           }
+          <div class="knowledge-section">
+            <div class="section-label">
+              БАЗА ЗНАНИЙ<span>{{ knowledgeDocs().length }}</span>
+            </div>
+            <div class="knowledge-actions">
+              <button
+                type="button"
+                class="button secondary"
+                (click)="knowledgeFormOpen.set(!knowledgeFormOpen())"
+              >
+                <svg class="icon small"><use href="#i-plus" /></svg>
+                {{ knowledgeFormOpen() ? 'Скрыть форму' : 'Добавить документ' }}
+              </button>
+              <label class="button secondary knowledge-upload">
+                <svg class="icon small"><use href="#i-import" /></svg>Файл
+                <input
+                  type="file"
+                  accept=".md,.txt,.json,.csv"
+                  hidden
+                  (change)="uploadKnowledgeFile($event)"
+                />
+              </label>
+            </div>
+            @if (knowledgeFormOpen()) {
+              <div class="knowledge-form">
+                <input
+                  aria-label="Имя документа базы знаний"
+                  placeholder="policy.md"
+                  maxlength="84"
+                  [value]="knowledgeName()"
+                  (input)="knowledgeName.set(textValue($event))"
+                />
+                <textarea
+                  aria-label="Содержимое документа базы знаний"
+                  rows="4"
+                  placeholder="Текст правил, справочника или контекста…"
+                  [value]="knowledgeContent()"
+                  (input)="knowledgeContent.set(textValue($event))"
+                ></textarea>
+                <button
+                  type="button"
+                  class="button primary"
+                  [disabled]="knowledgeBusy() || !knowledgeName().trim() || !knowledgeContent().trim()"
+                  (click)="saveKnowledge()"
+                >
+                  {{ knowledgeBusy() ? 'Сохраняю…' : 'Сохранить документ' }}
+                </button>
+              </div>
+            }
+            @for (doc of knowledgeDocs(); track doc.name) {
+              <div class="knowledge-card">
+                <span
+                  ><strong>{{ doc.name }}</strong
+                  ><small>{{ doc.size }} байт</small></span
+                >
+                <button
+                  type="button"
+                  class="icon-button"
+                  [attr.aria-label]="'Удалить документ: ' + doc.name"
+                  (click)="deleteKnowledge(doc.name)"
+                >
+                  <svg class="icon small"><use href="#i-trash" /></svg>
+                </button>
+              </div>
+            } @empty {
+              <p class="panel-empty">
+                Добавьте `.md`, `.txt`, `.json` или `.csv`, чтобы AI-узлы могли читать их через инструмент
+                `knowledge_read`.
+              </p>
+            }
+          </div>
         } @else {
           <div class="section-label">
             УЗЛЫ ГРАФА<span>{{ nodes().length }}</span>
@@ -1082,6 +1153,38 @@
               }
             </div>
             @if (node.type === 'agent') {
+              @if (availableTools().length) {
+                <div class="node-tools">
+                  <span class="field-caption">Инструменты узла</span>
+                  @for (tool of availableTools(); track tool.name) {
+                    <label class="tool-option">
+                      <input
+                        type="checkbox"
+                        [checked]="node.config.tools.includes(tool.name)"
+                        (change)="toggleNodeTool(tool.name)"
+                      />
+                      <span>
+                        <strong
+                          >{{ tool.name }}
+                          @if (tool.source === 'mcp') {
+                            <span class="tool-badge">MCP</span>
+                          }
+                        </strong>
+                        <small>{{ tool.description }}</small>
+                      </span>
+                    </label>
+                  }
+                  @if (
+                    node.config.tools.includes('knowledge_read') ||
+                    node.config.tools.includes('knowledge_list')
+                  ) {
+                    <p class="config-hint">
+                      Документов в базе знаний: {{ knowledgeDocs().length }}. Управляйте ими во вкладке «Мои
+                      приёмы».
+                    </p>
+                  }
+                </div>
+              }
               @if (node.config.provider === 'openai') {
                 <div class="node-auth-card">
                   <span>{{

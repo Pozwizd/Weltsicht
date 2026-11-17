@@ -133,7 +133,7 @@ export class GraphDocumentStore {
     return true;
   }
 
-  editConfig(id: string, field: keyof NodeConfig, value: string): void {
+  editConfig(id: string, field: Exclude<keyof NodeConfig, 'tools'>, value: string): void {
     this.toastUndo.set(false);
     this.configEdit ??= structuredClone(this.diagram());
     this.diagram.update((graph) => ({

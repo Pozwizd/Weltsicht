@@ -9,6 +9,7 @@ import type {
   RunState,
   RunStep,
   StepUsage,
+  ToolCallTrace,
 } from '../shared/workflow.js';
 import type { RunDoc, ThinkingNode } from './runtime.js';
 
@@ -16,7 +17,13 @@ type Values = { input: string; previous: string; context: string };
 type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact | null };
 type Ledger = { edges: Record<string, EdgeValue>; done: string[]; count: number };
 type Input = { graph: Diagram; input: string; reused: RunStep[] };
-type NodeResult = { output: string; context: string; branch: string; usage?: StepUsage };
+type NodeResult = {
+  output: string;
+  context: string;
+  branch: string;
+  usage?: StepUsage;
+  toolCalls?: ToolCallTrace[];
+};
 type ChildWait = { child: TaskId<NodeResult>; nodeId: string; inputs: Artifact[] };
 type Phase =
   | (Ledger & { phase: 'dispatch' })
@@ -131,6 +138,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
     branch: string,
     now: number,
     usage?: StepUsage,
+    toolCalls?: ToolCallTrace[],
   ) => {
     const step = run.steps.find((item) => item.id === stepId)!;
     Object.assign(step, {
@@ -141,6 +149,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
       artifact,
       finishedAt: now,
       ...(usage ? { usage } : {}),
+      ...(toolCalls?.length ? { toolCalls } : {}),
     });
     if (step.type === 'output') run.output = [run.output, artifact.text].filter(Boolean).join('\n\n');
   };
@@ -388,6 +397,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               outcome.result.branch,
               runtime.now(),
               outcome.result.usage,
+              outcome.result.toolCalls,
             );
             ledger = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact);
           }

@@ -13,6 +13,7 @@ import {
   defineTask,
   Harness,
   LiveDoc,
+  ToolResultEntry,
   UsageDoc,
 } from '@earendil-works/pi-durable';
 import type { ConversationId, LiveState, TaskId, Tx } from '@earendil-works/pi-durable';
@@ -21,16 +22,20 @@ import { interpolate, validateWorkflow, parseDiagram } from '../shared/workflow.
 import type {
   CanvasNode,
   Diagram,
+  KnowledgeDocSummary,
   RunState,
   RuntimeHealth,
   SavedWorkflow,
   StepUsage,
+  ToolCallTrace,
+  ToolCatalogItem,
 } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
 import { ApiError } from './errors.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
+import { createBuiltinTools, createKnowledgeStore, type LookupFn } from './tools.js';
 import { extractFragment } from '../shared/fragments.js';
 import type { WorkflowFragment } from '../shared/fragments.js';
 export { ApiError } from './errors.js';
@@ -103,7 +108,13 @@ export const RunDoc = defineDoc<RunState>({
 });
 
 type Values = { input: string; previous: string; context: string };
-type NodeResult = { output: string; context: string; branch: string; usage?: StepUsage };
+type NodeResult = {
+  output: string;
+  context: string;
+  branch: string;
+  usage?: StepUsage;
+  toolCalls?: ToolCallTrace[];
+};
 type NodeInput = { node: CanvasNode; values: Values };
 type NodePhase =
   | { phase: 'execute' }
@@ -119,6 +130,7 @@ async function completeNode(tx: Tx, conversationId: ConversationId, taskId: Task
     step.context = result.context;
     step.branch = result.branch;
     if (result.usage) step.usage = result.usage;
+    if (result.toolCalls?.length) step.toolCalls = result.toolCalls;
     step.finishedAt = Date.now();
   }
   return { status: 'terminal' as const, outcome: { status: 'completed' as const, result } };
@@ -135,12 +147,17 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
         await runtime.commit(async (tx) => {
           const child = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
           await tx.doc(LiveDoc, child.id);
+          const enabledTools = new Set(node.config.tools ?? []);
+          const selectedTools = runtime.registry
+            .tools()
+            .filter((entry) => enabledTools.has(entry.tool.name))
+            .map((entry) => entry.tool);
           await configure(tx, child.id, {
             model: { provider: node.config.provider, modelId: node.config.model },
             thinkingLevel: node.config.thinkingLevel,
             instructions:
               node.config.instructions + (values.context ? `\n\nКонтекст задачи:\n${values.context}` : ''),
-            tools: [],
+            tools: selectedTools,
           });
           return { status: 'running', checkpoint: { phase: 'agent', conversationId: child.id } };
         }, ctx);
@@ -181,7 +198,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
       if (!child) throw new Error('Не найдена сохранённая сессия AI-узла.');
       const liveWatch = await runtime.watchDoc(LiveDoc, childId, ctx);
       let stopped = false;
-      let lastText = '';
+      let lastSignature = '';
       let pendingCommit: Promise<void> = Promise.resolve();
       const extractText = (live: Readonly<LiveState> | null | undefined) => {
         const content = live?.generation?.message?.content;
@@ -198,23 +215,39 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           .join('\n')
           .slice(0, 100000);
       };
-      const pushPartial = (partial: string) => {
-        if (!partial || partial === lastText || stopped || runtime.signal.aborted) return;
-        lastText = partial;
+      const extractTools = (live: Readonly<LiveState> | null | undefined): ToolCallTrace[] => {
+        if (!Array.isArray(live?.tools) || !live.tools.length) return [];
+        return live.tools.map((slot) => ({
+          id: slot.callId,
+          name: slot.name,
+          args: '',
+          status: slot.status,
+          output: typeof slot.output === 'string' ? slot.output.slice(0, 8000) : '',
+          ...(slot.diagnostics?.some((item) => item.severity === 'error') ? { isError: true } : {}),
+        }));
+      };
+      const pushLive = (partial: string, tools: ToolCallTrace[]) => {
+        const signature = `${partial}\0${JSON.stringify(tools)}`;
+        if ((!partial && !tools.length) || signature === lastSignature || stopped || runtime.signal.aborted)
+          return;
+        lastSignature = signature;
         pendingCommit = pendingCommit
           .then(async () => {
             if (stopped || runtime.signal.aborted) return;
             await runtime.commit(async (tx) => {
               const run = await tx.doc(RunDoc, runtime.conversationId);
               const step = run.steps.find((s) => s.id === String(task.id));
-              if (step && step.status === 'running') step.output = partial;
+              if (step && step.status === 'running') {
+                if (partial) step.output = partial;
+                if (tools.length) step.toolCalls = tools;
+              }
               return undefined;
             }, ctx);
           })
           .catch(() => undefined);
       };
       liveWatch?.start(async (live) => {
-        pushPartial(extractText(live));
+        pushLive(extractText(live), extractTools(live));
       });
       const settled = await (async () => {
         try {
@@ -264,11 +297,60 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           }),
           { input: 0, output: 0, reasoning: 0, totalTokens: 0, costTotal: 0 },
         );
+        const transcript = await tx.scanEntries({ conversationId: childId, order: 'ascending' }, 200);
+        const toolCalls: ToolCallTrace[] = [];
+        const callIndex = new Map<string, ToolCallTrace>();
+        for (const item of transcript.items) {
+          if (AssistantEntry.is(item)) {
+            const assistantMsg = item.model?.[0];
+            if (assistantMsg?.role === 'assistant') {
+              for (const part of assistantMsg.content) {
+                if (part.type === 'toolCall') {
+                  const trace: ToolCallTrace = {
+                    id: part.id,
+                    name: part.name,
+                    args: JSON.stringify(part.arguments ?? {}).slice(0, 4000),
+                    status: 'done',
+                    output: '',
+                  };
+                  toolCalls.push(trace);
+                  callIndex.set(part.id, trace);
+                }
+              }
+            }
+          } else if (ToolResultEntry.is(item)) {
+            const resultMsg = item.model?.[0];
+            if (resultMsg?.role === 'toolResult') {
+              const text = resultMsg.content
+                .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+                .map((part) => part.text)
+                .join('\n')
+                .slice(0, 8000);
+              const target = callIndex.get(resultMsg.toolCallId);
+              if (target) {
+                target.output = text;
+                target.isError = resultMsg.isError;
+                if (resultMsg.durationMs !== undefined) target.durationMs = resultMsg.durationMs;
+              } else {
+                toolCalls.push({
+                  id: resultMsg.toolCallId,
+                  name: resultMsg.toolName,
+                  args: '',
+                  status: 'done',
+                  output: text,
+                  isError: resultMsg.isError,
+                  ...(resultMsg.durationMs !== undefined ? { durationMs: resultMsg.durationMs } : {}),
+                });
+              }
+            }
+          }
+        }
         return completeNode(tx, runtime.conversationId, task.id, {
           output,
           context: task.input.values.context,
           branch: 'default',
           ...(usage.totalTokens > 0 || usage.costTotal > 0 ? { usage } : {}),
+          ...(toolCalls.length ? { toolCalls } : {}),
         });
       }, ctx);
     },
@@ -407,7 +489,11 @@ export const ThinkingGraph = defineTask<GraphInput, GraphPhase, string>({
 
 export const ThinkingGraphWithPorts = createGraphEngine(RunDoc, ThinkingNode);
 
-export async function openRuntime(database: string, injectedModels?: Models) {
+export async function openRuntime(
+  database: string,
+  injectedModels?: Models,
+  options?: { fetchImpl?: typeof fetch; lookupImpl?: LookupFn },
+) {
   const credentials = await FileCredentialStore.open(`${database}.auth`);
   const configuredModels = createModels({ credentials });
   if (!injectedModels) {
@@ -416,9 +502,15 @@ export async function openRuntime(database: string, injectedModels?: Models) {
   }
   const models = injectedModels ?? configuredModels;
   const auth = new OpenAIAuth(models, credentials, await credentials.deviceId());
+  const knowledge = createKnowledgeStore(`${database}.knowledge`);
+  const builtinTools = createBuiltinTools(knowledge, options);
   const registry = createRegistry();
   registry.install(
-    defineExtension({ name: 'weltsicht', tasks: [ThinkingNode, ThinkingGraph, ThinkingGraphWithPorts] }),
+    defineExtension({
+      name: 'weltsicht',
+      tools: builtinTools,
+      tasks: [ThinkingNode, ThinkingGraph, ThinkingGraphWithPorts],
+    }),
   );
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
@@ -476,6 +568,19 @@ export async function openRuntime(database: string, injectedModels?: Models) {
     auth,
     health,
     getRunRef,
+    tools: (): ToolCatalogItem[] =>
+      registry
+        .snapshot()
+        .tools()
+        .map((entry) => ({
+          name: entry.tool.name,
+          description: entry.tool.description,
+          source: entry.extension.name === 'weltsicht-mcp' ? 'mcp' : 'builtin',
+        })),
+    listKnowledge: (): Promise<KnowledgeDocSummary[]> => knowledge.list(),
+    saveKnowledge: (name: string, content: string): Promise<KnowledgeDocSummary> =>
+      knowledge.save(name, content),
+    deleteKnowledge: (name: string): Promise<void> => knowledge.remove(name),
     generateDraft: (input: { prompt: string; provider?: 'openai' | 'anthropic'; model?: string }) =>
       generateWorkflowDraft(harness, models, health, Boolean(injectedModels), input),
     fragments: async () => (await workspace()).fragments ?? [],

@@ -25,6 +25,7 @@ export type NodeConfig = {
   operator: 'contains' | 'equals';
   value: string;
   seconds: number;
+  tools: string[];
 };
 export type CanvasNode = {
   id: string;
@@ -68,6 +69,25 @@ export type StepUsage = {
   totalTokens: number;
   costTotal: number;
 };
+export type ToolCallTrace = {
+  id: string;
+  name: string;
+  args: string;
+  status: 'pending' | 'running' | 'done';
+  output: string;
+  isError?: boolean;
+  durationMs?: number;
+};
+export type KnowledgeDocSummary = {
+  name: string;
+  size: number;
+  updatedAt: number;
+};
+export type ToolCatalogItem = {
+  name: string;
+  description: string;
+  source: 'builtin' | 'mcp';
+};
 export type HumanRequest = {
   id: string;
   nodeId: string;
@@ -108,6 +128,7 @@ export type RunStep = {
   reusedFrom?: { runId: string; stepId: string };
   usage?: StepUsage;
   editedByHuman?: boolean;
+  toolCalls?: ToolCallTrace[];
 };
 export type RunState = {
   id: string;
@@ -187,6 +208,7 @@ export function defaultConfig(): NodeConfig {
     operator: 'contains',
     value: '',
     seconds: 5,
+    tools: [],
   };
 }
 export function emptyDiagram(): Diagram {
@@ -351,6 +373,20 @@ export function parseDiagram(value: unknown): Diagram {
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 86400)
           throw new Error('Длительность должна быть от 0 до 86400 секунд.');
         config.seconds = value;
+      } else if (key === 'tools') {
+        if (rawConfig['tools'] === undefined) {
+          config.tools = [];
+        } else {
+          if (!Array.isArray(rawConfig['tools']) || rawConfig['tools'].length > 50)
+            throw new Error('Некорректный список инструментов узла.');
+          const seen = new Set<string>();
+          for (const entry of rawConfig['tools']) {
+            if (typeof entry !== 'string' || !/^[a-zA-Z0-9_.:-]{1,120}$/.test(entry))
+              throw new Error('Некорректное имя инструмента.');
+            seen.add(entry);
+          }
+          config.tools = [...seen];
+        }
       } else {
         const parsed = text(value, field?.max ?? (key === 'model' ? 150 : key === 'value' ? 2000 : 20000));
         if (field?.options && !field.options.some((option) => option.value === parsed))
@@ -466,6 +502,13 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
         add(node.id, 'Некорректная длительность.');
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
         add(node.id, 'Слишком длинное значение «' + field.name + '».');
+    }
+    if (node.config.tools.length > 50) add(node.id, 'Слишком много инструментов у одного узла (до 50).');
+    for (const toolName of node.config.tools) {
+      if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(toolName)) {
+        add(node.id, 'Некорректное имя инструмента: ' + toolName);
+        break;
+      }
     }
   }
   for (const link of graph.links) {
