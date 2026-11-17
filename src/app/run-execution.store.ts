@@ -1,0 +1,250 @@
+import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
+import type { RunState, RunSummary, RuntimeHealth, SavedWorkflow } from './diagram.model';
+import type { WorkflowFragment } from '../../shared/fragments';
+import { api, runtimeApi } from './runtime-client';
+import { GraphDocumentStore } from './graph-document.store';
+
+@Injectable()
+export class RunExecutionStore {
+  private readonly docStore = inject(GraphDocumentStore);
+  private readonly destroyRef = inject(DestroyRef);
+  private stream: EventSource | null = null;
+  private pendingRequest: { id: string; workflowId: string; revision: number; input: string } | null = null;
+  private pendingReplay: { id: string; runId: string; nodeId: string; revision: number } | null = null;
+
+  readonly health = signal<RuntimeHealth | null>(null);
+  readonly openaiMethod = computed(
+    () => this.health()?.providers.find((provider) => provider.id === 'openai')?.method ?? 'none',
+  );
+  readonly serverError = signal('');
+  readonly library = signal<SavedWorkflow[]>([]);
+  readonly fragments = signal<WorkflowFragment[]>([]);
+  readonly saveBusy = signal(false);
+  readonly runBusy = signal(false);
+  readonly runnerOpen = signal(false);
+  readonly runInput = signal('');
+  readonly runState = signal<RunState | null>(null);
+  readonly runHistory = signal<RunSummary[]>([]);
+  readonly runId = signal('');
+  readonly runTab = signal<'trace' | 'result' | 'history' | 'compare'>('trace');
+  readonly comparisonRun = signal<RunState | null>(null);
+  readonly showSkipped = signal(false);
+  readonly decisionNote = signal('');
+  readonly decisionBusy = signal(false);
+  readonly decisionError = signal('');
+  readonly visibleSteps = computed(() =>
+    (this.runState()?.steps ?? []).filter((step) => this.showSkipped() || step.status !== 'skipped'),
+  );
+  readonly streamConnected = signal(false);
+  readonly activeStep = signal('');
+  readonly running = computed(() => ['running', 'waiting'].includes(this.runState()?.status ?? ''));
+  readonly currentStep = computed(() => {
+    const steps = this.visibleSteps();
+    return steps.find((step) => step.id === this.activeStep()) ?? steps.at(-1);
+  });
+
+  constructor() {
+    this.destroyRef.onDestroy(() => this.stream?.close());
+    effect(() => {
+      this.docStore.setPersistedRunId(this.runId());
+    });
+  }
+
+  async refreshRuntime(): Promise<void> {
+    try {
+      this.health.set(await runtimeApi.health());
+      this.library.set(await runtimeApi.list());
+      this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
+      this.serverError.set('');
+      const runId = this.runId();
+      if (runId && !this.stream) {
+        try {
+          this.attachRun(await api<RunState>(`/runs/${runId}`));
+        } catch {
+          this.runId.set('');
+          this.runState.set(null);
+        }
+      }
+    } catch {
+      this.health.set(null);
+      this.serverError.set('Сервер Pi Durable недоступен. Черновик доступен локально.');
+    }
+  }
+
+  async saveWorkflow(): Promise<SavedWorkflow | undefined> {
+    this.docStore.finishConfigEdit();
+    if (this.saveBusy()) return undefined;
+    const graph = structuredClone(this.docStore.diagram());
+    const revision = this.docStore.revision();
+    if (!this.docStore.dirty() && revision) {
+      const saved = this.library().find(
+        (item) => item.workflow.id === graph.id && item.revision === revision,
+      );
+      if (saved) return saved;
+    }
+    this.saveBusy.set(true);
+    try {
+      const saved = await runtimeApi.save(graph, this.docStore.revisions()[graph.id] ?? 0);
+      this.docStore.markSaved(saved);
+      this.library.update((all) => [saved, ...all.filter((item) => item.workflow.id !== graph.id)]);
+      this.serverError.set('');
+      return saved;
+    } finally {
+      this.saveBusy.set(false);
+    }
+  }
+
+  async deleteWorkflow(id: string): Promise<void> {
+    await runtimeApi.deleteWorkflow(id);
+    this.library.update((all) => all.filter((item) => item.workflow.id !== id));
+    this.docStore.markDeleted(id);
+  }
+
+  async saveFragment(nodeIds: string[], title: string): Promise<WorkflowFragment> {
+    this.docStore.finishConfigEdit();
+    const graph = structuredClone(this.docStore.diagram());
+    const saved = await api<WorkflowFragment>('/fragments', {
+      method: 'POST',
+      body: JSON.stringify({ graph, nodeIds, title }),
+    });
+    this.fragments.update((all) => [saved, ...all]);
+    return saved;
+  }
+
+  async deleteFragment(id: string): Promise<void> {
+    await api(`/fragments/${id}`, { method: 'DELETE' });
+    this.fragments.update((all) => all.filter((item) => item.id !== id));
+  }
+
+  async refreshRuns(): Promise<void> {
+    try {
+      this.runHistory.set(await runtimeApi.runs(this.docStore.diagram().id));
+    } catch {
+      this.runHistory.set([]);
+    }
+  }
+
+  async startRun(): Promise<RunState | undefined> {
+    if (this.running() || this.runBusy() || this.saveBusy()) return undefined;
+    const input = this.runInput().trim();
+    if (!input) return undefined;
+    this.runBusy.set(true);
+    try {
+      const saved = await this.saveWorkflow();
+      if (!saved) return undefined;
+      if (
+        !this.pendingRequest ||
+        this.pendingRequest.workflowId !== saved.workflow.id ||
+        this.pendingRequest.revision !== saved.revision ||
+        this.pendingRequest.input !== input
+      )
+        this.pendingRequest = {
+          id: crypto.randomUUID(),
+          workflowId: saved.workflow.id,
+          revision: saved.revision,
+          input,
+        };
+      const run = await runtimeApi.start(saved.workflow.id, saved.revision, input, this.pendingRequest.id);
+      this.pendingRequest = null;
+      this.attachRun(run);
+      this.runTab.set('trace');
+      this.activeStep.set('');
+      this.runnerOpen.set(true);
+      void this.refreshRuns();
+      return run;
+    } finally {
+      this.runBusy.set(false);
+    }
+  }
+
+  async replayFrom(nodeId: string): Promise<RunState | undefined> {
+    const parent = this.runState();
+    if (!parent || this.running() || this.runBusy() || this.saveBusy()) return undefined;
+    this.runBusy.set(true);
+    try {
+      const saved = await this.saveWorkflow();
+      if (!saved) return undefined;
+      if (
+        !this.pendingReplay ||
+        this.pendingReplay.runId !== parent.id ||
+        this.pendingReplay.nodeId !== nodeId ||
+        this.pendingReplay.revision !== saved.revision
+      )
+        this.pendingReplay = { id: crypto.randomUUID(), runId: parent.id, nodeId, revision: saved.revision };
+      const next = await runtimeApi.replay(parent.id, nodeId, saved.revision, this.pendingReplay.id);
+      this.pendingReplay = null;
+      this.comparisonRun.set(parent);
+      this.attachRun(next);
+      this.runTab.set('trace');
+      this.activeStep.set('');
+      this.runnerOpen.set(true);
+      void this.refreshRuns();
+      return next;
+    } finally {
+      this.runBusy.set(false);
+    }
+  }
+
+  async showRun(id: string): Promise<void> {
+    this.attachRun(await api<RunState>(`/runs/${id}`));
+    this.runTab.set('trace');
+  }
+
+  async stopRun(): Promise<void> {
+    const run = this.runState();
+    if (!run || !['running', 'waiting'].includes(run.status)) return;
+    await runtimeApi.stop(run.id);
+  }
+
+  async compareWith(id: string): Promise<void> {
+    if (!id) {
+      this.comparisonRun.set(null);
+      return;
+    }
+    this.comparisonRun.set(await api<RunState>(`/runs/${id}`));
+  }
+
+  async answerHuman(answer: 'true' | 'false'): Promise<void> {
+    const run = this.runState();
+    const request = run?.pending;
+    if (!run || !request || request.answer || this.decisionBusy()) return;
+    this.decisionBusy.set(true);
+    this.decisionError.set('');
+    try {
+      await runtimeApi.answer(run.id, request.id, answer, this.decisionNote());
+      this.decisionNote.set('');
+    } catch (error) {
+      this.decisionError.set(error instanceof Error ? error.message : 'Не удалось сохранить решение.');
+    } finally {
+      this.decisionBusy.set(false);
+    }
+  }
+
+  private attachRun(run: RunState): void {
+    if (this.comparisonRun()?.id === run.id) this.comparisonRun.set(null);
+    this.stream?.close();
+    this.stream = null;
+    this.runState.set(run);
+    this.runId.set(run.id);
+    this.streamConnected.set(true);
+    if (!['running', 'waiting'].includes(run.status)) return;
+    const stream = new EventSource(`/api/runs/${run.id}/events`);
+    this.stream = stream;
+    stream.onmessage = (event) => {
+      if (this.stream !== stream) return;
+      try {
+        const next = JSON.parse(event.data) as RunState;
+        this.runState.set(next);
+        this.streamConnected.set(true);
+        if (!['running', 'waiting'].includes(next.status)) {
+          stream.close();
+          this.stream = null;
+          void this.refreshRuns();
+        }
+      } catch {
+        this.streamConnected.set(false);
+      }
+    };
+    stream.onerror = () => this.streamConnected.set(false);
+  }
+}

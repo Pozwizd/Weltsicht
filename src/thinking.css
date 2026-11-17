@@ -617,17 +617,34 @@ app-run-comparison {
   padding-top: 9px;
   padding-bottom: 9px;
 }
+.saved-graph-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 9px;
+}
 .saved-graph {
   display: flex;
   align-items: center;
   gap: 11px;
   text-align: left;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   border: 1px solid #364630;
   background: #1d281e;
   border-radius: 7px;
   padding: 12px 9px;
-  margin-bottom: 9px;
+}
+.saved-graph-item .delete-graph {
+  flex-shrink: 0;
+  color: #a1846b;
+  border: 1px solid #364630;
+  background: #1d281e;
+  border-radius: 7px;
+}
+.saved-graph-item .delete-graph:hover {
+  color: #e2a2a8;
+  border-color: #6b414a;
 }
 .saved-graph.active {
   border-color: #728958;

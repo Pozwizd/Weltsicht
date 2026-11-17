@@ -1,9 +1,10 @@
-import { Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
 import type { RunState, RunSummary } from './diagram.model';
 
 @Component({
   selector: 'app-run-comparison',
   standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <label class="comparison-picker"
       >Сравнить с запуском<select

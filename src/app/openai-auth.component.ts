@@ -1,10 +1,21 @@
-import { Component, DestroyRef, ElementRef, inject, input, output, signal, viewChild } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import type { OpenAIAuthStatus } from '../../shared/workflow';
 import { api } from './runtime-client';
 
 @Component({
   selector: 'app-openai-auth',
   standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './openai-auth.component.html',
   styleUrl: './openai-auth.component.css',
 })

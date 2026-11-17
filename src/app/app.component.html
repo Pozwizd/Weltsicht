@@ -193,17 +193,27 @@
             СОХРАНЕНО В SQLITE<span>{{ library().length }}</span>
           </div>
           @for (saved of library(); track saved.workflow.id) {
-            <button
-              class="saved-graph"
-              [class.active]="saved.workflow.id === diagram().id"
-              (click)="requestSaved(saved)"
-            >
-              <svg class="icon"><use href="#i-flow" /></svg
-              ><span
-                ><strong>{{ saved.workflow.title }}</strong
-                ><small>v{{ saved.revision }} · {{ saved.workflow.nodes.length }} узлов</small></span
-              ><svg class="icon small"><use href="#i-chevron" /></svg>
-            </button>
+            <div class="saved-graph-item">
+              <button
+                class="saved-graph"
+                [class.active]="saved.workflow.id === diagram().id"
+                (click)="requestSaved(saved)"
+              >
+                <svg class="icon"><use href="#i-flow" /></svg
+                ><span
+                  ><strong>{{ saved.workflow.title }}</strong
+                  ><small>v{{ saved.revision }} · {{ saved.workflow.nodes.length }} узлов</small></span
+                ><svg class="icon small"><use href="#i-chevron" /></svg>
+              </button>
+              <button
+                class="icon-button delete-graph"
+                aria-label="Удалить граф"
+                title="Удалить из библиотеки"
+                (click)="deleteSavedGraph(saved.workflow.id)"
+              >
+                <svg class="icon small"><use href="#i-trash" /></svg>
+              </button>
+            </div>
           } @empty {
             <p class="panel-empty">
               Сохраните первый граф, чтобы вернуться к нему с любого браузера на этом сервере.

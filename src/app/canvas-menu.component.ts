@@ -1,4 +1,14 @@
-import { effect, Component, ElementRef, HostListener, inject, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  effect,
+  Component,
+  ElementRef,
+  HostListener,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { NODE_TYPES, NodeType } from './diagram.model';
 
 export type CanvasMenuAction = {
@@ -24,6 +34,7 @@ export type CanvasMenu = {
 @Component({
   selector: 'app-canvas-menu',
   standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './canvas-menu.component.html',
   styleUrl: './canvas-menu.component.css',
 })

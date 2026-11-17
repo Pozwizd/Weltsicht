@@ -1,5 +1,6 @@
 import {
   afterNextRender,
+  ChangeDetectionStrategy,
   Component,
   computed,
   DestroyRef,
@@ -32,17 +33,11 @@ import {
   NodeConfig,
   NODE_TYPES,
   TemplateKind,
-  RunState,
-  RunSummary,
-  RuntimeHealth,
   SavedWorkflow,
-  validateWorkflow,
-  STORAGE_KEY,
   templateDiagram,
   WORLD_H,
   WORLD_W,
 } from './diagram.model';
-import { api, runtimeApi } from './runtime-client';
 import { IconsComponent } from './icons.component';
 import { OpenAIAuthComponent } from './openai-auth.component';
 import { CanvasMenuComponent, CanvasMenu } from './canvas-menu.component';
@@ -50,6 +45,9 @@ import { RunStepComponent } from './run-step.component';
 import { RunComparisonComponent } from './run-comparison.component';
 import { extractFragment, instantiateFragment } from '../../shared/fragments';
 import type { WorkflowFragment } from '../../shared/fragments';
+import { CanvasViewportStore } from './canvas-viewport.store';
+import { GraphDocumentStore } from './graph-document.store';
+import { RunExecutionStore } from './run-execution.store';
 
 type Tool = 'select' | 'create' | 'link' | 'hand';
 type Selection = { type: 'node' | 'link'; id: string } | null;
@@ -57,6 +55,8 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
 @Component({
   selector: 'app-root',
   standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [GraphDocumentStore, CanvasViewportStore, RunExecutionStore],
   imports: [
     IconsComponent,
     OpenAIAuthComponent,
@@ -68,6 +68,9 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
 })
 export class AppComponent {
   private readonly destroyRef = inject(DestroyRef);
+  private readonly docStore = inject(GraphDocumentStore);
+  private readonly viewport = inject(CanvasViewportStore);
+  private readonly runStore = inject(RunExecutionStore);
   private readonly canvas = viewChild.required<ElementRef<HTMLElement>>('canvas');
   private readonly openaiAuth = viewChild.required(OpenAIAuthComponent);
   private drag: {
@@ -84,7 +87,6 @@ export class AppComponent {
   private spacePressed = false;
   private toastTimer?: ReturnType<typeof setTimeout>;
   private menuFocus: HTMLElement | null = null;
-  private deletionSnapshot: Diagram | null = null;
   private connectionDrag: {
     from: string;
     output: CanvasLink['output'];
@@ -94,18 +96,49 @@ export class AppComponent {
   } | null = null;
   private suppressPortClick = false;
   private previousFocus: HTMLElement | null = null;
-  private stream: EventSource | null = null;
-  private configEdit: Diagram | null = null;
   private savedToOpen: SavedWorkflow | null = null;
-  private pendingRequest: { id: string; workflowId: string; revision: number; input: string } | null = null;
-  private pendingReplay: { id: string; runId: string; nodeId: string; revision: number } | null = null;
-  private clipboard: WorkflowFragment | null = null;
-  private readonly undoStack = signal<Diagram[]>([]);
-  private readonly redoStack = signal<Diagram[]>([]);
+  private storageNotified = false;
 
-  readonly diagram = signal<Diagram>(emptyDiagram());
-  readonly nodes = computed(() => this.diagram().nodes);
-  readonly links = computed(() => this.diagram().links);
+  readonly diagram = this.docStore.diagram;
+  readonly nodes = this.docStore.nodes;
+  readonly links = this.docStore.links;
+  readonly revision = this.docStore.revision;
+  readonly dirty = this.docStore.dirty;
+  readonly storageStatus = this.docStore.storageStatus;
+  readonly canUndo = this.docStore.canUndo;
+  readonly canRedo = this.docStore.canRedo;
+  readonly issues = this.docStore.issues;
+  readonly toastUndo = this.docStore.toastUndo;
+
+  readonly size = this.viewport.size;
+  readonly view = this.viewport.view;
+  readonly snap = this.viewport.snap;
+  readonly zoomPercent = this.viewport.zoomPercent;
+  readonly sceneTransform = this.viewport.sceneTransform;
+
+  readonly health = this.runStore.health;
+  readonly openaiMethod = this.runStore.openaiMethod;
+  readonly serverError = this.runStore.serverError;
+  readonly library = this.runStore.library;
+  readonly fragments = this.runStore.fragments;
+  readonly saveBusy = this.runStore.saveBusy;
+  readonly runBusy = this.runStore.runBusy;
+  readonly runnerOpen = this.runStore.runnerOpen;
+  readonly runInput = this.runStore.runInput;
+  readonly runState = this.runStore.runState;
+  readonly runHistory = this.runStore.runHistory;
+  readonly runTab = this.runStore.runTab;
+  readonly comparisonRun = this.runStore.comparisonRun;
+  readonly showSkipped = this.runStore.showSkipped;
+  readonly decisionNote = this.runStore.decisionNote;
+  readonly decisionBusy = this.runStore.decisionBusy;
+  readonly decisionError = this.runStore.decisionError;
+  readonly visibleSteps = this.runStore.visibleSteps;
+  readonly streamConnected = this.runStore.streamConnected;
+  readonly activeStep = this.runStore.activeStep;
+  readonly running = this.runStore.running;
+  readonly currentStep = this.runStore.currentStep;
+
   readonly tool = signal<Tool>('select');
   readonly shape = signal<NodeType>('agent');
   readonly selection = signal<Selection>(null);
@@ -140,9 +173,6 @@ export class AppComponent {
   });
   readonly linkFrom = signal<string | null>(null);
   readonly editing = signal<string | null>(null);
-  readonly size = signal({ w: 1, h: 1 });
-  readonly view = signal({ x: 0, y: 0, zoom: 1 });
-  readonly snap = signal(true);
   readonly tab = signal<'shapes' | 'templates' | 'layers' | 'graphs' | 'patterns'>('shapes');
   readonly search = signal('');
   readonly sidebarOpen = signal(false);
@@ -150,54 +180,19 @@ export class AppComponent {
   readonly exportOpen = signal(false);
   readonly pendingAction = signal<'new' | TemplateKind | 'saved' | null>(null);
   readonly toast = signal('');
-  readonly toastUndo = signal(false);
   readonly canvasMenu = signal<CanvasMenu | null>(null);
   readonly connectionPreview = signal<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
-  readonly storageStatus = signal<'saved' | 'unavailable'>('saved');
-  readonly ready = signal(false);
   readonly shapes = NODE_TYPES;
-  readonly health = signal<RuntimeHealth | null>(null);
-  readonly openaiMethod = computed(
-    () => this.health()?.providers.find((provider) => provider.id === 'openai')?.method ?? 'none',
-  );
-  readonly serverError = signal('');
-  readonly library = signal<SavedWorkflow[]>([]);
-  readonly fragments = signal<WorkflowFragment[]>([]);
   readonly fragmentName = signal('');
   readonly fragmentBusy = signal(false);
   readonly fragmentFormOpen = signal(false);
-  readonly revisions = signal<Record<string, number>>({});
-  readonly savedCopies = signal<Record<string, string>>({});
-  readonly revision = computed(() => this.revisions()[this.diagram().id] ?? 0);
-  readonly dirty = computed(() => JSON.stringify(this.diagram()) !== this.savedCopies()[this.diagram().id]);
-  readonly saveBusy = signal(false);
-  readonly runBusy = signal(false);
-  readonly runnerOpen = signal(false);
-  readonly runInput = signal('');
-  readonly runState = signal<RunState | null>(null);
-  readonly runHistory = signal<RunSummary[]>([]);
-  readonly runId = signal('');
-  readonly runTab = signal<'trace' | 'result' | 'history' | 'compare'>('trace');
-  readonly comparisonRun = signal<RunState | null>(null);
-  readonly showSkipped = signal(false);
-  readonly decisionNote = signal('');
-  readonly decisionBusy = signal(false);
-  readonly decisionError = signal('');
-  readonly visibleSteps = computed(() =>
-    (this.runState()?.steps ?? []).filter((step) => this.showSkipped() || step.status !== 'skipped'),
-  );
-  readonly streamConnected = signal(false);
-  readonly activeStep = signal('');
   readonly showValidation = signal(false);
-  readonly issues = computed(() => validateWorkflow(this.diagram()));
-  readonly running = computed(() => ['running', 'waiting'].includes(this.runState()?.status ?? ''));
   readonly isBranchNode = isBranchNode;
   readonly linkOutput = signal<CanvasLink['output']>('default');
   readonly colors = COLORS;
   readonly worldW = WORLD_W;
   readonly worldH = WORLD_H;
-  readonly canUndo = computed(() => this.undoStack().length > 0);
-  readonly canRedo = computed(() => this.redoStack().length > 0);
+
   readonly selectedNode = computed(() =>
     this.selection()?.type === 'node' ? this.nodes().find((n) => n.id === this.selection()!.id) : undefined,
   );
@@ -223,10 +218,6 @@ export class AppComponent {
   readonly filteredNodes = computed(() =>
     this.nodes().filter((n) => n.label.toLowerCase().includes(this.search().toLowerCase())),
   );
-  readonly zoomPercent = computed(() => Math.round(this.view().zoom * 100));
-  readonly sceneTransform = computed(
-    () => `translate(${this.view().x}px, ${this.view().y}px) scale(${this.view().zoom})`,
-  );
   readonly hint = computed(() =>
     this.tool() === 'create'
       ? 'Нажмите на холст, чтобы добавить фигуру'
@@ -248,29 +239,12 @@ export class AppComponent {
 
   constructor() {
     afterNextRender(() => {
-      try {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (stored) {
-          const draft = JSON.parse(stored);
-          const graph = parseDiagram(draft.graph);
-          this.diagram.set(graph);
-          this.revisions.update((all) => ({
-            ...all,
-            [graph.id]: Number.isSafeInteger(draft.revision) ? draft.revision : 0,
-          }));
-          this.savedCopies.update((all) => ({
-            ...all,
-            [graph.id]: typeof draft.savedSignature === 'string' ? draft.savedSignature : '',
-          }));
-          if (typeof draft.runId === 'string') this.runId.set(draft.runId);
-        }
-      } catch {
-        this.notify('Сохранённую диаграмму не удалось открыть. Можно импортировать JSON-файл.');
-      }
-      this.ready.set(true);
+      const { runId, error } = this.docStore.hydrate();
+      if (runId) this.runStore.runId.set(runId);
+      if (error) this.notify(error);
       const element = this.canvas().nativeElement;
       const sync = (): void =>
-        this.size.set({ w: Math.max(1, element.clientWidth), h: Math.max(1, element.clientHeight) });
+        this.viewport.size.set({ w: Math.max(1, element.clientWidth), h: Math.max(1, element.clientHeight) });
       sync();
       if (this.nodes().length) this.fit();
       const observer = new ResizeObserver(sync);
@@ -278,29 +252,17 @@ export class AppComponent {
       this.destroyRef.onDestroy(() => {
         observer.disconnect();
         clearTimeout(this.toastTimer);
-        this.stream?.close();
       });
       void this.refreshRuntime();
     });
     effect(() => {
-      const diagram = this.diagram();
-      if (!this.ready()) return;
-      try {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({
-            graph: diagram,
-            revision: this.revision(),
-            savedSignature: this.savedCopies()[diagram.id] ?? '',
-            runId: this.runId(),
-          }),
-        );
-        this.storageStatus.set('saved');
-      } catch {
-        if (this.storageStatus() !== 'unavailable') {
+      if (this.storageStatus() === 'unavailable') {
+        if (!this.storageNotified) {
+          this.storageNotified = true;
           this.notify('Автосохранение недоступно. Скачайте JSON, чтобы сохранить диаграмму.');
         }
-        this.storageStatus.set('unavailable');
+      } else {
+        this.storageNotified = false;
       }
     });
     effect((onCleanup) => {
@@ -332,12 +294,13 @@ export class AppComponent {
     const { w, h } = this.size();
     const v = this.view();
     const offset = (this.nodes().length % 5) * 24;
-    const position = this.freePosition(
+    const position = this.viewport.freePosition(
       (w / 2 - v.x) / v.zoom - NODE_W / 2 + offset,
       (h / 2 - v.y) / v.zoom - NODE_H / 2 + offset,
+      this.nodes(),
     );
     this.add(position.x, position.y, kind);
-    this.revealNode(this.selectedNode()!);
+    this.viewport.revealNode(this.selectedNode()!);
     this.setTool('select');
     this.sidebarOpen.set(false);
   }
@@ -593,7 +556,11 @@ export class AppComponent {
       return;
     }
     if (menu.source && !this.nodes().some((node) => node.id === menu.source)) return;
-    const position = this.freePosition(menu.point.x - NODE_W / 2, menu.point.y - NODE_H / 2);
+    const position = this.viewport.freePosition(
+      menu.point.x - NODE_W / 2,
+      menu.point.y - NODE_H / 2,
+      this.nodes(),
+    );
     const node = makeNode(type, position.x, position.y);
     let links = this.links();
     if (menu.linkId) {
@@ -607,11 +574,11 @@ export class AppComponent {
       ];
     } else if (menu.source)
       links = [...links, makeLink(menu.source, node.id, menu.output, defaultInputPort(node.type))];
-    this.commit({ ...this.diagram(), nodes: [...this.nodes(), node], links });
+    this.docStore.commit({ ...this.diagram(), nodes: [...this.nodes(), node], links });
     this.closeCanvasMenu(false);
     this.resetSelection();
     this.selectNode(node.id);
-    this.revealNode(node);
+    this.viewport.revealNode(node);
     this.focusCanvas();
   }
 
@@ -629,45 +596,6 @@ export class AppComponent {
         )
         ?.focus(),
     );
-  }
-
-  private freePosition(x: number, y: number) {
-    for (let radius = 0; radius <= 18; radius++) {
-      const offsets =
-        radius === 0
-          ? [[0, 0]]
-          : [
-              [0, radius],
-              [0, -radius],
-              [radius, 0],
-              [-radius, 0],
-              [radius, radius],
-              [-radius, radius],
-            ];
-      for (const [dx, dy] of offsets) {
-        const p = this.clamp(x + dx * (NODE_W + 40), y + dy * (NODE_H + 40));
-        if (
-          !this.nodes().some(
-            (node) => Math.abs(node.x - p.x) < NODE_W + 24 && Math.abs(node.y - p.y) < NODE_H + 24,
-          )
-        )
-          return p;
-      }
-    }
-    return this.clamp(x, y);
-  }
-
-  private revealNode(node: CanvasNode): void {
-    const v = this.view();
-    const left = node.x * v.zoom + v.x;
-    const top = node.y * v.zoom + v.y;
-    const right = left + NODE_W * v.zoom;
-    const bottom = top + NODE_H * v.zoom;
-    this.view.set({
-      ...v,
-      x: v.x + (left < 50 ? 50 - left : right > this.size().w - 50 ? this.size().w - 50 - right : 0),
-      y: v.y + (top < 65 ? 65 - top : bottom > this.size().h - 100 ? this.size().h - 100 - bottom : 0),
-    });
   }
 
   private focusCanvas(): void {
@@ -748,7 +676,7 @@ export class AppComponent {
       });
     } else if (this.pan) {
       this.moved = true;
-      this.view.update((v) => ({
+      this.viewport.view.update((v) => ({
         ...v,
         x: this.pan!.x + event.clientX - this.pan!.clientX,
         y: this.pan!.y + event.clientY - this.pan!.clientY,
@@ -767,13 +695,7 @@ export class AppComponent {
         -Math.min(...moving.map((n) => n.y)),
         Math.min(WORLD_H - NODE_H - Math.max(...moving.map((n) => n.y)), dy),
       );
-      this.diagram.update((d) => ({
-        ...d,
-        nodes: d.nodes.map((n) => {
-          const before = moving.find((item) => item.id === n.id);
-          return before ? { ...n, ...this.clamp(before.x + safeX, before.y + safeY) } : n;
-        }),
-      }));
+      this.docStore.dragMoveNodes(moving, safeX, safeY, (x, y) => this.viewport.clamp(x, y));
     }
   }
 
@@ -793,7 +715,7 @@ export class AppComponent {
         .map((node) => node.id);
       this.selectMany([...new Set([...marquee.baseIds, ...selected])]);
     }
-    if (this.drag && this.moved) this.remember(this.drag.before);
+    if (this.drag && this.moved) this.docStore.remember(this.drag.before);
     this.drag = null;
     this.pan = null;
     const connection = this.connectionDrag;
@@ -852,12 +774,12 @@ export class AppComponent {
     this.closeCanvasMenu(false);
     if (event.ctrlKey || event.metaKey) {
       const rect = this.canvas().nativeElement.getBoundingClientRect();
-      this.zoomTo(
+      this.viewport.zoomTo(
         this.view().zoom * Math.exp(-event.deltaY * 0.008),
         event.clientX - rect.left,
         event.clientY - rect.top,
       );
-    } else this.view.update((v) => ({ ...v, x: v.x - event.deltaX, y: v.y - event.deltaY }));
+    } else this.viewport.panByWheel(event.deltaX, event.deltaY);
   }
 
   selectNode(id: string, reveal = false, additive = false): void {
@@ -870,13 +792,7 @@ export class AppComponent {
     this.selectMany(ids);
     this.editing.set(null);
     if (reveal) {
-      const n = this.nodes().find((item) => item.id === id)!;
-      const { w, h } = this.size();
-      this.view.update((v) => ({
-        ...v,
-        x: w / 2 - (n.x + NODE_W / 2) * v.zoom,
-        y: h / 2 - (n.y + NODE_H / 2) * v.zoom,
-      }));
+      this.viewport.centerOnNode(this.nodes().find((item) => item.id === id)!);
       this.sidebarOpen.set(false);
     }
   }
@@ -920,7 +836,7 @@ export class AppComponent {
 
   renameTitle(event: Event): void {
     const title = this.textValue(event).trim() || 'Новая диаграмма';
-    this.commit({ ...this.diagram(), title });
+    this.docStore.commit({ ...this.diagram(), title });
   }
 
   updateNode(patch: Partial<Omit<CanvasNode, 'id'>>, id = this.selectedNode()?.id): void {
@@ -928,8 +844,8 @@ export class AppComponent {
     const node = this.nodes().find((n) => n.id === id);
     if (!node) return;
     const updated = { ...node, ...patch };
-    const position = this.clamp(updated.x, updated.y);
-    this.commit({
+    const position = this.viewport.clamp(updated.x, updated.y);
+    this.docStore.commit({
       ...this.diagram(),
       nodes: this.nodes().map((n) =>
         n.id === id
@@ -946,30 +862,18 @@ export class AppComponent {
   updateLink(patch: Partial<Omit<CanvasLink, 'id' | 'from' | 'to'>>): void {
     const selected = this.selectedLink();
     if (selected)
-      this.commit({
+      this.docStore.commit({
         ...this.diagram(),
         links: this.links().map((l) => (l.id === selected.id ? { ...l, ...patch } : l)),
       });
   }
 
   changeKind(event: Event): void {
-    const type = this.textValue(event) as NodeType;
-    const definition = NODE_TYPES.find((item) => item.type === type)!;
-    const fresh = makeNode(type, 0, 0);
-    this.updateNode({
-      type,
-      schemaVersion: definition.version,
-      kind: definition.kind,
-      color: definition.color,
-      config: fresh.config,
-    });
-    this.diagram.update((graph) => ({
-      ...graph,
-      links: graph.links.map((link) =>
-        link.to === this.selectedNode()?.id ? { ...link, targetPort: defaultInputPort(type) } : link,
-      ),
-    }));
+    const node = this.selectedNode();
+    if (!node) return;
+    this.docStore.changeNodeType(node.id, this.textValue(event) as NodeType);
   }
+
   setColor(color: NodeColor): void {
     this.updateNode({ color });
   }
@@ -1010,7 +914,7 @@ export class AppComponent {
       this.notify(issue);
       return;
     }
-    this.commit({ ...this.diagram(), links: [...this.links(), link] });
+    this.docStore.commit({ ...this.diagram(), links: [...this.links(), link] });
     this.selection.set({ type: 'link', id: link.id });
     this.linkFrom.set(null);
   }
@@ -1029,11 +933,11 @@ export class AppComponent {
     const copy = {
       ...structuredClone(node),
       id: crypto.randomUUID(),
-      ...this.freePosition(node.x + 32, node.y + 32),
+      ...this.viewport.freePosition(node.x + 32, node.y + 32, this.nodes()),
     };
-    this.commit({ ...this.diagram(), nodes: [...this.nodes(), copy] });
+    this.docStore.commit({ ...this.diagram(), nodes: [...this.nodes(), copy] });
     this.selection.set({ type: 'node', id: copy.id });
-    this.revealNode(copy);
+    this.viewport.revealNode(copy);
   }
 
   canBypass(): boolean {
@@ -1075,7 +979,7 @@ export class AppComponent {
             : [link],
       );
     }
-    this.commit({
+    this.docStore.commit({
       ...this.diagram(),
       nodes: selection.type === 'node' ? this.nodes().filter((n) => !ids.has(n.id)) : this.nodes(),
       links,
@@ -1088,12 +992,11 @@ export class AppComponent {
           ? 'Узел удалён, соседние шаги соединены'
           : `${ids.size > 1 ? `Удалено узлов: ${ids.size}` : 'Узел удалён'}${removedLinks ? ` · связей удалено: ${removedLinks}` : ''}`,
     );
-    this.deletionSnapshot = this.diagram();
-    this.toastUndo.set(true);
+    this.docStore.markDeletionSnapshot();
   }
 
   undoDeletion(): void {
-    if (this.toastUndo() && this.deletionSnapshot === this.diagram()) {
+    if (this.docStore.canUndoDeletion()) {
       this.undo();
       this.notify('Удаление отменено');
       this.focusCanvas();
@@ -1101,56 +1004,25 @@ export class AppComponent {
   }
 
   undo(): void {
-    this.finishConfigEdit();
-    const previous = this.undoStack().at(-1);
-    if (!previous) return;
-    this.redoStack.update((stack) => [...stack, structuredClone(this.diagram())]);
-    this.undoStack.update((stack) => stack.slice(0, -1));
-    this.diagram.set(previous);
-    this.toastUndo.set(false);
+    if (!this.docStore.undo()) return;
     this.resetSelection();
   }
 
   redo(): void {
-    this.finishConfigEdit();
-    const next = this.redoStack().at(-1);
-    if (!next) return;
-    this.undoStack.update((stack) => [...stack, structuredClone(this.diagram())]);
-    this.redoStack.update((stack) => stack.slice(0, -1));
-    this.diagram.set(next);
-    this.toastUndo.set(false);
+    if (!this.docStore.redo()) return;
     this.resetSelection();
   }
 
   zoomBy(delta: number): void {
-    this.zoomTo(this.view().zoom + delta);
-  }
-  resetZoom(): void {
-    this.zoomTo(1);
+    this.viewport.zoomBy(delta);
   }
 
-  private zoomTo(zoom: number, cx = this.size().w / 2, cy = this.size().h / 2): void {
-    const v = this.view();
-    const next = Math.max(0.25, Math.min(2, zoom));
-    this.view.set({ x: cx - ((cx - v.x) * next) / v.zoom, y: cy - ((cy - v.y) * next) / v.zoom, zoom: next });
+  resetZoom(): void {
+    this.viewport.resetZoom();
   }
 
   fit(): void {
-    if (!this.nodes().length) {
-      this.view.set({ x: 0, y: 0, zoom: 1 });
-      return;
-    }
-    const minX = Math.min(...this.nodes().map((n) => n.x));
-    const minY = Math.min(...this.nodes().map((n) => n.y));
-    const width = Math.max(...this.nodes().map((n) => n.x + NODE_W)) - minX;
-    const height = Math.max(...this.nodes().map((n) => n.y + NODE_H)) - minY;
-    const { w, h } = this.size();
-    const zoom = Math.max(0.25, Math.min(1, (w - 96) / width, (h - 140) / height));
-    this.view.set({
-      x: (w - width * zoom) / 2 - minX * zoom,
-      y: (h - height * zoom) / 2 - minY * zoom,
-      zoom,
-    });
+    this.viewport.fit(this.nodes());
   }
 
   requestDiagram(action: 'new' | TemplateKind): void {
@@ -1172,7 +1044,7 @@ export class AppComponent {
     if (this.size().w < 600 && (action === 'starter' || action === 'research')) {
       graph.nodes = graph.nodes.map((node, index) => ({ ...node, x: 100, y: 80 + index * 180 }));
     }
-    this.commit(graph);
+    this.docStore.commit(graph);
     this.resetSelection();
     this.sidebarOpen.set(false);
     this.fit();
@@ -1188,7 +1060,7 @@ export class AppComponent {
     try {
       if (file.size > 5_000_000) throw new Error('Файл слишком большой. Максимум — 5 МБ.');
       const diagram = parseDiagram(JSON.parse(await file.text()));
-      this.commit(diagram);
+      this.docStore.commit(diagram);
       this.resetSelection();
       this.fit();
       this.notify('Граф импортирован. Предыдущий черновик можно вернуть через отмену.');
@@ -1227,6 +1099,7 @@ export class AppComponent {
   definition(type: NodeType) {
     return nodeDefinition(type);
   }
+
   openFragmentForm(): void {
     if (!this.selectedNodes().length) return;
     this.fragmentFormOpen.set(true);
@@ -1234,27 +1107,23 @@ export class AppComponent {
     this.sidebarOpen.set(false);
     setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Название приёма"]')?.focus());
   }
+
   copySelection(): void {
     if (!this.selectedNodes().length) return;
     this.finishConfigEdit();
-    this.clipboard = extractFragment(this.diagram(), this.selectedNodeIds(), 'Фрагмент');
+    this.docStore.clipboard = extractFragment(this.diagram(), this.selectedNodeIds(), 'Фрагмент');
     this.notify(`Скопировано узлов: ${this.selectedNodes().length}. Ctrl V — вставить на холст.`);
   }
+
   async saveFragment(): Promise<void> {
     if (this.fragmentBusy() || !this.selectedNodes().length) return;
-    this.finishConfigEdit();
     this.fragmentBusy.set(true);
-    const graph = structuredClone(this.diagram());
     const ids = [...this.selectedNodeIds()];
     const title =
       this.fragmentName().trim() ||
       (ids.length === 1 ? this.selectedNodes()[0].label : `Приём из ${ids.length} шагов`);
     try {
-      const saved = await api<WorkflowFragment>('/fragments', {
-        method: 'POST',
-        body: JSON.stringify({ graph, nodeIds: ids, title }),
-      });
-      this.fragments.update((all) => [saved, ...all]);
+      await this.runStore.saveFragment(ids, title);
       this.fragmentName.set('');
       this.tab.set('patterns');
       this.notify('Приём сохранён в библиотеке.');
@@ -1264,15 +1133,16 @@ export class AppComponent {
       this.fragmentBusy.set(false);
     }
   }
+
   async deleteFragment(id: string): Promise<void> {
     try {
-      await api(`/fragments/${id}`, { method: 'DELETE' });
-      this.fragments.update((all) => all.filter((item) => item.id !== id));
+      await this.runStore.deleteFragment(id);
       this.notify('Приём удалён из библиотеки. Узлы на холсте сохранены.');
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось удалить приём.');
     }
   }
+
   insertFragment(fragment: WorkflowFragment): void {
     if (
       this.nodes().length + fragment.nodes.length > 200 ||
@@ -1283,28 +1153,9 @@ export class AppComponent {
     }
     const width = Math.max(...fragment.nodes.map((node) => node.x + NODE_W));
     const height = Math.max(...fragment.nodes.map((node) => node.y + NODE_H));
-    const v = this.view();
-    let point = this.clamp((this.size().w / 2 - v.x) / v.zoom, (this.size().h / 2 - v.y) / v.zoom);
-    point.x = Math.min(point.x, WORLD_W - width);
-    point.y = Math.min(point.y, WORLD_H - height);
-    const free = (x: number, y: number) =>
-      !this.nodes().some(
-        (node) =>
-          node.x < x + width + 24 &&
-          node.x + NODE_W + 24 > x &&
-          node.y < y + height + 24 &&
-          node.y + NODE_H + 24 > y,
-      );
-    if (!free(point.x, point.y)) {
-      search: for (let y = 40; y <= WORLD_H - height; y += 80)
-        for (let x = 40; x <= WORLD_W - width; x += 120)
-          if (free(x, y)) {
-            point = { x, y };
-            break search;
-          }
-    }
+    const point = this.viewport.freeArea(width, height, this.nodes());
     const created = instantiateFragment(fragment, point.x, point.y);
-    this.commit({
+    this.docStore.commit({
       ...this.diagram(),
       nodes: [...this.nodes(), ...created.nodes],
       links: [...this.links(), ...created.links],
@@ -1316,11 +1167,13 @@ export class AppComponent {
     this.focusCanvas();
     this.notify('Приём добавлен. Подключите его свободные входы и выходы.');
   }
+
   linkPortNames(link: CanvasLink): string {
     const source = this.nodes().find((node) => node.id === link.from);
     const target = this.nodes().find((node) => node.id === link.to);
     return `${source ? (this.definition(source.type).outputs.find((port) => port.id === link.output)?.name ?? 'Неизвестный выход') : 'Нет узла'} → ${target ? (this.definition(target.type).inputs.find((port) => port.id === link.targetPort)?.name ?? 'Неизвестный вход') : 'Нет узла'}`;
   }
+
   showNodeResult(id: string): void {
     const step = this.runState()?.steps.find((item) => item.nodeId === id);
     if (!step) {
@@ -1332,6 +1185,7 @@ export class AppComponent {
     this.runnerOpen.set(true);
     this.runTab.set('trace');
   }
+
   canReplayStep(nodeId: string): boolean {
     return (
       !!this.runState()?.graph &&
@@ -1341,68 +1195,37 @@ export class AppComponent {
       this.nodes().some((node) => node.id === nodeId)
     );
   }
+
   async replayStep(nodeId: string): Promise<void> {
-    const parent = this.runState();
-    if (!parent || !this.canReplayStep(nodeId)) return;
+    if (!this.canReplayStep(nodeId)) return;
     if (this.issues().length) {
       this.showValidation.set(true);
       this.notify('Исправьте граф перед повтором.');
       return;
     }
-    this.runBusy.set(true);
     try {
-      const saved = await this.saveGraph();
-      if (!saved) return;
-      if (
-        !this.pendingReplay ||
-        this.pendingReplay.runId !== parent.id ||
-        this.pendingReplay.nodeId !== nodeId ||
-        this.pendingReplay.revision !== saved.revision
-      )
-        this.pendingReplay = { id: crypto.randomUUID(), runId: parent.id, nodeId, revision: saved.revision };
-      const next = await runtimeApi.replay(parent.id, nodeId, saved.revision, this.pendingReplay.id);
-      this.pendingReplay = null;
-      this.comparisonRun.set(parent);
-      this.attachRun(next);
-      this.runTab.set('trace');
-      this.activeStep.set('');
-      this.runnerOpen.set(true);
-      void this.refreshRuns();
+      await this.runStore.replayFrom(nodeId);
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось повторить шаг.');
-    } finally {
-      this.runBusy.set(false);
     }
   }
+
   async compareWith(id: string): Promise<void> {
-    if (!id) {
-      this.comparisonRun.set(null);
-      return;
-    }
     try {
-      this.comparisonRun.set(await api<RunState>(`/runs/${id}`));
+      await this.runStore.compareWith(id);
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось открыть сравнение.');
     }
   }
+
   async answerHuman(answer: 'true' | 'false'): Promise<void> {
-    const run = this.runState();
-    const request = run?.pending;
-    if (!run || !request || request.answer || this.decisionBusy()) return;
-    this.decisionBusy.set(true);
-    this.decisionError.set('');
-    try {
-      await runtimeApi.answer(run.id, request.id, answer, this.decisionNote());
-      this.decisionNote.set('');
-    } catch (error) {
-      this.decisionError.set(error instanceof Error ? error.message : 'Не удалось сохранить решение.');
-    } finally {
-      this.decisionBusy.set(false);
-    }
+    await this.runStore.answerHuman(answer);
   }
+
   openAuth(): void {
     void this.openaiAuth().open();
   }
+
   nodeSummary(node: CanvasNode): string {
     if (node.type === 'agent') return `${node.config.provider} / ${node.config.model}`;
     if (node.type === 'context') return node.config.text ? 'Контекст настроен' : 'Добавьте контекст';
@@ -1413,6 +1236,7 @@ export class AppComponent {
     if (node.type === 'wait') return `${node.config.seconds} сек. · с восстановлением`;
     return this.definition(node.type).description;
   }
+
   setConfig(field: keyof NodeConfig, event: Event): void {
     const node = this.selectedNode();
     if (node)
@@ -1430,46 +1254,39 @@ export class AppComponent {
   editConfig(field: keyof NodeConfig, event: Event): void {
     const node = this.selectedNode();
     if (!node) return;
-    this.toastUndo.set(false);
-    this.configEdit ??= structuredClone(this.diagram());
-    this.diagram.update((graph) => ({
-      ...graph,
-      nodes: graph.nodes.map((item) =>
-        item.id === node.id ? { ...item, config: { ...item.config, [field]: this.textValue(event) } } : item,
-      ),
-    }));
+    this.docStore.editConfig(node.id, field, this.textValue(event));
   }
 
   finishConfigEdit(): void {
-    const before = this.configEdit;
-    this.configEdit = null;
-    if (before && JSON.stringify(before) !== JSON.stringify(this.diagram())) this.remember(before);
+    this.docStore.finishConfigEdit();
   }
+
   pickTarget(id: string, event: Event): void {
     event.stopPropagation();
     if (this.linkFrom()) this.pickLink(id);
     else this.selectNode(id);
   }
+
   changeOutput(event: Event): void {
     this.updateLink({ output: this.textValue(event) as CanvasLink['output'] });
   }
+
   sourceIsCondition(): boolean {
     const node = this.nodes().find((n) => n.id === this.selectedLink()?.from);
     return !!node && isBranchNode(node.type);
   }
+
   nodeHasIssue(id: string): boolean {
     return this.showValidation() && this.issues().some((issue) => issue.nodeId === id);
   }
+
   nodeStep(id: string) {
     const run = this.runState();
     return run?.workflowId === this.diagram().id && !this.dirty() && run.revision === this.revision()
       ? run.steps.filter((step) => step.nodeId === id).at(-1)
       : undefined;
   }
-  currentStep() {
-    const steps = this.visibleSteps();
-    return steps.find((step) => step.id === this.activeStep()) ?? steps.at(-1);
-  }
+
   statusLabel(status?: string): string {
     return (
       (
@@ -1484,54 +1301,33 @@ export class AppComponent {
       )[status ?? ''] ?? 'Готов к запуску'
     );
   }
+
   formatTime(value: number): string {
     return new Date(value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   }
 
   async refreshRuntime(): Promise<void> {
-    try {
-      this.health.set(await runtimeApi.health());
-      this.library.set(await runtimeApi.list());
-      this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
-      this.serverError.set('');
-      const runId = this.runId();
-      if (runId && !this.stream) {
-        try {
-          this.attachRun(await api<RunState>(`/runs/${runId}`));
-        } catch {
-          this.runId.set('');
-          this.runState.set(null);
-        }
-      }
-    } catch {
-      this.health.set(null);
-      this.serverError.set('Сервер Pi Durable недоступен. Черновик доступен локально.');
-    }
+    await this.runStore.refreshRuntime();
   }
 
   async saveGraph(): Promise<SavedWorkflow | undefined> {
-    this.finishConfigEdit();
-    if (this.saveBusy()) return undefined;
-    const graph = structuredClone(this.diagram());
-    if (!this.dirty() && this.revision()) {
-      const saved = this.library().find(
-        (item) => item.workflow.id === graph.id && item.revision === this.revision(),
-      );
-      if (saved) return saved;
-    }
-    this.saveBusy.set(true);
     try {
-      const saved = await runtimeApi.save(graph, this.revisions()[graph.id] ?? 0);
-      this.revisions.update((all) => ({ ...all, [graph.id]: saved.revision }));
-      this.savedCopies.update((all) => ({ ...all, [graph.id]: JSON.stringify(saved.workflow) }));
-      this.library.update((all) => [saved, ...all.filter((item) => item.workflow.id !== graph.id)]);
-      this.serverError.set('');
-      return saved;
+      return await this.runStore.saveWorkflow();
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось сохранить граф.');
       return undefined;
-    } finally {
-      this.saveBusy.set(false);
+    }
+  }
+
+  async deleteSavedGraph(id: string): Promise<void> {
+    try {
+      const current = id === this.diagram().id;
+      await this.runStore.deleteWorkflow(id);
+      this.notify(
+        current ? 'Граф удалён из библиотеки. Черновик на холсте сохранён.' : 'Граф удалён из библиотеки.',
+      );
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось удалить граф.');
     }
   }
 
@@ -1545,9 +1341,7 @@ export class AppComponent {
   }
 
   private openSaved(saved: SavedWorkflow): void {
-    this.commit(structuredClone(saved.workflow));
-    this.revisions.update((all) => ({ ...all, [saved.workflow.id]: saved.revision }));
-    this.savedCopies.update((all) => ({ ...all, [saved.workflow.id]: JSON.stringify(saved.workflow) }));
+    this.docStore.openSaved(saved);
     this.resetSelection();
     this.sidebarOpen.set(false);
     this.fit();
@@ -1562,11 +1356,7 @@ export class AppComponent {
   }
 
   async refreshRuns(): Promise<void> {
-    try {
-      this.runHistory.set(await runtimeApi.runs(this.diagram().id));
-    } catch {
-      this.runHistory.set([]);
-    }
+    await this.runStore.refreshRuns();
   }
 
   async launch(): Promise<void> {
@@ -1580,82 +1370,27 @@ export class AppComponent {
       this.openRunner();
       return;
     }
-    this.runBusy.set(true);
     try {
-      const saved = await this.saveGraph();
-      if (!saved) return;
-      const input = this.runInput().trim();
-      if (
-        !this.pendingRequest ||
-        this.pendingRequest.workflowId !== saved.workflow.id ||
-        this.pendingRequest.revision !== saved.revision ||
-        this.pendingRequest.input !== input
-      )
-        this.pendingRequest = {
-          id: crypto.randomUUID(),
-          workflowId: saved.workflow.id,
-          revision: saved.revision,
-          input,
-        };
-      const run = await runtimeApi.start(saved.workflow.id, saved.revision, input, this.pendingRequest.id);
-      this.pendingRequest = null;
-      this.attachRun(run);
-      this.runTab.set('trace');
-      this.activeStep.set('');
-      this.runnerOpen.set(true);
-      void this.refreshRuns();
+      await this.runStore.startRun();
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось запустить граф.');
-    } finally {
-      this.runBusy.set(false);
     }
   }
 
   async showRun(id: string): Promise<void> {
     try {
-      this.attachRun(await api<RunState>(`/runs/${id}`));
-      this.runTab.set('trace');
+      await this.runStore.showRun(id);
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось открыть запуск.');
     }
   }
 
   async stopRun(): Promise<void> {
-    const run = this.runState();
-    if (!run || !['running', 'waiting'].includes(run.status)) return;
     try {
-      await runtimeApi.stop(run.id);
+      await this.runStore.stopRun();
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось остановить запуск.');
     }
-  }
-
-  private attachRun(run: RunState): void {
-    if (this.comparisonRun()?.id === run.id) this.comparisonRun.set(null);
-    this.stream?.close();
-    this.stream = null;
-    this.runState.set(run);
-    this.runId.set(run.id);
-    this.streamConnected.set(true);
-    if (!['running', 'waiting'].includes(run.status)) return;
-    const stream = new EventSource(`/api/runs/${run.id}/events`);
-    this.stream = stream;
-    stream.onmessage = (event) => {
-      if (this.stream !== stream) return;
-      try {
-        const next = JSON.parse(event.data) as RunState;
-        this.runState.set(next);
-        this.streamConnected.set(true);
-        if (!['running', 'waiting'].includes(next.status)) {
-          stream.close();
-          this.stream = null;
-          void this.refreshRuns();
-        }
-      } catch {
-        this.streamConnected.set(false);
-      }
-    };
-    stream.onerror = () => this.streamConnected.set(false);
   }
 
   @HostListener('document:keydown', ['$event'])
@@ -1710,9 +1445,9 @@ export class AppComponent {
     ) {
       event.preventDefault();
       this.copySelection();
-    } else if (mod && event.code === 'KeyV' && canvasFocus && this.clipboard) {
+    } else if (mod && event.code === 'KeyV' && canvasFocus && this.docStore.clipboard) {
       event.preventDefault();
-      this.insertFragment(this.clipboard);
+      this.insertFragment(this.docStore.clipboard);
     } else if (event.key === 'F2' && this.selectedNode()) {
       event.preventDefault();
       this.startEditing(null, this.selectedNode()!.id);
@@ -1776,6 +1511,7 @@ export class AppComponent {
   onKeyUp(event: KeyboardEvent): void {
     if (event.code === 'Space') this.spacePressed = false;
   }
+
   @HostListener('window:blur')
   onBlur(): void {
     this.spacePressed = false;
@@ -1798,37 +1534,16 @@ export class AppComponent {
       this.notify('В графе уже 200 узлов.');
       return;
     }
-    const p = this.clamp(x, y);
+    const p = this.viewport.clamp(x, y);
     const node = makeNode(kind, p.x, p.y);
-    this.commit({ ...this.diagram(), nodes: [...this.nodes(), node] });
+    this.docStore.commit({ ...this.diagram(), nodes: [...this.nodes(), node] });
     this.selection.set({ type: 'node', id: node.id });
   }
 
   private worldPoint(clientX: number, clientY: number) {
-    const rect = this.canvas().nativeElement.getBoundingClientRect();
-    const v = this.view();
-    return { x: (clientX - rect.left - v.x) / v.zoom, y: (clientY - rect.top - v.y) / v.zoom };
+    return this.viewport.worldPoint(this.canvas().nativeElement.getBoundingClientRect(), clientX, clientY);
   }
 
-  private clamp(x: number, y: number) {
-    const step = this.snap() ? 8 : 1;
-    return {
-      x: Math.max(0, Math.min(WORLD_W - NODE_W, Math.round((Number.isFinite(x) ? x : 0) / step) * step)),
-      y: Math.max(0, Math.min(WORLD_H - NODE_H, Math.round((Number.isFinite(y) ? y : 0) / step) * step)),
-    };
-  }
-
-  private commit(next: Diagram): void {
-    this.finishConfigEdit();
-    if (JSON.stringify(next) === JSON.stringify(this.diagram())) return;
-    this.remember(this.diagram());
-    this.diagram.set(next);
-  }
-  private remember(before: Diagram): void {
-    this.toastUndo.set(false);
-    this.undoStack.update((stack) => [...stack.slice(-79), structuredClone(before)]);
-    this.redoStack.set([]);
-  }
   private resetSelection(): void {
     this.closeCanvasMenu(false);
     this.finishConfigEdit();
@@ -1838,6 +1553,7 @@ export class AppComponent {
     this.editing.set(null);
     this.tool.set('select');
   }
+
   private notify(message: string): void {
     clearTimeout(this.toastTimer);
     this.toastUndo.set(false);
