@@ -30,8 +30,10 @@ export class RunExecutionStore {
   readonly comparisonRun = signal<RunState | null>(null);
   readonly showSkipped = signal(false);
   readonly decisionNote = signal('');
+  readonly decisionDraft = signal('');
   readonly decisionBusy = signal(false);
   readonly decisionError = signal('');
+  private lastPendingId = '';
   readonly visibleSteps = computed(() =>
     (this.runState()?.steps ?? []).filter((step) => this.showSkipped() || step.status !== 'skipped'),
   );
@@ -48,6 +50,19 @@ export class RunExecutionStore {
     effect(() => {
       this.docStore.setPersistedRunId(this.runId());
     });
+    effect(() => {
+      const pending = this.runState()?.pending;
+      if (pending && pending.id !== this.lastPendingId) {
+        this.lastPendingId = pending.id;
+        this.decisionDraft.set(pending.draft ?? '');
+      } else if (!pending) {
+        this.lastPendingId = '';
+      }
+    });
+  }
+
+  resetDecisionDraft(): void {
+    this.decisionDraft.set(this.runState()?.pending?.draft ?? '');
   }
 
   async refreshRuntime(): Promise<void> {
@@ -211,8 +226,9 @@ export class RunExecutionStore {
     this.decisionBusy.set(true);
     this.decisionError.set('');
     try {
-      await runtimeApi.answer(run.id, request.id, answer, this.decisionNote());
+      await runtimeApi.answer(run.id, request.id, answer, this.decisionNote(), this.decisionDraft());
       this.decisionNote.set('');
+      this.decisionDraft.set('');
     } catch (error) {
       this.decisionError.set(error instanceof Error ? error.message : 'Не удалось сохранить решение.');
     } finally {

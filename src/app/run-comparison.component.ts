@@ -22,8 +22,13 @@ import type { RunState, RunSummary } from './diagram.model';
     >
     @if (other(); as before) {
       <div class="comparison-head">
-        <span>Сравниваемый · v{{ before.revision }}</span
-        ><span>Текущий · v{{ current().revision }}</span>
+        <span
+          >Сравниваемый · v{{ before.revision
+          }}{{ before.usage?.totalTokens ? ' · ' + before.usage!.totalTokens + ' ток.' : '' }}</span
+        ><span
+          >Текущий · v{{ current().revision
+          }}{{ current().usage?.totalTokens ? ' · ' + current().usage!.totalTokens + ' ток.' : '' }}</span
+        >
       </div>
       @if (before.input !== current().input) {
         <p class="run-provenance">Исходные задачи отличаются.</p>

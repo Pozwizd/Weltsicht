@@ -90,6 +90,18 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       },
       { key: 'model', name: 'Модель', label: 'Модель', editor: 'text', required: true, max: 150 },
       {
+        key: 'thinkingLevel',
+        name: 'Глубина рассуждений',
+        label: 'Глубина рассуждений',
+        editor: 'select',
+        options: [
+          { value: 'off', label: 'Выключено (быстро)' },
+          { value: 'low', label: 'Низкая' },
+          { value: 'medium', label: 'Средняя' },
+          { value: 'high', label: 'Высокая (глубокий разбор)' },
+        ],
+      },
+      {
         key: 'instructions',
         name: 'Инструкция роли',
         label: 'Инструкция роли',

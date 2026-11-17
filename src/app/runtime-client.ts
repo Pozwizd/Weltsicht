@@ -34,9 +34,9 @@ export const runtimeApi = {
       method: 'POST',
       body: JSON.stringify({ nodeId, revision, requestId }),
     }),
-  answer: (id: string, requestId: string, answer: 'true' | 'false', note: string) =>
+  answer: (id: string, requestId: string, answer: 'true' | 'false', note: string, output?: string) =>
     api<RunState>(`/runs/${id}/answer`, {
       method: 'POST',
-      body: JSON.stringify({ requestId, answer, note }),
+      body: JSON.stringify({ requestId, answer, note, ...(output !== undefined ? { output } : {}) }),
     }),
 };

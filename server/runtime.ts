@@ -13,11 +13,19 @@ import {
   defineTask,
   Harness,
   LiveDoc,
+  UsageDoc,
 } from '@earendil-works/pi-durable';
 import type { ConversationId, LiveState, TaskId, Tx } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { interpolate, validateWorkflow, parseDiagram } from '../shared/workflow.js';
-import type { CanvasNode, Diagram, RunState, RuntimeHealth, SavedWorkflow } from '../shared/workflow.js';
+import type {
+  CanvasNode,
+  Diagram,
+  RunState,
+  RuntimeHealth,
+  SavedWorkflow,
+  StepUsage,
+} from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
 import { ApiError } from './errors.js';
@@ -94,7 +102,7 @@ export const RunDoc = defineDoc<RunState>({
 });
 
 type Values = { input: string; previous: string; context: string };
-type NodeResult = { output: string; context: string; branch: string };
+type NodeResult = { output: string; context: string; branch: string; usage?: StepUsage };
 type NodeInput = { node: CanvasNode; values: Values };
 type NodePhase =
   | { phase: 'execute' }
@@ -109,6 +117,7 @@ async function completeNode(tx: Tx, conversationId: ConversationId, taskId: Task
     step.output = result.output;
     step.context = result.context;
     step.branch = result.branch;
+    if (result.usage) step.usage = result.usage;
     step.finishedAt = Date.now();
   }
   return { status: 'terminal' as const, outcome: { status: 'completed' as const, result } };
@@ -127,6 +136,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           await tx.doc(LiveDoc, child.id);
           await configure(tx, child.id, {
             model: { provider: node.config.provider, modelId: node.config.model },
+            thinkingLevel: node.config.thinkingLevel,
             instructions:
               node.config.instructions + (values.context ? `\n\nКонтекст задачи:\n${values.context}` : ''),
             tools: [],
@@ -242,10 +252,22 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
             status: 'terminal',
             outcome: { status: 'failed', error: { message: 'Модель завершила шаг без текстового ответа.' } },
           };
+        const usageDoc = await tx.doc(UsageDoc, childId);
+        const usage = Object.values(usageDoc.models).reduce<StepUsage>(
+          (acc, item) => ({
+            input: acc.input + (item.input ?? 0),
+            output: acc.output + (item.output ?? 0),
+            reasoning: acc.reasoning + (item.reasoning ?? 0),
+            totalTokens: acc.totalTokens + (item.totalTokens ?? 0),
+            costTotal: Number((acc.costTotal + (item.cost?.total ?? 0)).toFixed(6)),
+          }),
+          { input: 0, output: 0, reasoning: 0, totalTokens: 0, costTotal: 0 },
+        );
         return completeNode(tx, runtime.conversationId, task.id, {
           output,
           context: task.input.values.context,
           branch: 'default',
+          ...(usage.totalTokens > 0 || usage.costTotal > 0 ? { usage } : {}),
         });
       }, ctx);
     },
@@ -656,13 +678,32 @@ export async function openRuntime(database: string, injectedModels?: Models) {
       await harness.abortTask(ref.taskId, context);
       await harness.waitForTask(ref.taskId, context);
     },
-    answer: async (runId: string, requestId: string, answer: 'true' | 'false', note: string) => {
+    answer: async (
+      runId: string,
+      requestId: string,
+      answer: 'true' | 'false',
+      note: string,
+      editedOutput?: string,
+    ) => {
+      if (editedOutput !== undefined && editedOutput.length > 100000)
+        throw new ApiError(400, 'Текст слишком длинный.');
       const ref = await getRunRef(runId);
       await harness.commit(async (tx) => {
         const run = await tx.doc(RunDoc, ref.conversationId);
         const existing = run.decisions?.find((item) => item.requestId === requestId);
         if (existing) {
-          if (existing.answer !== answer || existing.note !== note)
+          const baseline =
+            run.pending?.id === requestId
+              ? (run.pending.draft ?? '')
+              : (run.steps.filter((s) => s.type === 'approval' && s.startedAt <= existing.at).at(-1)?.input ??
+                '');
+          const normalized =
+            editedOutput !== undefined && editedOutput !== baseline ? editedOutput : undefined;
+          if (
+            existing.answer !== answer ||
+            existing.note !== note ||
+            (existing.editedOutput ?? undefined) !== normalized
+          )
             throw new ApiError(409, 'Для этого запроса уже сохранён другой ответ.');
           return;
         }
@@ -671,10 +712,18 @@ export async function openRuntime(database: string, injectedModels?: Models) {
         if (run.pending.expiresAt && Date.now() >= run.pending.expiresAt)
           throw new ApiError(409, 'Срок ответа истёк.');
         if (note.length > 20000) throw new ApiError(400, 'Комментарий слишком длинный.');
+        const edited = editedOutput !== undefined && editedOutput !== (run.pending.draft ?? '');
         run.pending.answer = answer;
         run.pending.note = note;
+        if (edited) run.pending.editedOutput = editedOutput;
         run.decisions ??= [];
-        run.decisions.push({ requestId, answer, note, at: Date.now() });
+        run.decisions.push({
+          requestId,
+          answer,
+          note,
+          at: Date.now(),
+          ...(edited ? { edited: true, editedOutput } : {}),
+        });
       }, context);
     },
     watch: async (runId: string) =>

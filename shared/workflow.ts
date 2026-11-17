@@ -18,6 +18,7 @@ export type NodeConfig = {
   prompt: string;
   provider: 'openai' | 'anthropic';
   model: string;
+  thinkingLevel: 'off' | 'low' | 'medium' | 'high';
   text: string;
   source: 'input' | 'previous';
   operator: 'contains' | 'equals';
@@ -59,17 +60,33 @@ export type Artifact = {
   context: string;
   items: Artifact[];
 };
+export type StepUsage = {
+  input: number;
+  output: number;
+  reasoning: number;
+  totalTokens: number;
+  costTotal: number;
+};
 export type HumanRequest = {
   id: string;
   nodeId: string;
   stepId: string;
   prompt: string;
+  draft?: string;
   createdAt: number;
   expiresAt: number;
   answer: '' | 'true' | 'false';
   note: string;
+  editedOutput?: string;
 };
-export type HumanDecision = { requestId: string; answer: 'true' | 'false'; note: string; at: number };
+export type HumanDecision = {
+  requestId: string;
+  answer: 'true' | 'false';
+  note: string;
+  at: number;
+  edited?: boolean;
+  editedOutput?: string;
+};
 export type RunStep = {
   id: string;
   nodeId: string;
@@ -88,6 +105,8 @@ export type RunStep = {
   artifact?: Artifact;
   snapshot?: CanvasNode;
   reusedFrom?: { runId: string; stepId: string };
+  usage?: StepUsage;
+  editedByHuman?: boolean;
 };
 export type RunState = {
   id: string;
@@ -107,6 +126,7 @@ export type RunState = {
   decisions?: HumanDecision[];
   parentRunId?: string;
   restartNodeId?: string;
+  usage?: StepUsage;
 };
 export type RunSummary = Pick<
   RunState,
@@ -160,6 +180,7 @@ export function defaultConfig(): NodeConfig {
     prompt: '{{previous}}',
     provider: 'openai',
     model: 'gpt-6-sol',
+    thinkingLevel: 'off',
     text: '',
     source: 'previous',
     operator: 'contains',

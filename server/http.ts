@@ -195,10 +195,17 @@ export function createApi(runtime: Runtime) {
         if (
           typeof data['requestId'] !== 'string' ||
           !['true', 'false'].includes(String(data['answer'])) ||
-          typeof data['note'] !== 'string'
+          typeof data['note'] !== 'string' ||
+          (data['output'] !== undefined && typeof data['output'] !== 'string')
         )
           throw new ApiError(400, 'Укажите запрос, решение и комментарий.');
-        await runtime.answer(parts[2], data['requestId'], data['answer'] as 'true' | 'false', data['note']);
+        await runtime.answer(
+          parts[2],
+          data['requestId'],
+          data['answer'] as 'true' | 'false',
+          data['note'],
+          data['output'] as string | undefined,
+        );
         return send(response, 200, await runtime.run(parts[2]));
       }
       if (parts[1] === 'runs' && parts[3] === 'stop' && parts.length === 4 && request.method === 'POST') {

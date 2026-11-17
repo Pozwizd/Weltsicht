@@ -131,6 +131,7 @@ export class AppComponent {
   readonly comparisonRun = this.runStore.comparisonRun;
   readonly showSkipped = this.runStore.showSkipped;
   readonly decisionNote = this.runStore.decisionNote;
+  readonly decisionDraft = this.runStore.decisionDraft;
   readonly decisionBusy = this.runStore.decisionBusy;
   readonly decisionError = this.runStore.decisionError;
   readonly visibleSteps = this.runStore.visibleSteps;
@@ -1220,6 +1221,10 @@ export class AppComponent {
 
   async answerHuman(answer: 'true' | 'false'): Promise<void> {
     await this.runStore.answerHuman(answer);
+  }
+
+  resetDecisionDraft(): void {
+    this.runStore.resetDecisionDraft();
   }
 
   openAuth(): void {

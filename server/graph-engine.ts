@@ -1,14 +1,22 @@
 import { defineTask } from '@earendil-works/pi-durable';
 import type { TaskId, PhaseHandler } from '@earendil-works/pi-durable';
 import { interpolate, nodeDefinition } from '../shared/workflow.js';
-import type { Artifact, CanvasNode, Diagram, HumanRequest, RunState, RunStep } from '../shared/workflow.js';
+import type {
+  Artifact,
+  CanvasNode,
+  Diagram,
+  HumanRequest,
+  RunState,
+  RunStep,
+  StepUsage,
+} from '../shared/workflow.js';
 import type { RunDoc, ThinkingNode } from './runtime.js';
 
 type Values = { input: string; previous: string; context: string };
 type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact | null };
 type Ledger = { edges: Record<string, EdgeValue>; done: string[]; count: number };
 type Input = { graph: Diagram; input: string; reused: RunStep[] };
-type NodeResult = { output: string; context: string; branch: string };
+type NodeResult = { output: string; context: string; branch: string; usage?: StepUsage };
 type ChildWait = { child: TaskId<NodeResult>; nodeId: string; inputs: Artifact[] };
 type Phase =
   | (Ledger & { phase: 'dispatch' })
@@ -76,6 +84,21 @@ function stepFor(node: CanvasNode, stepId: string, values: Values, inputs: Artif
   };
 }
 
+function sumRunUsage(steps: RunStep[]): StepUsage | undefined {
+  const totals: StepUsage = { input: 0, output: 0, reasoning: 0, totalTokens: 0, costTotal: 0 };
+  let counted = false;
+  for (const step of steps) {
+    if (step.reusedFrom || !step.usage) continue;
+    counted = true;
+    totals.input += step.usage.input;
+    totals.output += step.usage.output;
+    totals.reasoning += step.usage.reasoning;
+    totals.totalTokens += step.usage.totalTokens;
+    totals.costTotal = Number((totals.costTotal + step.usage.costTotal).toFixed(6));
+  }
+  return counted ? totals : undefined;
+}
+
 // Each run has its own durable ledger. Every edge is resolved exactly once, including inactive branches.
 // A collector is runnable only after all its predecessors resolve, and consumes all active inputs once.
 export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof ThinkingNode) {
@@ -101,7 +124,14 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
         }, ctx);
       }
     };
-  const complete = (run: RunState, stepId: string, artifact: Artifact, branch: string, now: number) => {
+  const complete = (
+    run: RunState,
+    stepId: string,
+    artifact: Artifact,
+    branch: string,
+    now: number,
+    usage?: StepUsage,
+  ) => {
     const step = run.steps.find((item) => item.id === stepId)!;
     Object.assign(step, {
       status: 'completed',
@@ -110,6 +140,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
       branch,
       artifact,
       finishedAt: now,
+      ...(usage ? { usage } : {}),
     });
     if (step.type === 'output') run.output = [run.output, artifact.text].filter(Boolean).join('\n\n');
   };
@@ -273,6 +304,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               nodeId: humanNode.id,
               stepId,
               prompt: interpolate(humanNode.config.text, values),
+              draft: values.previous,
               createdAt: runtime.now(),
               expiresAt: humanNode.config.seconds ? runtime.now() + humanNode.config.seconds * 1000 : 0,
               answer: '',
@@ -291,6 +323,8 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               return step?.output ? [step.output] : [];
             })
             .join('\n\n');
+          const usage = sumRunUsage(run.steps);
+          if (usage) run.usage = usage;
           run.status = 'completed';
           run.finishedAt = runtime.now();
           run.pending = null;
@@ -347,9 +381,18 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               continue;
             }
             const artifact = artifactFor(node, outcome.result.output, outcome.result.context, item.inputs);
-            complete(run, String(item.child), artifact, outcome.result.branch, runtime.now());
+            complete(
+              run,
+              String(item.child),
+              artifact,
+              outcome.result.branch,
+              runtime.now(),
+              outcome.result.usage,
+            );
             ledger = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact);
           }
+          const usage = sumRunUsage(run.steps);
+          if (usage) run.usage = usage;
           const error = failureError || abortedError;
           if (error) {
             run.status = 'failed';
@@ -376,7 +419,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               }
               if (pending.answer) resolve(structuredClone(pending));
               else if (pending.expiresAt && runtime.now() >= pending.expiresAt)
-                resolve({ ...pending, answer: 'false', note: 'Срок ответа истёк.' });
+                resolve({ ...pending, answer: 'false', note: 'Срок ответа истёк.', editedOutput: undefined });
             };
             abort = () => reject(runtime.signal.reason ?? new Error('Ожидание остановлено.'));
             runtime.signal.addEventListener('abort', abort, { once: true });
@@ -399,12 +442,24 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             if (!run.pending || run.pending.id !== request.id)
               throw new Error('Запрос подтверждения изменился.');
             const answer = request.answer || 'false';
+            const edited =
+              request.editedOutput !== undefined &&
+              request.editedOutput !== (request.draft ?? state.values.previous);
             run.decisions ??= [];
             if (!run.decisions.some((item) => item.requestId === request.id))
-              run.decisions.push({ requestId: request.id, answer, note: request.note, at: runtime.now() });
-            const output = state.values.previous + (request.note ? '\n\nКомментарий: ' + request.note : '');
+              run.decisions.push({
+                requestId: request.id,
+                answer,
+                note: request.note,
+                at: runtime.now(),
+                ...(edited ? { edited: true, editedOutput: request.editedOutput } : {}),
+              });
+            const baseText =
+              request.editedOutput !== undefined ? request.editedOutput : state.values.previous;
+            const output = baseText + (request.note ? '\n\nКомментарий: ' + request.note : '');
             const artifact = artifactFor(node, output, state.values.context, state.inputs);
             complete(run, state.stepId, artifact, answer, runtime.now());
+            if (edited) run.steps.find((item) => item.id === state.stepId)!.editedByHuman = true;
             run.pending = null;
             run.status = 'running';
             return {

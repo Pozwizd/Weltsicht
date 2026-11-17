@@ -9,10 +9,16 @@ import type { RunState, RunStep } from './diagram.model';
   template: `
     <div class="step-heading">
       <strong>{{ step().label }}</strong
-      ><span>{{ duration() }}</span>
+      ><span
+        >{{ duration()
+        }}{{ step().usage?.totalTokens ? ' · ' + step().usage!.totalTokens + ' ток.' : '' }}</span
+      >
     </div>
     @if (step().reusedFrom) {
       <p class="run-provenance">Переиспользован из предыдущего запуска. Модель повторно не вызывалась.</p>
+    }
+    @if (step().editedByHuman) {
+      <p class="run-provenance">Текст отредактирован человеком при подтверждении.</p>
     }
     @if (step().status === 'skipped') {
       <p class="config-hint">Ветка не выбрана. Шаг не выполнялся.</p>

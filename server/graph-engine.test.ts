@@ -476,3 +476,105 @@ test(
     }
   },
 );
+
+test(
+  'human review edits draft text, tracks editedByHuman, and enforces idempotency for output',
+  { timeout: 15000 },
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
+    try {
+      const graph = approvalGraph();
+      graph.nodes[2].config.text = 'Итог: {{previous}}';
+      await runtime.save(graph, 0);
+      const started = await runtime.start(graph.id, 1, 'Черновик от AI', 'human-edit');
+      const paused = await waiting(runtime, started.id);
+      assert.equal(paused.pending?.draft, 'Черновик от AI');
+      await runtime.answer(started.id, paused.pending!.id, 'true', 'Принято', 'Исправленный человеком текст');
+      await runtime.answer(started.id, paused.pending!.id, 'true', 'Принято', 'Исправленный человеком текст');
+      const done = await settled(runtime, started);
+      assert.equal(done.status, 'completed', done.error);
+      assert.equal(done.output, 'Итог: Исправленный человеком текст\n\nКомментарий: Принято');
+      const approvalStep = done.steps.find((s) => s.type === 'approval');
+      assert.equal(approvalStep?.editedByHuman, true);
+      assert.equal(done.decisions?.[0].edited, true);
+      await runtime.answer(started.id, paused.pending!.id, 'true', 'Принято', 'Исправленный человеком текст');
+      await assert.rejects(
+        runtime.answer(started.id, paused.pending!.id, 'true', 'Принято', 'Другой текст'),
+        (error) => error instanceof ApiError && error.status === 409,
+      );
+    } finally {
+      await runtime.close();
+    }
+  },
+);
+
+test(
+  'passes thinkingLevel to provider and aggregates token usage excluding reused steps on replay',
+  { timeout: 15000 },
+  async (t) => {
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    const reasonings: Array<string | undefined> = [];
+    faux.setResponses([
+      (_transcript, options) => {
+        reasonings.push(options?.reasoning);
+        return fauxAssistantMessage('Первый детальный ответ модели');
+      },
+      (_transcript, options) => {
+        reasonings.push(options?.reasoning);
+        return fauxAssistantMessage('Второй детальный ответ после правки');
+      },
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const runtime = await openRuntime(await database(t), models);
+    try {
+      const graph = emptyDiagram();
+      graph.nodes = [
+        makeNode('input', 0, 0),
+        makeNode('agent', 300, 0, 'Аналитик'),
+        makeNode('output', 600, 0),
+      ];
+      graph.nodes[1].config.thinkingLevel = 'high';
+      graph.links = [
+        makeLink(graph.nodes[0].id, graph.nodes[1].id),
+        makeLink(graph.nodes[1].id, graph.nodes[2].id),
+      ];
+      await runtime.save(graph, 0);
+      const first = await settled(runtime, await runtime.start(graph.id, 1, 'Сложная задача', 'usage-1'));
+      assert.equal(first.status, 'completed', first.error);
+      assert.equal(reasonings[0], 'high');
+      const agentStep = first.steps.find((s) => s.type === 'agent')!;
+      assert.ok((agentStep.usage?.totalTokens ?? 0) > 0);
+      assert.equal(first.usage?.totalTokens, agentStep.usage?.totalTokens);
+
+      graph.nodes[2].config.text = 'Обёрнуто: {{previous}}';
+      await runtime.save(graph, 1);
+      const replay = await settled(
+        runtime,
+        await runtime.start(graph.id, 2, first.input, 'usage-replay', {
+          runId: first.id,
+          nodeId: graph.nodes[2].id,
+        }),
+      );
+      assert.equal(replay.status, 'completed', replay.error);
+      assert.equal(faux.state.callCount, 1);
+      assert.equal(replay.usage, undefined);
+
+      graph.nodes[1].config.instructions = 'Обновлённая инструкция';
+      await runtime.save(graph, 2);
+      const second = await settled(
+        runtime,
+        await runtime.start(graph.id, 3, first.input, 'usage-2', {
+          runId: first.id,
+          nodeId: graph.nodes[1].id,
+        }),
+      );
+      assert.equal(second.status, 'completed', second.error);
+      assert.equal(faux.state.callCount, 2);
+      assert.equal(reasonings[1], 'high');
+      assert.ok((second.usage?.totalTokens ?? 0) > 0);
+    } finally {
+      await runtime.close();
+    }
+  },
+);

@@ -786,6 +786,20 @@
                     <strong>Требуется ваше решение</strong>
                     <pre>{{ request.prompt }}</pre>
                     <label
+                      >Текст для следующего шага<textarea
+                        aria-label="Текст для следующего шага"
+                        rows="4"
+                        maxlength="100000"
+                        [value]="decisionDraft()"
+                        (input)="decisionDraft.set(textValue($event))"
+                      ></textarea>
+                    </label>
+                    @if (request.draft !== undefined && decisionDraft() !== request.draft) {
+                      <button type="button" class="show-skipped" (click)="resetDecisionDraft()">
+                        Вернуть исходный текст
+                      </button>
+                    }
+                    <label
                       >Комментарий<textarea
                         aria-label="Комментарий к решению"
                         rows="2"
