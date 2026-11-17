@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -19,8 +19,8 @@ import { openRuntime, ApiError } from './runtime.js';
 test(
   'replay includes outputs reused from independent branches in the final result',
   { timeout: 15000 },
-  async () => {
-    const runtime = await openRuntime(await database());
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
     try {
       const graph = emptyDiagram();
       graph.nodes = [
@@ -58,9 +58,15 @@ test(
   },
 );
 
-async function database() {
+async function database(t: TestContext) {
   await mkdir('.weltsicht/tests', { recursive: true });
-  return resolve(`.weltsicht/tests/graph-${crypto.randomUUID()}.sqlite`);
+  const path = resolve(`.weltsicht/tests/graph-${crypto.randomUUID()}.sqlite`);
+  t.after(async () => {
+    for (const suffix of ['', '-wal', '-shm', '.auth']) {
+      await rm(path + suffix, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+  return path;
 }
 async function settled(runtime: Awaited<ReturnType<typeof openRuntime>>, run: RunState) {
   const ref = await runtime.getRunRef(run.id);
@@ -117,7 +123,7 @@ test('version 2 graphs migrate explicitly; unknown versions and incompatible por
 test(
   'a collector supplies both independent results to a single synthesis conversation',
   { timeout: 15000 },
-  async () => {
+  async (t) => {
     const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
     const prompts: string[] = [];
     faux.setResponses([
@@ -128,7 +134,7 @@ test(
     ]);
     const models = createModels();
     models.setProvider(faux.provider);
-    const runtime = await openRuntime(await database(), models);
+    const runtime = await openRuntime(await database(t), models);
     try {
       const graph = templateDiagram('perspectives');
       const synthesis = makeNode('agent', 1000, 0, 'Синтез');
@@ -157,8 +163,8 @@ test(
 test(
   'nested inactive branches resolve without blocking a downstream collector',
   { timeout: 15000 },
-  async () => {
-    const runtime = await openRuntime(await database());
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
     try {
       const graph = emptyDiagram();
       graph.nodes = [
@@ -200,8 +206,8 @@ test(
 test(
   'collector state survives reopening while one upstream branch is sleeping',
   { timeout: 15000 },
-  async () => {
-    const path = await database();
+  async (t) => {
+    const path = await database(t);
     let runtime = await openRuntime(path);
     const graph = templateDiagram('perspectives');
     const delay = makeNode('wait', 500, 500);
@@ -242,8 +248,8 @@ test(
 test(
   'human requests survive restart and accept an idempotent answer exactly once',
   { timeout: 15000 },
-  async () => {
-    const path = await database();
+  async (t) => {
+    const path = await database(t);
     let runtime = await openRuntime(path);
     try {
       const graph = approvalGraph();
@@ -279,32 +285,36 @@ test(
   },
 );
 
-test('human timeout follows the No branch and a waiting run can be aborted', { timeout: 15000 }, async () => {
-  const runtime = await openRuntime(await database());
-  try {
-    const graph = approvalGraph();
-    graph.nodes[1].config.seconds = 0.1;
-    await runtime.save(graph, 0);
-    const run = await settled(runtime, await runtime.start(graph.id, 1, 'Истечёт', 'timeout'));
-    assert.equal(run.status, 'completed', run.error);
-    assert.equal(run.decisions?.[0].answer, 'false');
-    assert.match(run.output, /Срок ответа истёк/);
-    graph.nodes[1].config.seconds = 0;
-    await runtime.save(graph, 1);
-    const next = await waiting(runtime, (await runtime.start(graph.id, 2, 'Отменить', 'abort-human')).id);
-    await runtime.stop(next.id);
-    assert.equal((await runtime.run(next.id)).status, 'aborted');
-    await assert.rejects(runtime.answer(next.id, next.pending!.id, 'true', ''), ApiError);
-  } finally {
-    await runtime.close();
-  }
-});
+test(
+  'human timeout follows the No branch and a waiting run can be aborted',
+  { timeout: 15000 },
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
+    try {
+      const graph = approvalGraph();
+      graph.nodes[1].config.seconds = 0.1;
+      await runtime.save(graph, 0);
+      const run = await settled(runtime, await runtime.start(graph.id, 1, 'Истечёт', 'timeout'));
+      assert.equal(run.status, 'completed', run.error);
+      assert.equal(run.decisions?.[0].answer, 'false');
+      assert.match(run.output, /Срок ответа истёк/);
+      graph.nodes[1].config.seconds = 0;
+      await runtime.save(graph, 1);
+      const next = await waiting(runtime, (await runtime.start(graph.id, 2, 'Отменить', 'abort-human')).id);
+      await runtime.stop(next.id);
+      assert.equal((await runtime.run(next.id)).status, 'aborted');
+      await assert.rejects(runtime.answer(next.id, next.pending!.id, 'true', ''), ApiError);
+    } finally {
+      await runtime.close();
+    }
+  },
+);
 
 test(
   'replay reuses immutable upstream results, invalidates edited dependencies, and preserves parent runs',
   { timeout: 15000 },
-  async () => {
-    const runtime = await openRuntime(await database());
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
     try {
       const graph = templateDiagram('perspectives');
       await runtime.save(graph, 0);

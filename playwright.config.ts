@@ -1,4 +1,12 @@
+import { readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+
+try {
+  for (const name of readdirSync('.weltsicht/tests')) {
+    if (name.startsWith('e2e-')) rmSync(join('.weltsicht/tests', name), { recursive: true, force: true });
+  }
+} catch {}
 
 export default defineConfig({
   testDir: './tests',

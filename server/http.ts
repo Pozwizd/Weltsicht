@@ -5,9 +5,7 @@ import { parseDiagram } from '../shared/workflow.js';
 import { ApiError, openRuntime } from './runtime.js';
 
 type Runtime = Awaited<ReturnType<typeof openRuntime>>;
-async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
-  if (!request.headers['content-type']?.includes('application/json'))
-    throw new ApiError(415, 'Ожидался application/json.');
+async function readBody(request: IncomingMessage): Promise<string> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
@@ -15,10 +13,28 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
     if (size > 5_000_000) throw new ApiError(413, 'Файл превышает 5 МБ.');
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks).toString();
+}
+async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+  if (!request.headers['content-type']?.includes('application/json'))
+    throw new ApiError(415, 'Ожидался application/json.');
+  const raw = await readBody(request);
   try {
-    const data: unknown = JSON.parse(Buffer.concat(chunks).toString());
+    const data: unknown = JSON.parse(raw);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
     return data as Record<string, unknown>;
+  } catch {
+    throw new ApiError(400, 'Некорректный JSON.');
+  }
+}
+async function emptyPostBody(request: IncomingMessage): Promise<void> {
+  if (!request.headers['content-type']?.includes('application/json'))
+    throw new ApiError(415, 'Ожидался application/json.');
+  const raw = (await readBody(request)).trim();
+  if (!raw) return;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
   } catch {
     throw new ApiError(400, 'Некорректный JSON.');
   }
@@ -54,7 +70,7 @@ export function createApi(runtime: Runtime) {
       if (request.method === 'GET' && url.pathname === '/api/auth/openai')
         return send(response, 200, await runtime.auth.status());
       if (request.method === 'POST' && url.pathname === '/api/auth/openai/login') {
-        await body(request);
+        await emptyPostBody(request);
         return send(response, 202, runtime.auth.begin());
       }
       if (request.method === 'POST' && url.pathname === '/api/auth/openai/answer') {
@@ -75,7 +91,7 @@ export function createApi(runtime: Runtime) {
         return send(response, 200, await runtime.auth.status());
       }
       if (request.method === 'POST' && url.pathname === '/api/auth/openai/logout') {
-        await body(request);
+        await emptyPostBody(request);
         await runtime.auth.logout();
         return send(response, 200, await runtime.auth.status());
       }
@@ -107,7 +123,7 @@ export function createApi(runtime: Runtime) {
         }
       }
       if (parts[1] === 'fragments' && parts.length === 3 && request.method === 'DELETE') {
-        await body(request);
+        await readBody(request);
         await runtime.deleteFragment(parts[2]);
         return send(response, 200, { ok: true });
       }
@@ -181,7 +197,7 @@ export function createApi(runtime: Runtime) {
         return send(response, 200, await runtime.run(parts[2]));
       }
       if (parts[1] === 'runs' && parts[3] === 'stop' && parts.length === 4 && request.method === 'POST') {
-        await body(request);
+        await emptyPostBody(request);
         await runtime.stop(parts[2]);
         return send(response, 200, { ok: true });
       }

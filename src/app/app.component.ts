@@ -1266,7 +1266,7 @@ export class AppComponent {
   }
   async deleteFragment(id: string): Promise<void> {
     try {
-      await api(`/fragments/${id}`, { method: 'DELETE', body: '{}' });
+      await api(`/fragments/${id}`, { method: 'DELETE' });
       this.fragments.update((all) => all.filter((item) => item.id !== id));
       this.notify('Приём удалён из библиотеки. Узлы на холсте сохранены.');
     } catch (error) {

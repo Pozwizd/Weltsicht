@@ -1,9 +1,12 @@
 import type { Diagram, RunState, RunSummary, RuntimeHealth, SavedWorkflow } from '../../shared/workflow';
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers);
+  if (options?.body !== undefined && !headers.has('content-type'))
+    headers.set('content-type', 'application/json');
   const response = await fetch(`/api${path}`, {
     ...options,
-    headers: { 'content-type': 'application/json', ...options?.headers },
+    headers,
     signal: options?.signal ?? AbortSignal.timeout(15000),
   });
   const data = await response.json().catch(() => ({ error: 'Сервер исполнения вернул некорректный ответ.' }));

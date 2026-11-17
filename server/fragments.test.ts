@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ConversationId, TaskId } from '@earendil-works/pi-durable';
@@ -10,9 +10,15 @@ import type { RunState } from '../shared/workflow.js';
 import { openRuntime, RunDoc, ThinkingGraph } from './runtime.js';
 import { createApi } from './http.js';
 
-async function database() {
+async function database(t: TestContext) {
   await mkdir('.weltsicht/tests', { recursive: true });
-  return resolve(`.weltsicht/tests/fragment-${crypto.randomUUID()}.sqlite`);
+  const path = resolve(`.weltsicht/tests/fragment-${crypto.randomUUID()}.sqlite`);
+  t.after(async () => {
+    for (const suffix of ['', '-wal', '-shm', '.auth']) {
+      await rm(path + suffix, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+  return path;
 }
 async function settle(runtime: Awaited<ReturnType<typeof openRuntime>>, run: RunState) {
   await runtime.harness.waitForTask((await runtime.getRunRef(run.id)).taskId, BACKGROUND_CONTEXT);
@@ -45,8 +51,8 @@ test('fragments preserve internal edges and every crossing boundary, with indepe
 test(
   'fragment library survives SQLite reopen and rejects malformed selections',
   { timeout: 15000 },
-  async () => {
-    const path = await database();
+  async (t) => {
+    const path = await database(t);
     let runtime = await openRuntime(path);
     try {
       const graph = templateDiagram('perspectives');
@@ -69,8 +75,8 @@ test(
 test(
   'API validates ports, preserves replay request identity and exposes fragment operations',
   { timeout: 15000 },
-  async () => {
-    const runtime = await openRuntime(await database());
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
     const server = createApi(runtime);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const address = server.address();
@@ -120,8 +126,8 @@ test(
   },
 );
 
-test('legacy Pi tasks retain their original executor after reopening', { timeout: 15000 }, async () => {
-  const path = await database();
+test('legacy Pi tasks retain their original executor after reopening', { timeout: 15000 }, async (t) => {
+  const path = await database(t);
   let runtime = await openRuntime(path);
   let conversationId!: ConversationId;
   let taskId!: TaskId;
@@ -177,8 +183,8 @@ test('legacy Pi tasks retain their original executor after reopening', { timeout
 test(
   'oversized results mark the failing step and support a corrected replay',
   { timeout: 15000 },
-  async () => {
-    const runtime = await openRuntime(await database());
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
     try {
       const graph = templateDiagram('starter');
       graph.nodes[2].config.text = '{{previous}}';

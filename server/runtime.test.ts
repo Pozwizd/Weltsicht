@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -17,9 +17,15 @@ import type { RunState } from '../shared/workflow.js';
 import { ApiError, openRuntime } from './runtime.js';
 import { createApi } from './http.js';
 
-async function database() {
+async function database(t: TestContext) {
   await mkdir('.weltsicht/tests', { recursive: true });
-  return resolve(`.weltsicht/tests/${crypto.randomUUID()}.sqlite`);
+  const path = resolve(`.weltsicht/tests/${crypto.randomUUID()}.sqlite`);
+  t.after(async () => {
+    for (const suffix of ['', '-wal', '-shm', '.auth']) {
+      await rm(path + suffix, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+  return path;
 }
 async function settle(runtime: Awaited<ReturnType<typeof openRuntime>>, run: RunState) {
   const ref = await runtime.getRunRef(run.id);
@@ -30,8 +36,8 @@ async function settle(runtime: Awaited<ReturnType<typeof openRuntime>>, run: Run
 test(
   'executes a real Pi Durable graph, stores revisions and deduplicates requests',
   { timeout: 15000 },
-  async () => {
-    const path = await database();
+  async (t) => {
+    const path = await database(t);
     const runtime = await openRuntime(path);
     try {
       const graph = templateDiagram('starter');
@@ -66,8 +72,8 @@ test(
   },
 );
 
-test('executes only the chosen condition branch', { timeout: 15000 }, async () => {
-  const runtime = await openRuntime(await database());
+test('executes only the chosen condition branch', { timeout: 15000 }, async (t) => {
+  const runtime = await openRuntime(await database(t));
   try {
     const graph = templateDiagram('decision');
     const saved = await runtime.save(graph, 0);
@@ -97,7 +103,7 @@ test('executes only the chosen condition branch', { timeout: 15000 }, async () =
 test(
   'AI nodes use actual durable conversations with configured instructions and previous outputs',
   { timeout: 15000 },
-  async () => {
+  async (t) => {
     const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
     const requests: string[] = [];
     faux.setResponses(
@@ -108,7 +114,7 @@ test(
     );
     const models = createModels();
     models.setProvider(faux.provider);
-    const runtime = await openRuntime(await database(), models);
+    const runtime = await openRuntime(await database(t), models);
     try {
       const graph = templateDiagram('research');
       await runtime.save(graph, 0);
@@ -129,8 +135,8 @@ test(
   },
 );
 
-test('resumes a durable sleep after reopening SQLite and supports abort', { timeout: 15000 }, async () => {
-  const path = await database();
+test('resumes a durable sleep after reopening SQLite and supports abort', { timeout: 15000 }, async (t) => {
+  const path = await database(t);
   let runtime = await openRuntime(path);
   const graph = emptyDiagram();
   graph.nodes = [makeNode('input', 0, 0), makeNode('wait', 300, 0), makeNode('output', 600, 0)];
@@ -165,8 +171,8 @@ test('resumes a durable sleep after reopening SQLite and supports abort', { time
   }
 });
 
-test('HTTP API persists graphs and streams committed execution state', { timeout: 15000 }, async () => {
-  const runtime = await openRuntime(await database());
+test('HTTP API persists graphs and streams committed execution state', { timeout: 15000 }, async (t) => {
+  const runtime = await openRuntime(await database(t));
   const server = createApi(runtime);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const address = server.address();

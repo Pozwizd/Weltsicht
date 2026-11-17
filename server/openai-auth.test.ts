@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createModels } from '@earendil-works/pi-ai/models';
@@ -24,9 +24,13 @@ const token = (expires = Date.now() + 3600000): OAuthCredential => ({
   clientId: 'test-client',
   scopes: ['chatgpt.tokens.use.direct'],
 });
-async function directory() {
+async function directory(t: TestContext) {
   await mkdir('.weltsicht/tests', { recursive: true });
-  return resolve(`.weltsicht/tests/auth-${crypto.randomUUID()}`);
+  const path = resolve(`.weltsicht/tests/auth-${crypto.randomUUID()}`);
+  t.after(async () => {
+    await rm(path, { recursive: true, force: true }).catch(() => undefined);
+  });
+  return path;
 }
 function setup(store: FileCredentialStore, login?: OAuthAuth['login'], refresh?: OAuthAuth['refresh']) {
   const models = createModels({ credentials: store });
@@ -68,8 +72,8 @@ async function manualLogin(interaction: ProviderAuthInteraction, options?: Login
 test(
   'OAuth login stores credentials, restores after restart, and exposes only non-secret status',
   { timeout: 15000 },
-  async () => {
-    const path = await directory();
+  async (t) => {
+    const path = await directory(t);
     const store = await FileCredentialStore.open(path);
     const models = setup(store, manualLogin);
     const auth = new OpenAIAuth(models, store, await store.deviceId());
@@ -113,8 +117,8 @@ test(
 test(
   'concurrent SDK refreshes across store instances rotate tokens exactly once',
   { timeout: 15000 },
-  async () => {
-    const path = await directory();
+  async (t) => {
+    const path = await directory(t);
     const a = await FileCredentialStore.open(path);
     const b = await FileCredentialStore.open(path);
     await a.modify('openai', async () => token(Date.now() - 10000));
@@ -136,8 +140,8 @@ test(
   },
 );
 
-test('cancel and timeout release pending prompts without saving a session', { timeout: 15000 }, async () => {
-  const store = await FileCredentialStore.open(await directory());
+test('cancel and timeout release pending prompts without saving a session', { timeout: 15000 }, async (t) => {
+  const store = await FileCredentialStore.open(await directory(t));
   const login: OAuthAuth['login'] = async (interaction) => {
     interaction.notify({ type: 'auth_url', url: 'https://auth.openai.com/api/accounts/authorize' });
     await interaction.prompt({ type: 'manual_code', message: 'Wait', signal: interaction.signal });
@@ -164,8 +168,8 @@ test('cancel and timeout release pending prompts without saving a session', { ti
 test(
   'errors are redacted and missing plan permission never enables subscription requests',
   { timeout: 15000 },
-  async () => {
-    const store = await FileCredentialStore.open(await directory());
+  async (t) => {
+    const store = await FileCredentialStore.open(await directory(t));
     const failing = new OpenAIAuth(
       setup(store, async () => {
         throw new Error('response: test-access-secret test-refresh-secret');
@@ -206,8 +210,8 @@ test(
 test(
   'HTTP auth endpoints change runtime readiness without returning tokens and reject foreign origins',
   { timeout: 15000 },
-  async () => {
-    const database = resolve(await directory(), 'runtime.sqlite');
+  async (t) => {
+    const database = resolve(await directory(t), 'runtime.sqlite');
     const store = await FileCredentialStore.open(`${database}.auth`);
     const runtime = await openRuntime(database, setup(store, manualLogin));
     const server = createApi(runtime);

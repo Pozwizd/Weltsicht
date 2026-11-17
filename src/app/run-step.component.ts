@@ -1,9 +1,11 @@
-import { Component, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import { nodeDefinition } from './diagram.model';
 import type { RunState, RunStep } from './diagram.model';
 
 @Component({
   selector: 'app-run-step',
   standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="step-heading">
       <strong>{{ step().label }}</strong
@@ -56,7 +58,7 @@ import type { RunState, RunStep } from './diagram.model';
         <pre>{{ step().instructions }}</pre>
       </details>
     }
-    @if (step().snapshot; as snapshot) {
+    @if (hasConfig()) {
       <details class="step-metadata">
         <summary>Настройки в запуске · v{{ run().revision }}</summary>
         <pre>{{ configText() }}</pre>
@@ -89,7 +91,18 @@ export class RunStepComponent {
         ? `${((step.finishedAt - step.startedAt) / 1000).toFixed(2)} с`
         : 'в работе';
   }
+  hasConfig() {
+    const snapshot = this.step().snapshot;
+    return Boolean(snapshot && nodeDefinition(snapshot.type).fields.length > 0);
+  }
   configText() {
-    return JSON.stringify(this.step().snapshot?.config, null, 2);
+    const snapshot = this.step().snapshot;
+    if (!snapshot) return '{}';
+    const fields = nodeDefinition(snapshot.type).fields;
+    return JSON.stringify(
+      Object.fromEntries(fields.map((field) => [field.key, snapshot.config[field.key]])),
+      null,
+      2,
+    );
   }
 }
