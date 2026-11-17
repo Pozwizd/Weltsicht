@@ -127,6 +127,29 @@ export function createApi(runtime: Runtime) {
         await runtime.deleteFragment(parts[2]);
         return send(response, 200, { ok: true });
       }
+      if (request.method === 'POST' && url.pathname === '/api/workflows/draft') {
+        const data = await body(request);
+        if (typeof data['prompt'] !== 'string') throw new ApiError(400, 'Опишите задачу текстом.');
+        if (
+          data['provider'] !== undefined &&
+          data['provider'] !== 'openai' &&
+          data['provider'] !== 'anthropic'
+        )
+          throw new ApiError(400, 'Неизвестный провайдер.');
+        if (data['model'] !== undefined && typeof data['model'] !== 'string')
+          throw new ApiError(400, 'Некорректная модель.');
+        const provider = data['provider'];
+        const model = data['model']?.trim() || undefined;
+        return send(
+          response,
+          200,
+          await runtime.generateDraft({
+            prompt: data['prompt'],
+            ...(provider ? { provider } : {}),
+            ...(model ? { model } : {}),
+          }),
+        );
+      }
       if (parts[1] === 'workflows' && parts.length === 3 && request.method === 'DELETE') {
         await readBody(request);
         await runtime.deleteWorkflow(parts[2]);

@@ -22,6 +22,12 @@ export const runtimeApi = {
       body: JSON.stringify({ workflow, revision }),
     }),
   deleteWorkflow: (id: string) => api(`/workflows/${id}`, { method: 'DELETE' }),
+  draft: (prompt: string, provider?: 'openai' | 'anthropic', model?: string) =>
+    api<Diagram>('/workflows/draft', {
+      method: 'POST',
+      signal: AbortSignal.timeout(90000),
+      body: JSON.stringify({ prompt, ...(provider ? { provider } : {}), ...(model ? { model } : {}) }),
+    }),
   start: (id: string, revision: number, input: string, requestId: string) =>
     api<RunState>(`/workflows/${id}/runs`, {
       method: 'POST',

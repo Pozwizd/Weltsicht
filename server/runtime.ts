@@ -30,6 +30,7 @@ import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
 import { ApiError } from './errors.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
+import { generateWorkflowDraft } from './draft-generator.js';
 import { extractFragment } from '../shared/fragments.js';
 import type { WorkflowFragment } from '../shared/fragments.js';
 export { ApiError } from './errors.js';
@@ -475,6 +476,8 @@ export async function openRuntime(database: string, injectedModels?: Models) {
     auth,
     health,
     getRunRef,
+    generateDraft: (input: { prompt: string; provider?: 'openai' | 'anthropic'; model?: string }) =>
+      generateWorkflowDraft(harness, models, health, Boolean(injectedModels), input),
     fragments: async () => (await workspace()).fragments ?? [],
     saveFragment: async (graph: Diagram, nodeIds: string[], title: string) => {
       let fragment: WorkflowFragment;

@@ -1370,3 +1370,54 @@ app-run-comparison {
     gap: 8px;
   }
 }
+
+.thinking-shell .new-diagram {
+  margin-bottom: 8px;
+}
+.describe-trigger {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin: 0 18px 20px;
+  padding: 10px 8px;
+  border-radius: 7px;
+  background: #1e2a1f;
+  border: 1px solid #4a603c;
+  color: #d6ecc0;
+  font-weight: 500;
+  font-size: 12px;
+}
+.describe-trigger:hover {
+  background: #293928;
+  border-color: #7c9b64;
+}
+.describe-trigger .icon {
+  width: 15px;
+  height: 15px;
+}
+.describe-dialog {
+  width: 520px;
+}
+.describe-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #3c4e35;
+  background: #131b15;
+  color: #e4eedc;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.describe-input:focus {
+  outline: 2px solid #8eb171;
+  outline-offset: 1px;
+}
+.confirm-dialog p.describe-error {
+  color: #e6a1a8;
+  margin: 0 0 14px;
+}

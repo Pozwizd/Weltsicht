@@ -1,5 +1,6 @@
 import { NODE_DEFINITIONS, nodeDefinition, defaultInputPort, isBranchNode } from './node-registry';
 export * from './node-registry';
+export { layoutDiagram } from './layout';
 export type ShapeKind = 'process' | 'decision' | 'terminal' | 'note';
 export type NodeColor = 'sage' | 'blue' | 'amber' | 'rose' | 'slate';
 export type LineStyle = 'curve' | 'straight';

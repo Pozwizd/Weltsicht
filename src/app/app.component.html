@@ -1,5 +1,5 @@
 <app-icons />
-<div class="app-shell thinking-shell" [attr.inert]="pendingAction() ? '' : null">
+<div class="app-shell thinking-shell" [attr.inert]="pendingAction() || describeOpen() ? '' : null">
   <header class="app-header">
     <a class="brand" href="./" aria-label="Weltsicht — конструктор мышления"
       ><span class="brand-mark"
@@ -107,6 +107,9 @@
       </div>
       <button class="new-diagram" (click)="requestDiagram('new')">
         <svg class="icon"><use href="#i-plus" /></svg>Новый граф
+      </button>
+      <button class="describe-trigger" (click)="openDescribe()">
+        <svg class="icon"><use href="#i-spark" /></svg>Собрать по описанию
       </button>
       <nav class="sidebar-tabs" aria-label="Разделы конструктора">
         <button [class.active]="tab() === 'shapes'" (click)="tab.set('shapes'); search.set('')">
@@ -572,6 +575,8 @@
                 </button>
                 <button class="button primary" (click)="requestDiagram('research')">
                   <svg class="icon"><use href="#i-spark" /></svg>Исследование → синтез</button
+                ><button class="button secondary" (click)="openDescribe()">
+                  <svg class="icon small"><use href="#i-spark" /></svg>Собрать по описанию</button
                 ><button class="button secondary" (click)="requestDiagram('starter')">
                   Попробовать без модели<svg class="icon small"><use href="#i-arrow" /></svg>
                 </button>
@@ -671,7 +676,16 @@
           ><button class="tool-button" aria-label="Отменить" [disabled]="!canUndo()" (click)="undo()">
             <svg class="icon"><use href="#i-undo" /></svg></button
           ><button class="tool-button" aria-label="Повторить" [disabled]="!canRedo()" (click)="redo()">
-            <svg class="icon"><use href="#i-redo" /></svg>
+            <svg class="icon"><use href="#i-redo" /></svg></button
+          ><span class="tool-divider"></span
+          ><button
+            class="tool-button"
+            aria-label="Выровнять граф"
+            title="Выровнять граф"
+            [disabled]="nodes().length < 2"
+            (click)="autoLayout()"
+          >
+            <svg class="icon"><use href="#i-flow" /></svg>
           </button>
         </div>
         @if (showValidation() && issues().length) {
@@ -1271,6 +1285,51 @@
       <div class="dialog-actions">
         <button class="button secondary" (click)="pendingAction.set(null)">Остаться</button
         ><button class="button primary" (click)="confirmDiagram()">Открыть граф</button>
+      </div>
+    </section>
+  </div>
+}
+@if (describeOpen()) {
+  <div class="modal-backdrop" (click)="closeDescribe()">
+    <section
+      class="confirm-dialog describe-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="describe-dialog-title"
+      (click)="$event.stopPropagation()"
+    >
+      <span class="summary-icon"
+        ><svg class="icon"><use href="#i-spark" /></svg
+      ></span>
+      <h2 id="describe-dialog-title">Собрать граф по описанию</h2>
+      <p>
+        Опишите задачу своими словами — ИИ соберёт стартовую структуру узлов и связей Weltsicht, проверит
+        порты и разложит шаги на холсте.
+      </p>
+      <textarea
+        class="describe-input"
+        aria-label="Описание задачи для сборки графа"
+        rows="5"
+        maxlength="10000"
+        placeholder="Например: разбери продуктовый запрос с точки зрения пользователя и инженера, проверь риски и собери итоговое решение с подтверждением человека…"
+        [disabled]="describeBusy()"
+        [value]="describePrompt()"
+        (input)="describePrompt.set(textValue($event))"
+        (keydown.control.enter)="generateFromDescription()"
+      ></textarea>
+      @if (describeError()) {
+        <p class="describe-error" role="alert">{{ describeError() }}</p>
+      }
+      <div class="dialog-actions">
+        <button class="button secondary" [disabled]="describeBusy()" (click)="closeDescribe()">Отмена</button>
+        <button
+          class="button primary"
+          [disabled]="describeBusy() || !describePrompt().trim()"
+          (click)="generateFromDescription()"
+        >
+          <svg class="icon small"><use href="#i-spark" /></svg
+          >{{ describeBusy() ? 'Собираю граф…' : 'Собрать граф' }}
+        </button>
       </div>
     </section>
   </div>

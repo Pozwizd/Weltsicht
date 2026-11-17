@@ -19,6 +19,7 @@ import {
   diagramSvg,
   edge,
   emptyDiagram,
+  layoutDiagram,
   makeLink,
   makeNode,
   nodeDefinition,
@@ -48,6 +49,7 @@ import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
 import { GraphDocumentStore } from './graph-document.store';
 import { RunExecutionStore } from './run-execution.store';
+import { runtimeApi } from './runtime-client';
 
 type Tool = 'select' | 'create' | 'link' | 'hand';
 type Selection = { type: 'node' | 'link'; id: string } | null;
@@ -180,6 +182,10 @@ export class AppComponent {
   readonly inspectorOpen = signal(false);
   readonly exportOpen = signal(false);
   readonly pendingAction = signal<'new' | TemplateKind | 'saved' | null>(null);
+  readonly describeOpen = signal(false);
+  readonly describePrompt = signal('');
+  readonly describeBusy = signal(false);
+  readonly describeError = signal('');
   readonly toast = signal('');
   readonly canvasMenu = signal<CanvasMenu | null>(null);
   readonly connectionPreview = signal<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -268,8 +274,10 @@ export class AppComponent {
     });
     effect((onCleanup) => {
       const action = this.pendingAction();
+      const describe = this.describeOpen();
       const timer = setTimeout(() => {
         if (action) document.querySelector<HTMLButtonElement>('.confirm-dialog button')?.focus();
+        else if (describe) document.querySelector<HTMLTextAreaElement>('.describe-input')?.focus();
         else {
           this.previousFocus?.focus();
           this.previousFocus = null;
@@ -366,6 +374,12 @@ export class AppComponent {
               shortcut: 'Ctrl Shift Z',
               disabled: !this.canRedo(),
             },
+            {
+              id: 'layout',
+              label: 'Выровнять граф',
+              icon: 'flow',
+              disabled: this.nodes().length < 2,
+            },
             { id: 'fit', label: 'Показать весь граф', icon: 'flow', shortcut: 'F' },
           ]
         : type === 'node'
@@ -455,6 +469,7 @@ export class AppComponent {
     else if (action === 'delete' || action === 'bypass') this.removeSelected(action === 'bypass');
     else if (action === 'undo') this.undo();
     else if (action === 'redo') this.redo();
+    else if (action === 'layout') this.autoLayout();
     else if (action === 'fit') this.fit();
     if (action !== 'configure' && action !== 'rename') this.focusCanvas();
   }
@@ -1026,6 +1041,45 @@ export class AppComponent {
     this.viewport.fit(this.nodes());
   }
 
+  autoLayout(): void {
+    if (this.nodes().length < 2) return;
+    this.docStore.commit(layoutDiagram(this.diagram()));
+    this.fit();
+    this.notify('Узлы выровнены по структуре графа.');
+  }
+
+  openDescribe(): void {
+    this.previousFocus = document.activeElement as HTMLElement | null;
+    this.describeError.set('');
+    this.describeOpen.set(true);
+    this.sidebarOpen.set(false);
+  }
+
+  closeDescribe(): void {
+    if (this.describeBusy()) return;
+    this.describeOpen.set(false);
+  }
+
+  async generateFromDescription(): Promise<void> {
+    const prompt = this.describePrompt().trim();
+    if (!prompt || this.describeBusy()) return;
+    this.describeBusy.set(true);
+    this.describeError.set('');
+    try {
+      const generated = await runtimeApi.draft(prompt);
+      this.docStore.commit(generated);
+      this.resetSelection();
+      this.describeOpen.set(false);
+      this.describePrompt.set('');
+      this.fit();
+      this.notify('Граф собран по описанию. Проверьте узлы и при необходимости доработайте.');
+    } catch (error) {
+      this.describeError.set(error instanceof Error ? error.message : 'Не удалось собрать граф по описанию.');
+    } finally {
+      this.describeBusy.set(false);
+    }
+  }
+
   requestDiagram(action: 'new' | TemplateKind): void {
     if (this.nodes().length) {
       this.previousFocus = document.activeElement as HTMLElement | null;
@@ -1413,10 +1467,28 @@ export class AppComponent {
       if (this.editing()) return;
       this.onPointerCancel();
       this.pendingAction.set(null);
+      if (!this.describeBusy()) this.describeOpen.set(false);
       this.exportOpen.set(false);
       this.sidebarOpen.set(false);
       this.inspectorOpen.set(false);
       this.resetSelection();
+      return;
+    }
+    if (this.describeOpen()) {
+      if (event.key === 'Tab') {
+        const focusables = document.querySelectorAll<HTMLElement>(
+          '.describe-dialog textarea, .describe-dialog button:not([disabled])',
+        );
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }
       return;
     }
     if (this.pendingAction()) {
