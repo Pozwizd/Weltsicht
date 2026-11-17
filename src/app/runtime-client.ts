@@ -1,0 +1,38 @@
+import type { Diagram, RunState, RunSummary, RuntimeHealth, SavedWorkflow } from '../../shared/workflow';
+
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(`/api${path}`, {
+    ...options,
+    headers: { 'content-type': 'application/json', ...options?.headers },
+    signal: options?.signal ?? AbortSignal.timeout(15000),
+  });
+  const data = await response.json().catch(() => ({ error: 'Сервер исполнения вернул некорректный ответ.' }));
+  if (!response.ok) throw new Error(data.error ?? `Ошибка ${response.status}`);
+  return data as T;
+}
+export const runtimeApi = {
+  health: () => api<RuntimeHealth>('/health'),
+  list: () => api<SavedWorkflow[]>('/workflows'),
+  save: (workflow: Diagram, revision: number) =>
+    api<SavedWorkflow>(`/workflows/${workflow.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ workflow, revision }),
+    }),
+  start: (id: string, revision: number, input: string, requestId: string) =>
+    api<RunState>(`/workflows/${id}/runs`, {
+      method: 'POST',
+      body: JSON.stringify({ revision, input, requestId }),
+    }),
+  runs: (id: string) => api<RunSummary[]>(`/workflows/${id}/runs`),
+  stop: (id: string) => api(`/runs/${id}/stop`, { method: 'POST', body: '{}' }),
+  replay: (id: string, nodeId: string, revision: number, requestId: string) =>
+    api<RunState>(`/runs/${id}/replay`, {
+      method: 'POST',
+      body: JSON.stringify({ nodeId, revision, requestId }),
+    }),
+  answer: (id: string, requestId: string, answer: 'true' | 'false', note: string) =>
+    api<RunState>(`/runs/${id}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId, answer, note }),
+    }),
+};

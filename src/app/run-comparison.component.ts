@@ -1,0 +1,96 @@
+import { Component, computed, input, output } from '@angular/core';
+import type { RunState, RunSummary } from './diagram.model';
+
+@Component({
+  selector: 'app-run-comparison',
+  standalone: true,
+  template: `
+    <label class="comparison-picker"
+      >Сравнить с запуском<select
+        aria-label="Запуск для сравнения"
+        [value]="other()?.id || ''"
+        (change)="pick.emit($any($event.target).value)"
+      >
+        <option value="">Выберите запуск</option>
+        @for (item of choices(); track item.id) {
+          <option [value]="item.id" [selected]="item.id === other()?.id">
+            {{ item.input }} · v{{ item.revision }} · {{ time(item.startedAt) }}
+          </option>
+        }
+      </select></label
+    >
+    @if (other(); as before) {
+      <div class="comparison-head">
+        <span>Сравниваемый · v{{ before.revision }}</span
+        ><span>Текущий · v{{ current().revision }}</span>
+      </div>
+      @if (before.input !== current().input) {
+        <p class="run-provenance">Исходные задачи отличаются.</p>
+      }
+      <div class="comparison-row">
+        <div>
+          <strong>Итог</strong>
+          <pre>{{ before.error || before.output || '—' }}</pre>
+        </div>
+        <div>
+          <strong>Итог</strong>
+          <pre>{{ current().error || current().output || '—' }}</pre>
+        </div>
+      </div>
+      @for (row of rows(); track row.id) {
+        <div class="comparison-step" [class.changed]="row.changed">
+          <strong>{{ row.label }} · {{ row.changed ? 'изменился' : 'совпадает' }}</strong>
+          <div class="comparison-row">
+            <div>
+              <small>{{ row.before?.status || 'Шага не было' }}</small>
+              <pre>{{ row.before?.error || row.before?.output || '—' }}</pre>
+            </div>
+            <div>
+              <small>{{ row.after?.reusedFrom ? 'Переиспользован' : row.after?.status || 'Шага нет' }}</small>
+              <pre>{{ row.after?.error || row.after?.output || '—' }}</pre>
+            </div>
+          </div>
+        </div>
+      }
+    } @else {
+      <p class="run-placeholder">Выберите другой запуск, чтобы сравнить итог и результаты каждого шага.</p>
+    }
+  `,
+})
+export class RunComparisonComponent {
+  readonly current = input.required<RunState>();
+  readonly other = input<RunState | null>(null);
+  readonly history = input<RunSummary[]>([]);
+  readonly pick = output<string>();
+  readonly choices = computed(() => this.history().filter((item) => item.id !== this.current().id));
+  readonly rows = computed(() =>
+    [
+      ...new Set([
+        ...(this.other()?.steps ?? []).map((step) => step.nodeId),
+        ...this.current().steps.map((step) => step.nodeId),
+      ]),
+    ].map((id) => {
+      const before = this.other()?.steps.find((step) => step.nodeId === id);
+      const after = this.current().steps.find((step) => step.nodeId === id);
+      return {
+        id,
+        label: after?.label ?? before?.label ?? id,
+        before,
+        after,
+        changed:
+          before?.output !== after?.output ||
+          before?.status !== after?.status ||
+          before?.context !== after?.context ||
+          JSON.stringify(before?.snapshot?.config) !== JSON.stringify(after?.snapshot?.config),
+      };
+    }),
+  );
+  time(value: number) {
+    return new Date(value).toLocaleString('ru-RU', {
+      hour: '2-digit',
+      minute: '2-digit',
+      month: '2-digit',
+      day: '2-digit',
+    });
+  }
+}

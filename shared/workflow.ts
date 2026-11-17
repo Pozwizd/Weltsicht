@@ -1,0 +1,475 @@
+import { NODE_DEFINITIONS, nodeDefinition, defaultInputPort, isBranchNode } from './node-registry';
+export * from './node-registry';
+export type ShapeKind = 'process' | 'decision' | 'terminal' | 'note';
+export type NodeColor = 'sage' | 'blue' | 'amber' | 'rose' | 'slate';
+export type LineStyle = 'curve' | 'straight';
+export type NodeType =
+  | 'input'
+  | 'context'
+  | 'agent'
+  | 'condition'
+  | 'output'
+  | 'wait'
+  | 'collect'
+  | 'transform'
+  | 'approval';
+export type NodeConfig = {
+  instructions: string;
+  prompt: string;
+  provider: 'openai' | 'anthropic';
+  model: string;
+  text: string;
+  source: 'input' | 'previous';
+  operator: 'contains' | 'equals';
+  value: string;
+  seconds: number;
+};
+export type CanvasNode = {
+  id: string;
+  schemaVersion: 1;
+  x: number;
+  y: number;
+  label: string;
+  description: string;
+  kind: ShapeKind;
+  color: NodeColor;
+  type: NodeType;
+  config: NodeConfig;
+};
+export type CanvasLink = {
+  id: string;
+  from: string;
+  to: string;
+  label: string;
+  style: LineStyle;
+  dashed: boolean;
+  output: 'default' | 'true' | 'false';
+  targetPort: string;
+};
+export type Diagram = { version: 3; id: string; title: string; nodes: CanvasNode[]; links: CanvasLink[] };
+export type TemplateKind = 'research' | 'decision' | 'starter' | 'perspectives';
+export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted';
+export type StepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted' | 'skipped';
+export type Artifact = {
+  id: string;
+  sourceNodeId: string;
+  sourceLabel: string;
+  kind: 'text' | 'bundle';
+  text: string;
+  context: string;
+  items: Artifact[];
+};
+export type HumanRequest = {
+  id: string;
+  nodeId: string;
+  stepId: string;
+  prompt: string;
+  createdAt: number;
+  expiresAt: number;
+  answer: '' | 'true' | 'false';
+  note: string;
+};
+export type HumanDecision = { requestId: string; answer: 'true' | 'false'; note: string; at: number };
+export type RunStep = {
+  id: string;
+  nodeId: string;
+  label: string;
+  type: NodeType;
+  status: StepStatus;
+  input: string;
+  output: string;
+  context: string;
+  instructions: string;
+  branch: string;
+  error: string;
+  startedAt: number;
+  finishedAt: number;
+  inputs?: Artifact[];
+  artifact?: Artifact;
+  snapshot?: CanvasNode;
+  reusedFrom?: { runId: string; stepId: string };
+};
+export type RunState = {
+  id: string;
+  workflowId: string;
+  title: string;
+  revision: number;
+  status: RunStatus;
+  input: string;
+  output: string;
+  error: string;
+  steps: RunStep[];
+  startedAt: number;
+  finishedAt: number;
+  taskId: string;
+  graph?: Diagram;
+  pending?: HumanRequest | null;
+  decisions?: HumanDecision[];
+  parentRunId?: string;
+  restartNodeId?: string;
+};
+export type RunSummary = Pick<
+  RunState,
+  'id' | 'workflowId' | 'title' | 'status' | 'input' | 'startedAt' | 'finishedAt' | 'revision'
+>;
+export type SavedWorkflow = { workflow: Diagram; revision: number; updatedAt: number };
+export type OpenAILogin = {
+  id: string;
+  status: 'starting' | 'waiting' | 'exchanging' | 'completed' | 'failed' | 'cancelled';
+  url: string;
+  message: string;
+  error: string;
+  prompt: {
+    id: string;
+    type: 'manual_code' | 'text' | 'secret' | 'select';
+    message: string;
+    placeholder: string;
+    options: { id: string; label: string }[];
+  } | null;
+};
+export type OpenAIAuthStatus = {
+  connected: boolean;
+  method: 'none' | 'api_key' | 'chatgpt';
+  subscription: boolean;
+  login: OpenAILogin | null;
+};
+export type RuntimeHealth = {
+  runtime: 'pi-durable';
+  version: string;
+  storage: 'sqlite';
+  providers: { id: 'openai' | 'anthropic'; configured: boolean; method: 'none' | 'api_key' | 'chatgpt' }[];
+};
+export type ValidationIssue = { nodeId: string | null; message: string };
+
+export const NODE_W = 208;
+export const NODE_H = 104;
+export const WORLD_W = 4800;
+export const WORLD_H = 3200;
+export const STORAGE_KEY = 'weltsicht.thinking.v2';
+export const NODE_TYPES = NODE_DEFINITIONS;
+export const COLORS: { id: NodeColor; name: string; hex: string; fill: string }[] = [
+  { id: 'sage', name: 'Шалфей', hex: '#c6e991', fill: '#263526' },
+  { id: 'blue', name: 'Голубой', hex: '#95c6ef', fill: '#223240' },
+  { id: 'amber', name: 'Янтарный', hex: '#e7c381', fill: '#3b3324' },
+  { id: 'rose', name: 'Розовый', hex: '#dda6bb', fill: '#3b2933' },
+  { id: 'slate', name: 'Серый', hex: '#b1bcb7', fill: '#2b3330' },
+];
+export function defaultConfig(): NodeConfig {
+  return {
+    instructions: 'Ты — аналитик. Дай ясный, обоснованный ответ на задачу. Учитывай переданный контекст.',
+    prompt: '{{previous}}',
+    provider: 'openai',
+    model: 'gpt-6-sol',
+    text: '',
+    source: 'previous',
+    operator: 'contains',
+    value: '',
+    seconds: 5,
+  };
+}
+export function emptyDiagram(): Diagram {
+  return { version: 3, id: crypto.randomUUID(), title: 'Новый граф мышления', nodes: [], links: [] };
+}
+export function makeNode(type: NodeType, x: number, y: number, label?: string): CanvasNode {
+  const definition = NODE_TYPES.find((item) => item.type === type)!;
+  const config = defaultConfig();
+  if (type === 'output' || type === 'transform') config.text = '{{previous}}';
+  if (type === 'approval') {
+    config.text = 'Проверьте результат и выберите, продолжать ли работу.\n\n{{previous}}';
+    config.seconds = 0;
+  }
+  return {
+    id: crypto.randomUUID(),
+    schemaVersion: definition.version,
+    x,
+    y,
+    label: label ?? definition.name,
+    description: '',
+    kind: definition.kind,
+    color: definition.color,
+    type,
+    config,
+  };
+}
+export function makeLink(
+  from: string,
+  to: string,
+  output: CanvasLink['output'] = 'default',
+  targetPort = 'input',
+): CanvasLink {
+  return {
+    id: crypto.randomUUID(),
+    from,
+    to,
+    label: output === 'true' ? 'Да' : output === 'false' ? 'Нет' : '',
+    style: 'curve',
+    dashed: false,
+    output,
+    targetPort,
+  };
+}
+export function templateDiagram(type: TemplateKind): Diagram {
+  const workflow = emptyDiagram();
+  if (type === 'starter') {
+    workflow.title = 'Первый граф';
+    workflow.nodes = [
+      makeNode('input', 100, 240),
+      makeNode('context', 440, 240),
+      makeNode('output', 780, 240),
+    ];
+    workflow.nodes[1].config.text = 'Посмотри на задачу с нескольких сторон. Отделяй факты от предположений.';
+    workflow.nodes[2].config.text = 'Задача: {{input}}\n\nКонтекст:\n{{context}}';
+    workflow.links = [
+      makeLink(workflow.nodes[0].id, workflow.nodes[1].id),
+      makeLink(workflow.nodes[1].id, workflow.nodes[2].id),
+    ];
+  } else if (type === 'research') {
+    workflow.title = 'Исследование → критика → синтез';
+    workflow.nodes = [
+      makeNode('input', 80, 240),
+      makeNode('agent', 400, 240, 'Исследователь'),
+      makeNode('agent', 720, 240, 'Критик'),
+      makeNode('agent', 1040, 240, 'Синтез'),
+      makeNode('output', 1360, 240),
+    ];
+    workflow.nodes[1].config.instructions =
+      'Исследуй задачу: перечисли известные факты, неизвестное и возможные подходы. Не выдавай предположения за проверенные факты.';
+    workflow.nodes[2].color = 'amber';
+    workflow.nodes[2].config.instructions =
+      'Проверь предложенный анализ. Найди слабые места, противоречия и пропущенные альтернативы. Предложи улучшения.';
+    workflow.nodes[2].config.prompt = 'Исходная задача: {{input}}\n\nАнализ:\n{{previous}}';
+    workflow.nodes[3].color = 'blue';
+    workflow.nodes[3].config.instructions =
+      'Сформулируй итоговый ответ, учитывая задачу и замечания критика. Укажи ограничения и конкретные следующие действия.';
+    workflow.nodes[3].config.prompt = 'Задача: {{input}}\n\nКритика:\n{{previous}}';
+    workflow.links = workflow.nodes
+      .slice(0, -1)
+      .map((node, i) => makeLink(node.id, workflow.nodes[i + 1].id));
+  } else if (type === 'perspectives') {
+    workflow.title = 'Две точки зрения → общий вывод';
+    workflow.nodes = [
+      makeNode('input', 80, 260),
+      makeNode('transform', 390, 140, 'Возможности'),
+      makeNode('transform', 390, 380, 'Риски'),
+      makeNode('collect', 710, 260),
+      makeNode('output', 1030, 260),
+    ];
+    workflow.nodes[1].config.text = 'Возможности и желаемый результат:\n{{input}}';
+    workflow.nodes[2].config.text = 'Риски и предположения, которые нужно проверить:\n{{input}}';
+    workflow.links = [
+      makeLink(workflow.nodes[0].id, workflow.nodes[1].id),
+      makeLink(workflow.nodes[0].id, workflow.nodes[2].id),
+      makeLink(workflow.nodes[1].id, workflow.nodes[3].id, 'default', 'items'),
+      makeLink(workflow.nodes[2].id, workflow.nodes[3].id, 'default', 'items'),
+      makeLink(workflow.nodes[3].id, workflow.nodes[4].id),
+    ];
+  } else {
+    workflow.title = 'Разбор по условию';
+    workflow.nodes = [
+      makeNode('input', 100, 260),
+      makeNode('condition', 440, 260),
+      makeNode('output', 820, 100, 'Нужен анализ'),
+      makeNode('output', 820, 420, 'Прямой ответ'),
+    ];
+    workflow.nodes[1].config.source = 'input';
+    workflow.nodes[1].config.value = '?';
+    workflow.nodes[2].config.text = 'В задаче есть вопрос. Уточните исходные данные: {{input}}';
+    workflow.nodes[3].config.text = 'Задача принята: {{input}}';
+    workflow.links = [
+      makeLink(workflow.nodes[0].id, workflow.nodes[1].id),
+      makeLink(workflow.nodes[1].id, workflow.nodes[2].id, 'true'),
+      makeLink(workflow.nodes[1].id, workflow.nodes[3].id, 'false'),
+    ];
+  }
+  return workflow;
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Ожидался объект графа.');
+  return value as Record<string, unknown>;
+}
+function text(value: unknown, limit: number): string {
+  if (typeof value !== 'string' || value.length > limit)
+    throw new Error('Некорректный текст или превышена его длина.');
+  return value;
+}
+function id(value: unknown): string {
+  const result = text(value, 100);
+  if (!/^[a-zA-Z0-9_-]+$/.test(result)) throw new Error('Некорректный идентификатор.');
+  return result;
+}
+function coordinate(value: unknown, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Некорректные координаты.');
+  return Math.max(0, Math.min(max, value));
+}
+export function parseDiagram(value: unknown): Diagram {
+  const data = object(value);
+  const legacy = data['version'] === 2;
+  if ((!legacy && data['version'] !== 3) || !Array.isArray(data['nodes']) || !Array.isArray(data['links']))
+    throw new Error('Выберите JSON-файл графа Weltsicht версии 2 или 3.');
+  if (data['nodes'].length > 200 || data['links'].length > 600)
+    throw new Error('Допускается до 200 узлов и 600 связей.');
+  const ids = new Set<string>();
+  const nodes = data['nodes'].map((raw): CanvasNode => {
+    const n = object(raw);
+    const nodeId = id(n['id']);
+    if (ids.has(nodeId)) throw new Error('Идентификаторы узлов должны быть уникальны.');
+    ids.add(nodeId);
+    const definition = NODE_TYPES.find((item) => item.type === n['type']);
+    const color = COLORS.find((item) => item.id === n['color']);
+    if (!definition || !color) throw new Error('Неизвестный тип или цвет узла.');
+    if (!legacy && n['schemaVersion'] !== definition.version)
+      throw new Error('Не поддерживается версия настроек узла.');
+    const rawConfig = object(n['config']);
+    const config = defaultConfig();
+    for (const key of Object.keys(config) as (keyof NodeConfig)[]) {
+      const field = definition.fields.find((item) => item.key === key);
+      const value = rawConfig[key] ?? config[key];
+      if (key === 'seconds') {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 86400)
+          throw new Error('Длительность должна быть от 0 до 86400 секунд.');
+        config.seconds = value;
+      } else {
+        const parsed = text(value, field?.max ?? (key === 'model' ? 150 : key === 'value' ? 2000 : 20000));
+        if (field?.options && !field.options.some((option) => option.value === parsed))
+          throw new Error('Некорректное значение настройки: ' + field.name);
+        Object.assign(config, { [key]: parsed });
+      }
+    }
+    return {
+      id: nodeId,
+      schemaVersion: definition.version,
+      x: coordinate(n['x'], WORLD_W - NODE_W),
+      y: coordinate(n['y'], WORLD_H - NODE_H),
+      label: text(n['label'], 120),
+      description: text(n['description'], 1000),
+      kind: definition.kind,
+      color: color.id,
+      type: definition.type,
+      config,
+    };
+  });
+  const linkIds = new Set<string>();
+  const links = data['links'].map((raw): CanvasLink => {
+    const link = object(raw);
+    const linkId = id(link['id']);
+    const from = id(link['from']);
+    const to = id(link['to']);
+    if (
+      linkIds.has(linkId) ||
+      !ids.has(from) ||
+      !ids.has(to) ||
+      from === to ||
+      !['default', 'true', 'false'].includes(String(link['output'])) ||
+      !['curve', 'straight'].includes(String(link['style'])) ||
+      typeof link['dashed'] !== 'boolean'
+    )
+      throw new Error('Некорректная связь графа.');
+    linkIds.add(linkId);
+    return {
+      id: linkId,
+      from,
+      to,
+      label: text(link['label'], 120),
+      style: link['style'] as LineStyle,
+      dashed: link['dashed'],
+      output: link['output'] as CanvasLink['output'],
+      targetPort: legacy
+        ? defaultInputPort(nodes.find((node) => node.id === to)!.type)
+        : id(link['targetPort']),
+    };
+  });
+  return { version: 3, id: id(data['id']), title: text(data['title'], 120), nodes, links };
+}
+
+export function connectionIssue(graph: Diagram, link: CanvasLink): string | null {
+  const source = graph.nodes.find((node) => node.id === link.from);
+  const target = graph.nodes.find((node) => node.id === link.to);
+  if (!source || !target || source.id === target.id)
+    return 'Связь должна соединять два разных существующих узла.';
+  const output = nodeDefinition(source.type).outputs.find((port) => port.id === link.output);
+  const input = nodeDefinition(target.type).inputs.find((port) => port.id === link.targetPort);
+  if (!output || !input) return 'Указан несуществующий вход или выход узла.';
+  if (!input.accepts.includes(output.dataType)) return 'Тип результата не подходит для выбранного входа.';
+  const others = graph.links.filter(
+    (item) => item.id !== link.id && item.to === link.to && item.targetPort === link.targetPort,
+  );
+  if (!input.multiple && others.length) return 'Для нескольких ветвей добавьте узел «Сбор результатов».';
+  if (others.some((item) => item.from === link.from && item.output === link.output))
+    return 'Эти порты уже соединены.';
+  const visited = new Set<string>();
+  const reachesSource = (nodeId: string): boolean => {
+    if (nodeId === source.id) return true;
+    if (visited.has(nodeId)) return false;
+    visited.add(nodeId);
+    return graph.links
+      .filter((item) => item.id !== link.id && item.from === nodeId)
+      .some((item) => reachesSource(item.to));
+  };
+  if (reachesSource(target.id)) return 'Связь создаёт цикл. Используйте последовательный граф.';
+  return null;
+}
+
+export function validateWorkflow(graph: Diagram): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const add = (nodeId: string | null, message: string) => {
+    if (!issues.some((item) => item.nodeId === nodeId && item.message === message))
+      issues.push({ nodeId, message });
+  };
+  const inputs = graph.nodes.filter((node) => node.type === 'input');
+  if (inputs.length !== 1) add(null, 'Граф должен содержать ровно один узел «Задача».');
+  if (!graph.nodes.some((node) => node.type === 'output'))
+    add(null, 'Добавьте хотя бы один узел «Результат».');
+  for (const node of graph.nodes) {
+    const definition = nodeDefinition(node.type);
+    const outgoing = graph.links.filter((link) => link.from === node.id);
+    if (!node.label.trim()) add(node.id, 'Укажите название узла.');
+    if (node.schemaVersion !== definition.version) add(node.id, 'Не поддерживается версия настроек узла.');
+    if (definition.outputs.length && !outgoing.length) add(node.id, 'Соедините узел со следующим шагом.');
+    if (
+      isBranchNode(node.type) &&
+      !definition.outputs.every((port) => outgoing.some((link) => link.output === port.id))
+    )
+      add(node.id, 'Подключите обе ветки: «Да» и «Нет».');
+    for (const field of definition.fields) {
+      const value = node.config[field.key];
+      if (field.required && (typeof value !== 'string' || !value.trim()))
+        add(node.id, 'Заполните поле «' + field.name + '».');
+      if (field.options && !field.options.some((option) => option.value === value))
+        add(node.id, 'Проверьте поле «' + field.name + '».');
+      if (
+        field.editor === 'number' &&
+        (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > (field.max ?? 86400))
+      )
+        add(node.id, 'Некорректная длительность.');
+      if (typeof value === 'string' && value.length > (field.max ?? 20000))
+        add(node.id, 'Слишком длинное значение «' + field.name + '».');
+    }
+  }
+  for (const link of graph.links) {
+    const issue = connectionIssue(graph, link);
+    if (issue) add(link.to, issue);
+  }
+  if (inputs.length === 1) {
+    const reached = new Set<string>();
+    const visit = (nodeId: string) => {
+      if (reached.has(nodeId)) return;
+      reached.add(nodeId);
+      for (const link of graph.links.filter((item) => item.from === nodeId)) visit(link.to);
+    };
+    visit(inputs[0].id);
+    for (const node of graph.nodes)
+      if (!reached.has(node.id)) add(node.id, 'Узел не связан с входной задачей.');
+  }
+  return issues;
+}
+
+export function interpolate(
+  template: string,
+  values: { input: string; previous: string; context: string },
+): string {
+  return template.replace(
+    /\{\{\s*(input|previous|context)\s*\}\}/g,
+    (_, key: keyof typeof values) => values[key],
+  );
+}

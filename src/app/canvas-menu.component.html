@@ -1,0 +1,55 @@
+<section
+  class="canvas-menu"
+  [style.left.px]="position().x"
+  [style.top.px]="position().y"
+  [attr.aria-label]="menu().title"
+  (contextmenu)="$event.preventDefault()"
+>
+  <div class="menu-heading">
+    <strong>{{ menu().title }}</strong
+    ><button class="icon-button" aria-label="Закрыть меню" (click)="dismissed.emit(true)">
+      <svg class="icon small"><use href="#i-close" /></svg>
+    </button>
+  </div>
+  @if (menu().choices) {
+    <label class="quick-search"
+      ><svg class="icon"><use href="#i-search" /></svg
+      ><input
+        aria-label="Найти тип узла"
+        placeholder="Какой шаг добавить?"
+        [value]="query()"
+        (input)="query.set($any($event.target).value)"
+    /></label>
+    <div role="menu" aria-label="Тип нового узла" class="menu-items">
+      @for (item of choices(); track item.type) {
+        <button role="menuitem" class="node-choice" (click)="choose.emit(item.type)">
+          <svg class="icon"><use [attr.href]="'#i-' + item.icon" /></svg
+          ><span
+            ><strong>{{ item.name }}</strong
+            ><small>{{ item.description }}</small></span
+          ><svg class="icon small choice-arrow"><use href="#i-arrow" /></svg>
+        </button>
+      } @empty {
+        <p class="menu-empty">Ничего не найдено. Попробуйте другое название.</p>
+      }
+    </div>
+    <div class="menu-footnote">↑ ↓ выбрать · Enter добавить · Esc закрыть</div>
+  } @else {
+    <div role="menu" [attr.aria-label]="menu().title" class="menu-items">
+      @for (item of menu().actions; track item.id) {
+        <button
+          role="menuitem"
+          [attr.aria-label]="item.label"
+          [class.danger]="item.danger"
+          [disabled]="item.disabled"
+          (click)="action.emit(item.id)"
+        >
+          <svg class="icon"><use [attr.href]="'#i-' + item.icon" /></svg><span>{{ item.label }}</span>
+          @if (item.shortcut) {
+            <kbd>{{ item.shortcut }}</kbd>
+          }
+        </button>
+      }
+    </div>
+  }
+</section>

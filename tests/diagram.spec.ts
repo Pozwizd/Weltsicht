@@ -1,0 +1,217 @@
+import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { makeLink, makeNode, templateDiagram } from '../shared/workflow';
+
+test('shows a thinking constructor and connected Pi Durable runtime', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Соберите ход мысли.' })).toBeVisible();
+  await expect(page.locator('.runtime-badge')).toHaveClass(/online/);
+  await expect(page.locator('.shape-card')).toHaveCount(9);
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await page.screenshot({ path: testInfo.outputPath('thinking-workspace.png') });
+});
+
+test('edits cognitive node configuration and restores the draft', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Добавить: AI-узел', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Название узла', exact: true }).fill('Критик');
+  await page
+    .getByRole('textbox', { name: 'Инструкция роли', exact: true })
+    .fill('Найди противоречия и оцени риски.');
+  await page.getByRole('textbox', { name: 'Модель', exact: true }).fill('custom-model');
+  await page.getByRole('combobox', { name: 'Провайдер модели' }).selectOption('anthropic');
+  await expect(page.locator('.thinking-node-label')).toHaveText('Критик');
+  await page.reload();
+  await page.locator('.element').click();
+  await expect(page.getByRole('textbox', { name: 'Инструкция роли' })).toHaveValue(
+    'Найди противоречия и оцени риски.',
+  );
+  await expect(page.getByRole('textbox', { name: 'Модель', exact: true })).toHaveValue('custom-model');
+  await expect(page.getByRole('combobox', { name: 'Провайдер модели' })).toHaveValue('anthropic');
+});
+
+test('connects nodes and supports undo, redo and deletion', async ({ page }) => {
+  await page.goto('/');
+  const canvas = await page.locator('.canvas').boundingBox();
+  if (!canvas) throw new Error('No canvas');
+  await page.getByRole('button', { name: 'Создать узел', exact: true }).click();
+  await page.mouse.click(canvas.x + 170, canvas.y + 220);
+  await page.mouse.click(canvas.x + 500, canvas.y + 350);
+  await expect(page.locator('.element')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Связать', exact: true }).click();
+  await page.locator('.element').first().click();
+  await page.locator('.element').last().click();
+  await expect(page.locator('.link')).toHaveCount(1);
+  await page.getByRole('textbox', { name: 'Подпись связи' }).fill('Передать анализ');
+  await page.getByRole('button', { name: 'Прямая', exact: true }).click();
+  await expect(page.locator('.link-label')).toHaveText('Передать анализ');
+  await page.getByRole('button', { name: 'Выделение', exact: true }).click();
+  await page.locator('.element').first().click();
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.element')).toHaveCount(1);
+  await expect(page.locator('.link')).toHaveCount(0);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.element')).toHaveCount(2);
+  await expect(page.locator('.link')).toHaveCount(1);
+  await page.keyboard.press('Control+Shift+z');
+  await expect(page.locator('.element')).toHaveCount(1);
+});
+
+test('drags at changed zoom and keyboard moves selected nodes', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Добавить: Контекст', exact: true }).click();
+  await page.getByRole('button', { name: 'Увеличить масштаб' }).click();
+  const node = page.locator('.element');
+  const original = await node.getAttribute('style');
+  const box = await node.boundingBox();
+  if (!box) throw new Error('No node');
+  await page.mouse.move(box.x + 65, box.y + 55);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 153, box.y + 99, { steps: 7 });
+  await page.mouse.up();
+  await expect(node).not.toHaveAttribute('style', original!);
+  await page.keyboard.press('Control+z');
+  await expect(node).toHaveAttribute('style', original!);
+  await node.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowRight');
+  await expect(node).not.toHaveAttribute('style', original!);
+});
+
+test('executes a graph through the real backend and restores history', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать без модели', exact: true }).click();
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Входная задача' }).fill('Разобрать сложную задачу');
+  await page.getByRole('button', { name: 'Выполнить', exact: true }).click();
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await expect(page.locator('.step-list > button')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Результат', exact: true }).click();
+  await expect(page.locator('.result-output')).toContainText('Разобрать сложную задачу');
+  await expect(page.locator('.result-output')).toContainText('Отделяй факты от предположений');
+  await page.screenshot({ path: testInfo.outputPath('thinking-run.png') });
+  await page.reload();
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.getByRole('button', { name: 'История', exact: true }).click();
+  await expect(page.locator('.run-history')).toContainText('Разобрать сложную задачу');
+  await page.locator('.run-history button').first().click();
+  await expect(page.locator('.step-list > button')).toHaveCount(3);
+});
+
+test('condition output executes only the selected branch', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Структуры', exact: true }).click();
+  await page.getByRole('button', { name: 'Разбор по условию', exact: false }).click();
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Входная задача' }).fill('Как устроить исследование?');
+  await page.getByRole('button', { name: 'Выполнить', exact: true }).click();
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await expect(page.locator('.step-list')).toContainText('Нужен анализ');
+  await expect(page.locator('.step-list')).not.toContainText('Прямой ответ');
+  await page.locator('.step-list button').nth(1).click();
+  await expect(page.locator('.branch-result')).toHaveText('Выбрана ветка: Да');
+});
+
+test('saves graph versions, reopens server library and validates before launch', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Добавить: Задача', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Название графа' }).fill(`Исследование ${Date.now()}`);
+  await page.getByRole('textbox', { name: 'Название графа' }).press('Enter');
+  const title = await page.getByRole('textbox', { name: 'Название графа' }).inputValue();
+  await expect(page.locator('.save-graph')).toBeEnabled();
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+  await page.getByRole('button', { name: 'Проверить граф', exact: true }).click();
+  await expect(page.getByLabel('Замечания к графу')).toContainText('Результат');
+  await page.getByRole('button', { name: 'Новый граф', exact: true }).click();
+  await page.getByRole('button', { name: 'Открыть граф', exact: true }).click();
+  await page.getByRole('button', { name: /^Мои графы/ }).click();
+  await page.getByRole('button', { name: new RegExp(title) }).click();
+  await expect(page.locator('.element')).toHaveCount(1);
+  await expect(page.getByRole('textbox', { name: 'Название графа' })).toHaveValue(title);
+});
+
+test('imports and exports executable graph JSON and escaped SVG', async ({ page }) => {
+  await page.goto('/');
+  const graph = templateDiagram('starter');
+  graph.nodes[0].label = '<script>alert(1)</script> & задача';
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'graph.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(graph)),
+  });
+  await expect(page.locator('.element')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Экспорт графа', exact: true }).click();
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'JSON Исходный граф', exact: false }).click();
+  const download = await downloadPromise;
+  const exported = JSON.parse(await readFile((await download.path())!, 'utf8'));
+  expect(exported.nodes[1].config.text).toContain('Отделяй');
+  expect(exported.version).toBe(3);
+  await page.getByRole('button', { name: 'Экспорт графа', exact: true }).click();
+  const svgPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'SVG Изображение', exact: false }).click();
+  const svg = await svgPromise;
+  const xml = await readFile((await svg.path())!, 'utf8');
+  expect(xml).not.toContain('<script>');
+  expect(xml).toContain('&lt;script&gt;');
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+  await expect(page.locator('.element')).toHaveCount(3);
+  await expect(page.getByRole('status')).toContainText('версии 2');
+});
+
+test('stops a durable waiting node and shows the committed status', async ({ page }) => {
+  await page.goto('/');
+  const graph = templateDiagram('starter');
+  const wait = makeNode('wait', 420, 240);
+  wait.config.seconds = 60;
+  graph.nodes[1] = wait;
+  graph.links = [makeLink(graph.nodes[0].id, wait.id), makeLink(wait.id, graph.nodes[2].id)];
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'wait.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(graph)),
+  });
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Входная задача' }).fill('Пауза для продолжения');
+  await page.getByRole('button', { name: 'Выполнить', exact: true }).click();
+  await expect(page.locator('.step-list')).toContainText('Ожидание');
+  await page.getByRole('button', { name: 'Остановить', exact: true }).click();
+  await expect(page.locator('.run-state-label')).toContainText('Остановлен');
+});
+
+test('works on a narrow touch screen with node configuration and execution', async ({
+  browser,
+}, testInfo) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    baseURL: 'http://127.0.0.1:4201',
+  });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Открыть библиотеку' }).tap();
+  await page.getByRole('button', { name: 'Добавить: AI-узел', exact: true }).tap();
+  await page.getByRole('button', { name: 'Открыть свойства' }).tap();
+  await page.getByRole('textbox', { name: 'Инструкция роли' }).fill('Оцени идею с другой стороны.');
+  await page.getByRole('textbox', { name: 'Название узла', exact: true }).tap();
+  await expect(page.getByRole('textbox', { name: 'Инструкция роли' })).toHaveValue(
+    'Оцени идею с другой стороны.',
+  );
+  await page.getByRole('button', { name: 'Закрыть свойства' }).tap();
+  await page.getByRole('button', { name: 'Открыть библиотеку' }).tap();
+  await page.getByRole('button', { name: 'Структуры', exact: true }).tap();
+  await page.getByRole('button', { name: 'Первый граф', exact: false }).tap();
+  await page.getByRole('button', { name: 'Открыть граф', exact: true }).tap();
+  await page.getByRole('button', { name: 'Запустить', exact: true }).tap();
+  await page.getByRole('textbox', { name: 'Входная задача' }).fill('Тест на телефоне');
+  await page.getByRole('button', { name: 'Выполнить', exact: true }).tap();
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('mobile-thinking.png') });
+  await context.close();
+});

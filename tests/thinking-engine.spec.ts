@@ -1,0 +1,230 @@
+import { expect, test, type Page } from '@playwright/test';
+import {
+  emptyDiagram,
+  makeLink,
+  makeNode,
+  STORAGE_KEY,
+  templateDiagram,
+  type Diagram,
+  type RunState,
+} from '../shared/workflow';
+
+test('human decisions remain accessible on a narrow touch screen', async ({ browser }, testInfo) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    baseURL: 'http://127.0.0.1:4201',
+  });
+  const page = await context.newPage();
+  const graph = emptyDiagram();
+  graph.nodes = [
+    makeNode('input', 80, 100),
+    makeNode('approval', 80, 260),
+    makeNode('output', 80, 420),
+    makeNode('output', 340, 420),
+  ];
+  graph.links = [
+    makeLink(graph.nodes[0].id, graph.nodes[1].id),
+    makeLink(graph.nodes[1].id, graph.nodes[2].id, 'true'),
+    makeLink(graph.nodes[1].id, graph.nodes[3].id, 'false'),
+  ];
+  await importGraph(page, graph);
+  await start(page, 'Подтвердить план на телефоне');
+  await expect(page.getByLabel('Решение человека')).toBeVisible();
+  await page.getByRole('textbox', { name: 'Комментарий к решению' }).fill('Можно продолжать');
+  await page.getByRole('button', { name: 'Да, продолжить', exact: true }).tap();
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await page.getByRole('button', { name: 'Результат', exact: true }).tap();
+  await expect(page.locator('.result-output')).toContainText('Можно продолжать');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('mobile-human-result.png') });
+  await context.close();
+});
+
+async function importGraph(page: Page, graph: Diagram) {
+  await page.goto('/');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'graph.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(graph)),
+  });
+  await expect(page.locator('.element')).toHaveCount(graph.nodes.length);
+}
+async function start(page: Page, input: string) {
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Входная задача' }).fill(input);
+  await page.getByRole('button', { name: 'Выполнить', exact: true }).click();
+}
+async function currentRun(page: Page): Promise<RunState> {
+  const id = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!).runId, STORAGE_KEY);
+  return (await page.request.get(`/api/runs/${id}`)).json();
+}
+
+test('collects independent perspectives once and shows their actual inputs on the canvas', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1600, height: 1050 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Структуры', exact: true }).click();
+  await page.getByRole('button', { name: /Две точки зрения → общий вывод/ }).click();
+  await start(page, 'Выбрать направление проекта');
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await expect(page.locator('.step-list > button')).toHaveCount(5);
+  await page.locator('.step-list button').filter({ hasText: 'Сбор результатов' }).click();
+  await expect(page.locator('.input-artifact')).toHaveCount(2);
+  await expect(page.locator('app-run-step')).toContainText('Возможности и желаемый результат');
+  await expect(page.locator('app-run-step')).toContainText('Риски и предположения');
+  const run = await currentRun(page);
+  expect(run.steps.filter((step) => step.type === 'collect')).toHaveLength(1);
+  expect(run.steps.find((step) => step.type === 'collect')?.artifact?.kind).toBe('bundle');
+  await page.getByRole('button', { name: 'Показать весь граф', exact: true }).click();
+  await page.locator('.element[data-type=collect]').click();
+  await expect(page.locator('.node-port-summary')).toContainText('несколько ветвей');
+  await page.getByRole('button', { name: 'Результат выбранного узла' }).click();
+  await expect(page.locator('.input-artifact')).toHaveCount(2);
+  await page.screenshot({ path: testInfo.outputPath('collector-trace.png') });
+});
+
+test('persists human approval across reload and continues along the selected branch', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const graph = emptyDiagram();
+  graph.nodes = [
+    makeNode('input', 50, 260),
+    makeNode('approval', 380, 260),
+    makeNode('output', 710, 100, 'Публикация'),
+    makeNode('output', 710, 420, 'Доработка'),
+  ];
+  graph.nodes[1].config.text = 'Готов ли вывод?\n{{previous}}';
+  graph.nodes[2].config.text = 'Принято: {{previous}}';
+  graph.nodes[3].config.text = 'На доработку: {{previous}}';
+  graph.links = [
+    makeLink(graph.nodes[0].id, graph.nodes[1].id),
+    makeLink(graph.nodes[1].id, graph.nodes[2].id, 'true'),
+    makeLink(graph.nodes[1].id, graph.nodes[3].id, 'false'),
+  ];
+  await importGraph(page, graph);
+  await start(page, 'Предложенный план');
+  await expect(page.getByLabel('Решение человека')).toContainText('Предложенный план');
+  const before = await currentRun(page);
+  await page.reload();
+  await expect(page.locator('.runtime-badge')).toHaveClass(/online/);
+  await page.locator('.run-graph').click();
+  await expect(page.getByLabel('Решение человека')).toBeVisible();
+  expect((await currentRun(page)).pending?.id).toBe(before.pending?.id);
+  await page
+    .getByRole('textbox', { name: 'Комментарий к решению' })
+    .fill('Нужны дополнительные доказательства');
+  await page.screenshot({ path: testInfo.outputPath('human-decision.png') });
+  await page.getByRole('button', { name: 'Нет, другая ветка', exact: true }).click();
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await expect(page.locator('.step-list')).toContainText('Доработка');
+  await expect(page.locator('.step-list')).not.toContainText('Публикация');
+  await page.getByRole('button', { name: 'Результат', exact: true }).click();
+  await expect(page.locator('.result-output')).toContainText('Нужны дополнительные доказательства');
+  expect((await currentRun(page)).decisions).toHaveLength(1);
+});
+
+test('replays from a selected step and compares immutable results between versions', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1600, height: 1050 });
+  const graph = templateDiagram('perspectives');
+  await importGraph(page, graph);
+  await start(page, 'Одна исходная задача');
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  const parent = await currentRun(page);
+  await page.getByRole('button', { name: 'Показать весь граф', exact: true }).click();
+  await page.locator('.element[data-type=output]').click();
+  await page
+    .getByRole('textbox', { name: 'Шаблон результата', exact: true })
+    .fill('Пересмотренный вывод:\n{{previous}}');
+  await page.locator('.step-list button').last().click();
+  await page.getByRole('button', { name: 'Повторить отсюда', exact: true }).click();
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await expect.poll(async () => (await currentRun(page)).parentRunId).toBe(parent.id);
+  const replay = await currentRun(page);
+  expect(replay.steps.filter((step) => step.reusedFrom)).toHaveLength(4);
+  expect(replay.revision).toBe(2);
+  await page.getByRole('button', { name: 'Сравнить', exact: true }).click();
+  await expect(page.locator('app-run-comparison')).toContainText('Пересмотренный вывод');
+  await expect(page.locator('.comparison-head')).toContainText('v1');
+  await expect(page.locator('.comparison-head')).toContainText('v2');
+  await expect(page.locator('.comparison-step.changed')).toHaveCount(1);
+  await page.screenshot({ path: testInfo.outputPath('run-comparison.png') });
+  const savedParent: RunState = await (await page.request.get(`/api/runs/${parent.id}`)).json();
+  expect(savedParent.output).toBe(parent.output);
+  expect(savedParent.output).not.toContain('Пересмотренный');
+});
+
+test('saves a selected fragment, restores the library, and inserts independent copies with their connections', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const graph = templateDiagram('perspectives');
+  await importGraph(page, graph);
+  const left = page.locator('.element').nth(1);
+  const join = page.locator('.element').nth(3);
+  await left.click();
+  await join.click({ modifiers: ['Shift'] });
+  await expect(page.locator('.element.selected')).toHaveCount(2);
+  const name = `Оценка и сбор ${Date.now()}`;
+  await page.getByRole('textbox', { name: 'Название приёма', exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Сохранить приём', exact: true }).click();
+  await expect(page.locator('.fragment-card')).toContainText(name);
+  await page.reload();
+  await page.getByRole('button', { name: /Мои приёмы/ }).click();
+  await page.locator('.fragment-card').filter({ hasText: name }).getByRole('button').first().click();
+  await expect(page.locator('.element')).toHaveCount(7);
+  await expect(page.locator('.link')).toHaveCount(6);
+  await expect(page.locator('.element.selected')).toHaveCount(2);
+  const inserted = await page.evaluate(
+    (key) => JSON.parse(localStorage.getItem(key)!).graph as Diagram,
+    STORAGE_KEY,
+  );
+  expect(new Set(inserted.nodes.map((node) => node.id)).size).toBe(7);
+  expect(inserted.links.at(-1)?.targetPort).toBe('items');
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.element')).toHaveCount(5);
+  await expect(page.locator('.link')).toHaveCount(5);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.element')).toHaveCount(7);
+  await expect(page.locator('.link')).toHaveCount(6);
+  await page.screenshot({ path: testInfo.outputPath('fragment-library.png') });
+});
+
+test('selects by rectangle, drags the whole selection, and duplicates internal links atomically', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const graph = templateDiagram('starter');
+  await importGraph(page, graph);
+  const first = (await page.locator('.element').nth(1).boundingBox())!;
+  const last = (await page.locator('.element').nth(2).boundingBox())!;
+  await page.mouse.move(first.x - 20, first.y - 20);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width + 20, last.y + last.height + 20, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.locator('.element.selected')).toHaveCount(2);
+  const before = await page.locator('.element').nth(1).getAttribute('style');
+  const box = (await page.locator('.element').nth(1).boundingBox())!;
+  await page.mouse.move(box.x + 50, box.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 100, box.y + 110, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator('.element').nth(1)).not.toHaveAttribute('style', before!);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.element').nth(1)).toHaveAttribute('style', before!);
+  await page.locator('.element').nth(1).click();
+  await page
+    .locator('.element')
+    .nth(2)
+    .click({ modifiers: ['Shift'] });
+  await page.keyboard.press('Control+d');
+  await expect(page.locator('.element')).toHaveCount(5);
+  await expect(page.locator('.link')).toHaveCount(3);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.element')).toHaveCount(3);
+  await expect(page.locator('.link')).toHaveCount(2);
+});

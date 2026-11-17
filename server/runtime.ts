@@ -1,0 +1,551 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import type { Models } from '@earendil-works/pi-ai/models';
+import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
+import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
+import {
+  AssistantEntry,
+  configure,
+  createRegistry,
+  defineDoc,
+  defineExtension,
+  defineTask,
+  Harness,
+} from '@earendil-works/pi-durable';
+import type { ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { interpolate, validateWorkflow, parseDiagram } from '../shared/workflow.js';
+import type { CanvasNode, Diagram, RunState, RuntimeHealth, SavedWorkflow } from '../shared/workflow.js';
+import { FileCredentialStore } from './credentials.js';
+import { OpenAIAuth } from './openai-auth.js';
+import { ApiError } from './errors.js';
+import { createGraphEngine, reusableSteps } from './graph-engine.js';
+import { extractFragment } from '../shared/fragments.js';
+import type { WorkflowFragment } from '../shared/fragments.js';
+export { ApiError } from './errors.js';
+
+const context = BACKGROUND_CONTEXT;
+type RunRef = {
+  id: string;
+  workflowId: string;
+  conversationId: ConversationId;
+  taskId: TaskId;
+  requestId: string;
+  revision: number;
+  input: string;
+  parentRunId?: string;
+  restartNodeId?: string;
+};
+type WorkspaceState = { workflows: SavedWorkflow[]; runs: RunRef[]; fragments?: WorkflowFragment[] };
+export const WorkspaceDoc = defineDoc<WorkspaceState>({
+  kind: 'weltsicht.workspace',
+  version: 1,
+  scope: 'session',
+  initial: () => ({ workflows: [], runs: [] }),
+  checkpointWhen: () => true,
+});
+export const RunDoc = defineDoc<RunState>({
+  kind: 'weltsicht.run',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  initial: () => ({
+    id: '',
+    workflowId: '',
+    title: '',
+    revision: 0,
+    status: 'running',
+    input: '',
+    output: '',
+    error: '',
+    steps: [],
+    startedAt: 0,
+    finishedAt: 0,
+    taskId: '',
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 30,
+});
+
+type Values = { input: string; previous: string; context: string };
+type NodeResult = { output: string; context: string; branch: string };
+type NodeInput = { node: CanvasNode; values: Values };
+type NodePhase =
+  | { phase: 'execute' }
+  | { phase: 'agent'; conversationId: ConversationId }
+  | { phase: 'wake' };
+
+async function completeNode(tx: Tx, conversationId: ConversationId, taskId: TaskId, result: NodeResult) {
+  const run = await tx.doc(RunDoc, conversationId);
+  const step = run.steps.find((s) => s.id === String(taskId));
+  if (step) {
+    step.status = 'completed';
+    step.output = result.output;
+    step.context = result.context;
+    step.branch = result.branch;
+    step.finishedAt = Date.now();
+  }
+  return { status: 'terminal' as const, outcome: { status: 'completed' as const, result } };
+}
+
+export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
+  name: 'weltsicht.thinking-node',
+  version: 1,
+  initial: () => ({ phase: 'execute' }),
+  phases: {
+    execute: async (task, runtime, ctx) => {
+      const { node, values } = task.input;
+      if (node.type === 'agent') {
+        await runtime.commit(async (tx) => {
+          const child = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
+          await configure(tx, child.id, {
+            model: { provider: node.config.provider, modelId: node.config.model },
+            instructions:
+              node.config.instructions + (values.context ? `\n\nКонтекст задачи:\n${values.context}` : ''),
+            tools: [],
+          });
+          return { status: 'running', checkpoint: { phase: 'agent', conversationId: child.id } };
+        }, ctx);
+        return;
+      }
+      if (node.type === 'wait') {
+        await runtime.commit(async (tx) => {
+          const run = await tx.doc(RunDoc, runtime.conversationId);
+          const step = run.steps.find((s) => s.id === String(task.id));
+          if (step) step.status = 'waiting';
+          return {
+            status: 'sleeping',
+            until: runtime.now() + node.config.seconds * 1000,
+            checkpoint: { phase: 'wake' },
+          };
+        }, ctx);
+        return;
+      }
+      const result: NodeResult = { output: values.previous, context: values.context, branch: 'default' };
+      if (node.type === 'input') result.output = values.input;
+      if (node.type === 'context')
+        result.context = [values.context, interpolate(node.config.text, values)].filter(Boolean).join('\n\n');
+      if (node.type === 'output') result.output = interpolate(node.config.text, values);
+      if (node.type === 'condition') {
+        const source = values[node.config.source].toLocaleLowerCase();
+        const expected = node.config.value.toLocaleLowerCase();
+        result.branch = String(
+          node.config.operator === 'equals' ? source === expected : source.includes(expected),
+        );
+      }
+      if (result.context.length > 100000 || result.output.length > 100000)
+        throw new Error('Превышен лимит текста одного шага (100 000 символов).');
+      await runtime.commit((tx) => completeNode(tx, runtime.conversationId, task.id, result), ctx);
+    },
+    agent: async (task, runtime, ctx) => {
+      const child = await runtime.conversation(task.state.checkpoint.conversationId, ctx);
+      if (!child) throw new Error('Не найдена сохранённая сессия AI-узла.');
+      const submission = await child.submit(
+        {
+          type: 'input',
+          content: interpolate(task.input.node.config.prompt, task.input.values),
+          requestId: `node-${task.id}`,
+        },
+        ctx,
+      );
+      const settled = await submission.wait(ctx);
+      await runtime.commit(async (tx) => {
+        if (settled.status !== 'done' || settled.type !== 'input') {
+          const reason =
+            settled.status === 'unanswered' ? settled.detail || settled.reason : 'Нет ответа модели';
+          return { status: 'terminal', outcome: { status: 'failed', error: { message: String(reason) } } };
+        }
+        const entry = await tx.entry(AssistantEntry, settled.answer);
+        const message = entry?.model?.[0];
+        const output =
+          message?.role === 'assistant'
+            ? message.content
+                .filter((part) => part.type === 'text')
+                .map((part) => part.text)
+                .join('\n')
+            : '';
+        if (!output)
+          return {
+            status: 'terminal',
+            outcome: { status: 'failed', error: { message: 'Модель завершила шаг без текстового ответа.' } },
+          };
+        return completeNode(tx, runtime.conversationId, task.id, {
+          output,
+          context: task.input.values.context,
+          branch: 'default',
+        });
+      }, ctx);
+    },
+    wake: (task, runtime, ctx) =>
+      runtime.commit(
+        (tx) =>
+          completeNode(tx, runtime.conversationId, task.id, {
+            output: task.input.values.previous,
+            context: task.input.values.context,
+            branch: 'default',
+          }),
+        ctx,
+      ),
+  },
+  abort: (task, runtime, ctx) =>
+    runtime.commit(async (tx) => {
+      const run = await tx.doc(RunDoc, runtime.conversationId);
+      const step = run.steps.find((s) => s.id === String(task.id));
+      if (step && step.status !== 'completed') {
+        step.status = 'aborted';
+        step.finishedAt = Date.now();
+      }
+      return { status: 'terminal', outcome: { status: 'aborted' } };
+    }, ctx),
+});
+
+type Token = { nodeId: string; values: Values };
+type GraphInput = { graph: Diagram; input: string };
+type GraphPhase =
+  | { phase: 'dispatch'; queue: Token[]; count: number }
+  | { phase: 'collect'; queue: Token[]; count: number; child: TaskId<NodeResult>; nodeId: string };
+export const ThinkingGraph = defineTask<GraphInput, GraphPhase, string>({
+  name: 'weltsicht.thinking-graph',
+  version: 1,
+  initial: ({ graph, input }) => ({
+    phase: 'dispatch',
+    queue: [
+      {
+        nodeId: graph.nodes.find((n) => n.type === 'input')!.id,
+        values: { input, previous: input, context: '' },
+      },
+    ],
+    count: 0,
+  }),
+  phases: {
+    dispatch: async (task, runtime, ctx) => {
+      const { queue, count } = task.state.checkpoint;
+      await runtime.commit(async (tx) => {
+        const run = await tx.doc(RunDoc, runtime.conversationId);
+        if (!queue.length) {
+          run.status = 'completed';
+          run.finishedAt = runtime.now();
+          return { status: 'terminal', outcome: { status: 'completed', result: run.output } };
+        }
+        if (count >= 200) {
+          run.status = 'failed';
+          run.error = 'Превышен лимит: 200 исполненных шагов за запуск.';
+          run.finishedAt = runtime.now();
+          return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
+        }
+        const next = queue[0];
+        const node = task.input.graph.nodes.find((n) => n.id === next.nodeId)!;
+        const child = await tx.createTask(
+          ThinkingNode,
+          { node, values: next.values },
+          { ownership: { kind: 'task', taskId: task.id } },
+        );
+        run.steps.push({
+          id: String(child),
+          nodeId: node.id,
+          label: node.label,
+          type: node.type,
+          status: 'running',
+          input: node.type === 'agent' ? interpolate(node.config.prompt, next.values) : next.values.previous,
+          output: '',
+          context: next.values.context,
+          instructions: node.type === 'agent' ? node.config.instructions : '',
+          branch: '',
+          error: '',
+          startedAt: runtime.now(),
+          finishedAt: 0,
+        });
+        return {
+          status: 'waiting',
+          checkpoint: { phase: 'collect', queue, count: count + 1, child, nodeId: node.id },
+          on: [child],
+          policy: 'allSettled',
+        };
+      }, ctx);
+    },
+    collect: async (task, runtime, ctx) => {
+      const { child, queue, count, nodeId } = task.state.checkpoint;
+      const [outcome] = await runtime.outcomes([child], ctx);
+      await runtime.commit(async (tx) => {
+        const run = await tx.doc(RunDoc, runtime.conversationId);
+        if (outcome.status !== 'completed') {
+          const error =
+            'error' in outcome
+              ? (outcome.error?.message ?? `Шаг завершён: ${outcome.status}`)
+              : `Шаг завершён: ${outcome.status}`;
+          run.status = 'failed';
+          run.error = error;
+          run.finishedAt = runtime.now();
+          const step = run.steps.find((s) => s.id === String(child));
+          if (step) {
+            step.status = 'failed';
+            step.error = error;
+            step.finishedAt = runtime.now();
+          }
+          return { status: 'terminal', outcome: { status: 'failed', error: { message: error } } };
+        }
+        const result = outcome.result;
+        const node = task.input.graph.nodes.find((n) => n.id === nodeId)!;
+        if (node.type === 'output') run.output = [run.output, result.output].filter(Boolean).join('\n\n');
+        const successors = task.input.graph.links
+          .filter((l) => l.from === nodeId && l.output === result.branch)
+          .map((l) => ({
+            nodeId: l.to,
+            values: { input: task.input.input, previous: result.output, context: result.context },
+          }));
+        return {
+          status: 'running',
+          checkpoint: { phase: 'dispatch', count, queue: [...queue.slice(1), ...successors] },
+        };
+      }, ctx);
+    },
+  },
+  abort: (_task, runtime, ctx) =>
+    runtime.commit(async (tx) => {
+      const run = await tx.doc(RunDoc, runtime.conversationId);
+      run.status = 'aborted';
+      run.finishedAt = runtime.now();
+      return { status: 'terminal', outcome: { status: 'aborted' } };
+    }, ctx),
+});
+
+export const ThinkingGraphWithPorts = createGraphEngine(RunDoc, ThinkingNode);
+
+export async function openRuntime(database: string, injectedModels?: Models) {
+  const credentials = await FileCredentialStore.open(`${database}.auth`);
+  const configuredModels = createModels({ credentials });
+  if (!injectedModels) {
+    configuredModels.setProvider(openaiProvider());
+    configuredModels.setProvider(anthropicProvider());
+  }
+  const models = injectedModels ?? configuredModels;
+  const auth = new OpenAIAuth(models, credentials, await credentials.deviceId());
+  const registry = createRegistry();
+  registry.install(
+    defineExtension({ name: 'weltsicht', tasks: [ThinkingNode, ThinkingGraph, ThinkingGraphWithPorts] }),
+  );
+  const harness = await Harness.open(
+    await openNodeSqliteStorage(database),
+    { models, registry, onReport: (_error, info) => console.error(`Pi Durable: ${info.type}`) },
+    context,
+  );
+  await harness.commit(async (tx) => {
+    await tx.doc(WorkspaceDoc);
+  }, context);
+  harness.resume();
+  const workspace = async () => (await harness.snapshot(WorkspaceDoc, context))!;
+  const getRunRef = async (runId: string) => {
+    const ref = (await workspace()).runs.find((r) => r.id === runId);
+    if (!ref) throw new ApiError(404, 'Запуск не найден.');
+    return ref;
+  };
+  const health = async (): Promise<RuntimeHealth> => {
+    const openai = await auth.status();
+    const anthropic = await models.checkAuth('anthropic');
+    return {
+      runtime: 'pi-durable',
+      version: '1.4.0',
+      storage: 'sqlite',
+      providers: [
+        { id: 'openai', configured: openai.connected, method: openai.method },
+        { id: 'anthropic', configured: Boolean(anthropic), method: anthropic ? 'api_key' : 'none' },
+      ],
+    };
+  };
+  return {
+    harness,
+    auth,
+    health,
+    getRunRef,
+    fragments: async () => (await workspace()).fragments ?? [],
+    saveFragment: async (graph: Diagram, nodeIds: string[], title: string) => {
+      let fragment: WorkflowFragment;
+      try {
+        fragment = extractFragment(parseDiagram(graph), nodeIds, title);
+      } catch (error) {
+        throw new ApiError(400, error instanceof Error ? error.message : 'Некорректный приём.');
+      }
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.fragments ??= [];
+        if (state.fragments.length >= 200)
+          throw new ApiError(422, 'Сохранено 200 приёмов. Удалите ненужные.');
+        state.fragments.push(fragment);
+      }, context);
+      return fragment;
+    },
+    deleteFragment: async (id: string) => {
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.fragments = (state.fragments ?? []).filter((fragment) => fragment.id !== id);
+      }, context);
+    },
+    list: async () =>
+      (await workspace()).workflows.map((saved) => ({ ...saved, workflow: parseDiagram(saved.workflow) })),
+    save: async (workflow: Diagram, expectedRevision: number): Promise<SavedWorkflow> => {
+      workflow = parseDiagram(workflow);
+      let saved!: SavedWorkflow;
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        const previous = state.workflows.find((w) => w.workflow.id === workflow.id);
+        if ((previous?.revision ?? 0) !== expectedRevision)
+          throw new ApiError(
+            409,
+            'Граф изменён в другой вкладке. Откройте сохранённую версию или экспортируйте свой черновик.',
+          );
+        saved = { workflow, revision: expectedRevision + 1, updatedAt: Date.now() };
+        if (previous) state.workflows[state.workflows.indexOf(previous)] = saved;
+        else state.workflows.push(saved);
+      }, context);
+      return saved;
+    },
+    start: async (
+      workflowId: string,
+      revision: number,
+      input: string,
+      requestId: string,
+      replay?: { runId: string; nodeId: string },
+    ): Promise<RunState> => {
+      const providerStatus = !injectedModels ? await health() : null;
+      let ref!: RunRef;
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        const existing = state.runs.find((r) => r.workflowId === workflowId && r.requestId === requestId);
+        if (existing) {
+          if (
+            existing.input !== input ||
+            existing.revision !== revision ||
+            existing.parentRunId !== replay?.runId ||
+            existing.restartNodeId !== replay?.nodeId
+          )
+            throw new ApiError(409, 'Этот идентификатор запуска уже использован с другими данными.');
+          ref = { ...existing };
+          return;
+        }
+        const saved = state.workflows.find((w) => w.workflow.id === workflowId);
+        if (!saved) throw new ApiError(404, 'Сначала сохраните граф.');
+        if (saved.revision !== revision)
+          throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+        const graph = parseDiagram(saved.workflow);
+        const issues = validateWorkflow(graph);
+        if (issues.length) throw new ApiError(422, issues.map((i) => i.message).join('\n'));
+        let reused: RunState['steps'] = [];
+        if (replay) {
+          const parent = state.runs.find(
+            (item) => item.id === replay.runId && item.workflowId === workflowId,
+          );
+          if (!parent) throw new ApiError(404, 'Исходный запуск не найден.');
+          const source = await tx.doc(RunDoc, parent.conversationId);
+          if (source.status === 'running' || source.status === 'waiting')
+            throw new ApiError(409, 'Дождитесь завершения или остановите исходный запуск.');
+          if (source.input !== input) throw new ApiError(409, 'Для повтора используется исходная задача.');
+          try {
+            reused = reusableSteps(graph, JSON.parse(JSON.stringify(source)) as RunState, replay.nodeId);
+          } catch (error) {
+            throw new ApiError(422, error instanceof Error ? error.message : 'Повтор недоступен.');
+          }
+        }
+        if (!injectedModels)
+          for (const node of graph.nodes.filter(
+            (n) => n.type === 'agent' && !reused.some((step) => step.nodeId === n.id),
+          ))
+            if (!providerStatus?.providers.find((p) => p.id === node.config.provider)?.configured)
+              throw new ApiError(
+                422,
+                node.config.provider === 'openai'
+                  ? 'Подключите ChatGPT через настройки OpenAI или задайте OPENAI_API_KEY в серверном .env.'
+                  : 'Добавьте ANTHROPIC_API_KEY в серверный .env.',
+              );
+        const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+        const taskId = await tx.createTask(
+          ThinkingGraphWithPorts,
+          { graph, input, reused },
+          { ownership: { kind: 'conversation' }, conversationId: conversation.id },
+        );
+        ref = {
+          id: crypto.randomUUID(),
+          workflowId,
+          conversationId: conversation.id,
+          taskId,
+          requestId,
+          revision,
+          input,
+          ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
+        };
+        const run = await tx.doc(RunDoc, conversation.id);
+        Object.assign(run, {
+          id: ref.id,
+          workflowId,
+          title: saved.workflow.title,
+          revision,
+          input,
+          startedAt: Date.now(),
+          taskId: String(taskId),
+          graph,
+          steps: reused,
+          decisions: [],
+          pending: null,
+          ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
+        });
+        state.runs.push(ref);
+      }, context);
+      harness.resume();
+      return (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+    },
+    run: async (runId: string) =>
+      (await harness.snapshot(RunDoc, (await getRunRef(runId)).conversationId, context))!,
+    runs: async (workflowId: string) => {
+      const refs = (await workspace()).runs
+        .filter((r) => r.workflowId === workflowId)
+        .slice(-30)
+        .reverse();
+      return Promise.all(
+        refs.map(async (ref) => {
+          const run = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+          return {
+            id: run.id,
+            workflowId: run.workflowId,
+            title: run.title,
+            status: run.status,
+            input: run.input,
+            startedAt: run.startedAt,
+            finishedAt: run.finishedAt,
+            revision: run.revision,
+          };
+        }),
+      );
+    },
+    stop: async (runId: string) => {
+      const ref = await getRunRef(runId);
+      await harness.abortTask(ref.taskId, context);
+      await harness.waitForTask(ref.taskId, context);
+    },
+    answer: async (runId: string, requestId: string, answer: 'true' | 'false', note: string) => {
+      const ref = await getRunRef(runId);
+      await harness.commit(async (tx) => {
+        const run = await tx.doc(RunDoc, ref.conversationId);
+        const existing = run.decisions?.find((item) => item.requestId === requestId);
+        if (existing) {
+          if (existing.answer !== answer || existing.note !== note)
+            throw new ApiError(409, 'Для этого запроса уже сохранён другой ответ.');
+          return;
+        }
+        if (run.status !== 'waiting' || !run.pending || run.pending.id !== requestId || run.pending.answer)
+          throw new ApiError(409, 'Запрос подтверждения уже закрыт.');
+        if (run.pending.expiresAt && Date.now() >= run.pending.expiresAt)
+          throw new ApiError(409, 'Срок ответа истёк.');
+        if (note.length > 20000) throw new ApiError(400, 'Комментарий слишком длинный.');
+        run.pending.answer = answer;
+        run.pending.note = note;
+        run.decisions ??= [];
+        run.decisions.push({ requestId, answer, note, at: Date.now() });
+      }, context);
+    },
+    watch: async (runId: string) =>
+      (await harness.watchDoc(RunDoc, (await getRunRef(runId)).conversationId, context))!,
+    close: async () => {
+      await auth.close();
+      await harness.close(context);
+    },
+  };
+}

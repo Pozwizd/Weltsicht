@@ -1,0 +1,10 @@
+node_modules/
+.angular/
+dist/
+out-tsc/
+.idea/
+playwright-report/
+test-results/
+package-lock.json
+.weltsicht/
+.npm-cache/

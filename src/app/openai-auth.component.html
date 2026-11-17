@@ -1,0 +1,120 @@
+<button
+  class="openai-connect"
+  aria-label="Авторизация OpenAI"
+  [class.connected]="method() === 'chatgpt'"
+  (click)="open()"
+  [title]="method() === 'chatgpt' ? 'Управление подключением ChatGPT' : 'Войти через подписку ChatGPT'"
+>
+  <svg class="icon"><use href="#i-spark" /></svg
+  ><span>{{ method() === 'chatgpt' ? 'ChatGPT подключён' : 'Войти через ChatGPT' }}</span>
+</button>
+<dialog
+  #dialog
+  class="auth-dialog"
+  aria-labelledby="auth-title"
+  aria-describedby="auth-description"
+  (cancel)="$event.preventDefault(); close()"
+  (click)="$event.target === dialog ? close() : null"
+>
+  <div class="auth-content">
+    <button class="icon-button auth-close" aria-label="Закрыть окно авторизации" (click)="close()">
+      <svg class="icon"><use href="#i-close" /></svg></button
+    ><span class="auth-icon"
+      ><svg class="icon"><use href="#i-spark" /></svg></span
+    ><span class="eyebrow">OPENAI · CHATGPT</span>
+    <h2 id="auth-title">Подключите свой план ChatGPT</h2>
+    <p id="auth-description">
+      AI-узлы OpenAI смогут использовать доступ вашего плана ChatGPT. Вход и разрешение на использование плана
+      подтверждаются в OpenAI.
+    </p>
+    @if (status()?.method === 'chatgpt') {
+      <div class="auth-state success" role="status">
+        <svg class="icon"><use href="#i-check" /></svg>
+        <div>
+          <strong>ChatGPT подключён</strong
+          ><small
+            >Запросы OpenAI используют разрешённый доступ вашего плана. Его лимиты продолжают
+            действовать.</small
+          >
+        </div>
+      </div>
+      <button class="button secondary" [disabled]="busy()" (click)="logout()">Отключить ChatGPT</button>
+    } @else {
+      @if (status()?.method === 'api_key') {
+        <div class="auth-state api-mode">
+          <svg class="icon"><use href="#i-note" /></svg>
+          <div>
+            <strong>Сейчас используется API-ключ</strong
+            ><small
+              >У него отдельная оплата. После подключения ChatGPT запросы OpenAI будут использовать план
+              ChatGPT.</small
+            >
+          </div>
+        </div>
+      }
+      @if (!pending()) {
+        <button class="button primary auth-start" [disabled]="busy()" (click)="start()">
+          <svg class="icon"><use href="#i-arrow" /></svg
+          >{{ busy() ? 'Подготовка входа…' : 'Продолжить с ChatGPT' }}
+        </button>
+      }
+    }
+    @if (pending()) {
+      <div class="auth-state waiting" role="status">
+        <span class="auth-spinner"></span>
+        <div>
+          <strong>{{ status()?.login?.message }}</strong
+          ><small>Окно входа можно открыть повторно по ссылке ниже.</small>
+        </div>
+      </div>
+      @if (status()?.login?.url) {
+        <a
+          class="button secondary auth-link"
+          [href]="status()!.login!.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Открыть вход OpenAI<svg class="icon small"><use href="#i-arrow" /></svg
+        ></a>
+      }
+      @if (status()?.login?.prompt; as prompt) {
+        <details class="manual-auth">
+          <summary>Не сработал возврат в приложение?</summary>
+          <form (submit)="$event.preventDefault(); submitAnswer()">
+            <label [for]="'oauth-' + prompt.id">{{ prompt.message }}</label>
+            @if (prompt.type === 'select') {
+              <select [id]="'oauth-' + prompt.id" [value]="answer()" (change)="setAnswer($event)">
+                <option value="">Выберите ответ</option>
+                @for (option of prompt.options; track option.id) {
+                  <option [value]="option.id">{{ option.label }}</option>
+                }
+              </select>
+            } @else {
+              <input
+                [id]="'oauth-' + prompt.id"
+                type="password"
+                aria-label="Адрес возврата OpenAI"
+                autocomplete="off"
+                spellcheck="false"
+                maxlength="16000"
+                [placeholder]="prompt.placeholder"
+                [value]="answer()"
+                (input)="setAnswer($event)"
+              />
+            }
+            <button class="button secondary" type="submit" [disabled]="busy() || !answer().trim()">
+              Завершить вход
+            </button>
+          </form>
+        </details>
+      }
+      <button class="auth-cancel" [disabled]="busy()" (click)="cancel()">Отменить вход</button>
+    }
+    @if (error() || status()?.login?.error) {
+      <p class="auth-error" role="alert">{{ error() || status()?.login?.error }}</p>
+    }
+    <div class="auth-footnote">
+      <svg class="icon small"><use href="#i-check" /></svg
+      ><span>Сессия хранится на этом сервере. Токены не включаются в графы и экспорт.</span>
+    </div>
+  </div>
+</dialog>

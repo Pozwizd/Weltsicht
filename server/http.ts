@@ -1,0 +1,225 @@
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { once } from 'node:events';
+import { parseDiagram } from '../shared/workflow.js';
+import { ApiError, openRuntime } from './runtime.js';
+
+type Runtime = Awaited<ReturnType<typeof openRuntime>>;
+async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+  if (!request.headers['content-type']?.includes('application/json'))
+    throw new ApiError(415, 'Ожидался application/json.');
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 5_000_000) throw new ApiError(413, 'Файл превышает 5 МБ.');
+    chunks.push(chunk);
+  }
+  try {
+    const data: unknown = JSON.parse(Buffer.concat(chunks).toString());
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+    return data as Record<string, unknown>;
+  } catch {
+    throw new ApiError(400, 'Некорректный JSON.');
+  }
+}
+function send(response: ServerResponse, status: number, value: unknown) {
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  response.end(JSON.stringify(value));
+}
+export function createApi(runtime: Runtime) {
+  return createServer(async (request, response) => {
+    try {
+      const host = new URL(`http://${request.headers.host ?? ''}`).hostname;
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(host))
+        throw new ApiError(403, 'API доступен только через локальный адрес.');
+      if (
+        request.headers.origin &&
+        ![
+          'http://127.0.0.1:4200',
+          'http://localhost:4200',
+          process.env['WELTSICHT_FRONTEND_ORIGIN'] ?? 'http://127.0.0.1:4200',
+          `http://${request.headers.host}`,
+        ].includes(request.headers.origin)
+      )
+        throw new ApiError(403, 'Недопустимый источник запроса.');
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (parts[0] !== 'api') throw new ApiError(404, 'API-маршрут не найден.');
+      if (request.method === 'GET' && url.pathname === '/api/health')
+        return send(response, 200, await runtime.health());
+      if (request.method === 'GET' && url.pathname === '/api/auth/openai')
+        return send(response, 200, await runtime.auth.status());
+      if (request.method === 'POST' && url.pathname === '/api/auth/openai/login') {
+        await body(request);
+        return send(response, 202, runtime.auth.begin());
+      }
+      if (request.method === 'POST' && url.pathname === '/api/auth/openai/answer') {
+        const data = await body(request);
+        if (
+          typeof data['id'] !== 'string' ||
+          typeof data['promptId'] !== 'string' ||
+          typeof data['value'] !== 'string'
+        )
+          throw new ApiError(400, 'Некорректный ответ авторизации.');
+        runtime.auth.answer(data['id'], data['promptId'], data['value']);
+        return send(response, 200, { ok: true });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/auth/openai/cancel') {
+        const data = await body(request);
+        if (typeof data['id'] !== 'string') throw new ApiError(400, 'Не указан вход для отмены.');
+        await runtime.auth.cancel(data['id']);
+        return send(response, 200, await runtime.auth.status());
+      }
+      if (request.method === 'POST' && url.pathname === '/api/auth/openai/logout') {
+        await body(request);
+        await runtime.auth.logout();
+        return send(response, 200, await runtime.auth.status());
+      }
+      if (request.method === 'GET' && url.pathname === '/api/workflows')
+        return send(response, 200, await runtime.list());
+      if (url.pathname === '/api/fragments') {
+        if (request.method === 'GET') return send(response, 200, await runtime.fragments());
+        if (request.method === 'POST') {
+          const data = await body(request);
+          if (
+            typeof data['title'] !== 'string' ||
+            !Array.isArray(data['nodeIds']) ||
+            !data['nodeIds'].length ||
+            data['nodeIds'].length > 200 ||
+            !data['nodeIds'].every((id) => typeof id === 'string')
+          )
+            throw new ApiError(400, 'Укажите название и выбранные узлы.');
+          let graph;
+          try {
+            graph = parseDiagram(data['graph']);
+          } catch {
+            throw new ApiError(400, 'Некорректный граф приёма.');
+          }
+          return send(
+            response,
+            201,
+            await runtime.saveFragment(graph, data['nodeIds'] as string[], data['title']),
+          );
+        }
+      }
+      if (parts[1] === 'fragments' && parts.length === 3 && request.method === 'DELETE') {
+        await body(request);
+        await runtime.deleteFragment(parts[2]);
+        return send(response, 200, { ok: true });
+      }
+      if (parts[1] === 'workflows' && parts.length === 3 && request.method === 'PUT') {
+        const data = await body(request);
+        let workflow;
+        try {
+          workflow = parseDiagram(data['workflow']);
+        } catch (error) {
+          throw new ApiError(400, error instanceof Error ? error.message : 'Некорректный граф.');
+        }
+        if (
+          workflow.id !== parts[2] ||
+          !Number.isSafeInteger(data['revision']) ||
+          Number(data['revision']) < 0
+        )
+          throw new ApiError(400, 'Некорректная версия или идентификатор графа.');
+        return send(response, 200, await runtime.save(workflow, Number(data['revision'])));
+      }
+      if (parts[1] === 'workflows' && parts[3] === 'runs' && parts.length === 4) {
+        if (request.method === 'GET') return send(response, 200, await runtime.runs(parts[2]));
+        if (request.method === 'POST') {
+          const data = await body(request);
+          if (
+            typeof data['input'] !== 'string' ||
+            !data['input'].trim() ||
+            data['input'].length > 20000 ||
+            typeof data['requestId'] !== 'string' ||
+            !/^[a-zA-Z0-9_-]{1,100}$/.test(data['requestId']) ||
+            !Number.isSafeInteger(data['revision'])
+          )
+            throw new ApiError(400, 'Укажите задачу, версию графа и уникальный requestId.');
+          return send(
+            response,
+            201,
+            await runtime.start(parts[2], Number(data['revision']), data['input'], data['requestId']),
+          );
+        }
+      }
+      if (parts[1] === 'runs' && parts.length === 3 && request.method === 'GET')
+        return send(response, 200, await runtime.run(parts[2]));
+      if (parts[1] === 'runs' && parts[3] === 'replay' && parts.length === 4 && request.method === 'POST') {
+        const data = await body(request);
+        if (
+          typeof data['nodeId'] !== 'string' ||
+          !/^[a-zA-Z0-9_-]{1,100}$/.test(data['nodeId']) ||
+          typeof data['requestId'] !== 'string' ||
+          !/^[a-zA-Z0-9_-]{1,100}$/.test(data['requestId']) ||
+          !Number.isSafeInteger(data['revision'])
+        )
+          throw new ApiError(400, 'Укажите шаг, версию и requestId повтора.');
+        const parent = await runtime.run(parts[2]);
+        return send(
+          response,
+          201,
+          await runtime.start(parent.workflowId, Number(data['revision']), parent.input, data['requestId'], {
+            runId: parent.id,
+            nodeId: data['nodeId'],
+          }),
+        );
+      }
+      if (parts[1] === 'runs' && parts[3] === 'answer' && parts.length === 4 && request.method === 'POST') {
+        const data = await body(request);
+        if (
+          typeof data['requestId'] !== 'string' ||
+          !['true', 'false'].includes(String(data['answer'])) ||
+          typeof data['note'] !== 'string'
+        )
+          throw new ApiError(400, 'Укажите запрос, решение и комментарий.');
+        await runtime.answer(parts[2], data['requestId'], data['answer'] as 'true' | 'false', data['note']);
+        return send(response, 200, await runtime.run(parts[2]));
+      }
+      if (parts[1] === 'runs' && parts[3] === 'stop' && parts.length === 4 && request.method === 'POST') {
+        await body(request);
+        await runtime.stop(parts[2]);
+        return send(response, 200, { ok: true });
+      }
+      if (parts[1] === 'runs' && parts[3] === 'events' && parts.length === 4 && request.method === 'GET') {
+        const watch = await runtime.watch(parts[2]);
+        response.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        });
+        response.write(`data: ${JSON.stringify(watch.value)}\n\n`);
+        const heartbeat = setInterval(() => response.write(': keepalive\n\n'), 15000);
+        response.on('close', () => {
+          clearInterval(heartbeat);
+          void watch.stop();
+        });
+        watch.start(async (value) => {
+          if (!response.destroyed && !response.write(`data: ${JSON.stringify(value)}\n\n`))
+            await Promise.race([once(response, 'drain'), once(response, 'close')]);
+        });
+        void watch.closed.then(() => {
+          clearInterval(heartbeat);
+          response.end();
+        });
+        return;
+      }
+      throw new ApiError(404, 'API-маршрут не найден.');
+    } catch (error) {
+      if (response.headersSent) {
+        response.end();
+        return;
+      }
+      send(response, error instanceof ApiError ? error.status : 500, {
+        error: error instanceof ApiError ? error.message : 'Ошибка сервера исполнения.',
+      });
+      if (!(error instanceof ApiError))
+        console.error(error instanceof Error ? error.message : 'Runtime error');
+    }
+  });
+}
