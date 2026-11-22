@@ -15,6 +15,7 @@ import type {
   ToolCatalogItem,
   WorkspaceExtensionStatus,
   WorkflowEvalSuite,
+  WorkflowRevisionSnapshot,
 } from '../../shared/workflow';
 import type { HarnessBundle } from '../../shared/pi-export';
 import type {
@@ -88,6 +89,13 @@ export const runtimeApi = {
     api<SavedWorkflow>(`/workflows/${workflow.id}`, {
       method: 'PUT',
       body: JSON.stringify({ workflow, revision }),
+    }),
+  workflowRevisions: (id: string) =>
+    api<WorkflowRevisionSnapshot[]>(`/workflows/${encodeURIComponent(id)}/revisions`),
+  restoreWorkflowRevision: (id: string, revision: number, expectedRevision?: number) =>
+    api<SavedWorkflow>(`/workflows/${encodeURIComponent(id)}/revisions/${revision}/restore`, {
+      method: 'POST',
+      body: JSON.stringify(expectedRevision !== undefined ? { expectedRevision } : {}),
     }),
   deleteWorkflow: (id: string) => api(`/workflows/${id}`, { method: 'DELETE' }),
   draft: (prompt: string, provider?: string, model?: string) =>

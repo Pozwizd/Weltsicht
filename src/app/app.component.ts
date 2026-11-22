@@ -18,32 +18,35 @@ import {
   COLORS,
   CompactionStrategy,
   Diagram,
+  defaultInputPort,
   diagramSvg,
+  diffWorkflows,
   edge,
   emptyDiagram,
   EvalCase,
   generatePiExtensionTs,
+  isBranchNode,
+  connectionIssue,
   layoutDiagram,
   makeLink,
   makeNode,
-  nodeDefinition,
-  defaultInputPort,
-  isBranchNode,
-  connectionIssue,
   NODE_H,
+  NODE_TYPES,
   NODE_W,
   NodeColor,
+  NodeConfig,
+  NodeType,
+  nodeDefinition,
   parseDiagram,
   parseHarnessBundle,
-  NodeType,
-  NodeConfig,
-  NODE_TYPES,
+  SavedWorkflow,
   SessionJson,
   TemplateKind,
+  templateDiagram,
   ToolPolicy,
   ToolPolicyRule,
-  SavedWorkflow,
-  templateDiagram,
+  WorkflowDiff,
+  WorkflowRevisionSnapshot,
   WORLD_H,
   WORLD_W,
 } from './diagram.model';
@@ -182,6 +185,10 @@ export class AppComponent {
   readonly compareTargetId = this.sessionStore.compareTargetId;
   readonly branchComparison = this.sessionStore.branchComparison;
   readonly compareLoading = this.sessionStore.compareLoading;
+  readonly revisions = signal<WorkflowRevisionSnapshot[]>([]);
+  readonly revisionsLoading = signal(false);
+  readonly selectedRevision = signal<number | null>(null);
+  readonly restoreBusy = signal(false);
 
   readonly tool = signal<Tool>('select');
   readonly shape = signal<NodeType>('agent');
@@ -1201,6 +1208,8 @@ export class AppComponent {
     }
     this.docStore.commit(graph);
     this.resetSelection();
+    this.revisions.set([]);
+    this.selectedRevision.set(null);
     this.sidebarOpen.set(false);
     this.fit();
     this.notify(
@@ -1219,6 +1228,11 @@ export class AppComponent {
         const bundle = parseHarnessBundle(raw);
         this.docStore.commit(bundle.workflow);
         this.resetSelection();
+        if (this.revision() > 0) void this.loadRevisions(bundle.workflow.id);
+        else {
+          this.revisions.set([]);
+          this.selectedRevision.set(null);
+        }
         this.fit();
         if (bundle.session && this.activeSession()) {
           await this.sessionStore.updateActiveSession({
@@ -1232,6 +1246,11 @@ export class AppComponent {
         const diagram = parseDiagram(raw);
         this.docStore.commit(diagram);
         this.resetSelection();
+        if (this.revision() > 0) void this.loadRevisions(diagram.id);
+        else {
+          this.revisions.set([]);
+          this.selectedRevision.set(null);
+        }
         this.fit();
         this.notify('Граф импортирован. Предыдущий черновик можно вернуть через отмену.');
       }
@@ -1617,11 +1636,14 @@ export class AppComponent {
   async refreshRuntime(): Promise<void> {
     await this.runStore.refreshRuntime();
     void this.sessionStore.refreshSessions();
+    if (this.revision() > 0) void this.loadRevisions(this.diagram().id);
   }
 
   async saveGraph(): Promise<SavedWorkflow | undefined> {
     try {
-      return await this.runStore.saveWorkflow();
+      const saved = await this.runStore.saveWorkflow();
+      if (saved) void this.loadRevisions(saved.workflow.id);
+      return saved;
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось сохранить граф.');
       return undefined;
@@ -1632,6 +1654,10 @@ export class AppComponent {
     try {
       const current = id === this.diagram().id;
       await this.runStore.deleteWorkflow(id);
+      if (current) {
+        this.revisions.set([]);
+        this.selectedRevision.set(null);
+      }
       this.notify(
         current ? 'Граф удалён из библиотеки. Черновик на холсте сохранён.' : 'Граф удалён из библиотеки.',
       );
@@ -1652,9 +1678,67 @@ export class AppComponent {
   private openSaved(saved: SavedWorkflow): void {
     this.docStore.openSaved(saved);
     this.resetSelection();
+    this.selectedRevision.set(null);
     this.sidebarOpen.set(false);
     this.fit();
+    void this.loadRevisions(saved.workflow.id);
     if (this.runTab() === 'eval') void this.refreshEvals();
+  }
+
+  async loadRevisions(workflowId = this.diagram().id): Promise<void> {
+    if (!workflowId || this.revision() <= 0) {
+      this.revisions.set([]);
+      return;
+    }
+    this.revisionsLoading.set(true);
+    try {
+      const list = await runtimeApi.workflowRevisions(workflowId);
+      if (this.diagram().id === workflowId) {
+        this.revisions.set(list);
+      }
+    } catch {
+      // Ignore transient revision load error when offline or unsaved.
+    } finally {
+      this.revisionsLoading.set(false);
+    }
+  }
+
+  toggleRevision(rev: number): void {
+    this.selectedRevision.update((current) => (current === rev ? null : rev));
+  }
+
+  revisionDiff(rev: WorkflowRevisionSnapshot): WorkflowDiff {
+    return diffWorkflows(rev.workflow, this.diagram());
+  }
+
+  revisionDiffSummary(rev: WorkflowRevisionSnapshot): string {
+    const diff = this.revisionDiff(rev);
+    const parts: string[] = [];
+    if (diff.addedNodes.length) parts.push(`+${diff.addedNodes.length} узл.`);
+    if (diff.removedNodes.length) parts.push(`−${diff.removedNodes.length} узл.`);
+    const modCount = diff.changedNodes.length + (diff.titleChanged ? 1 : 0);
+    if (modCount) parts.push(`~${modCount} изм.`);
+    const linkMods = diff.addedLinks + diff.removedLinks + diff.changedLinks;
+    if (linkMods && !parts.length) parts.push(`${linkMods} связ.`);
+    return parts.length ? parts.join(' · ') : 'совпадает с холстом';
+  }
+
+  async restoreRevision(targetRev: number): Promise<void> {
+    const id = this.diagram().id;
+    this.restoreBusy.set(true);
+    try {
+      const saved = await runtimeApi.restoreWorkflowRevision(id, targetRev, this.revision());
+      this.docStore.openSaved(saved);
+      this.runStore.library.update((all) => [saved, ...all.filter((item) => item.workflow.id !== id)]);
+      this.resetSelection();
+      this.selectedRevision.set(null);
+      await this.loadRevisions(id);
+      this.notify(`Граф восстановлен из версии v${targetRev} (новая версия v${saved.revision}).`);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось восстановить версию графа.');
+    } finally {
+      this.restoreBusy.set(false);
+    }
   }
 
   openRunner(): void {

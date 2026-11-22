@@ -245,3 +245,37 @@ test('deletes a saved workflow from the library and undoes node type changes ato
   await expect(page.locator('.element[data-type="condition"]')).toHaveCount(1);
   await expect(page.locator('.link')).toHaveCount(3);
 });
+
+test('views workflow revision history diff and restores an earlier revision as a new version', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать без модели', exact: true }).click();
+  await expect(page.locator('.element')).toHaveCount(3);
+
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+
+  await page.getByRole('button', { name: 'Узлы мышления', exact: true }).click();
+  await page.getByRole('button', { name: 'Добавить: Контекст', exact: true }).click();
+  await expect(page.locator('.element')).toHaveCount(4);
+
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+
+  await page.locator('.canvas').click({ position: { x: 20, y: 20 } });
+  const historyPanel = page.getByLabel('История версий графа');
+  await expect(historyPanel).toBeVisible();
+  await expect(historyPanel).toContainText('v2');
+  await expect(historyPanel).toContainText('v1');
+
+  await historyPanel.locator('.revision-row', { hasText: 'v1' }).click();
+  await expect(historyPanel.locator('.revision-diff')).toContainText('+ Контекст');
+
+  await historyPanel.getByRole('button', { name: 'Откатить к v1' }).click();
+  await expect(page.locator('.element')).toHaveCount(3);
+  await expect(page.getByText('Граф восстановлен из версии v1 (новая версия v3).')).toBeVisible();
+  await expect(historyPanel).toContainText('v3');
+  await expect(historyPanel).toContainText('откат с v1');
+});

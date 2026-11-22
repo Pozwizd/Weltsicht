@@ -2385,6 +2385,79 @@ app-run-comparison {
 .tool-feed-output {
   color: #d6e6cb;
 }
+.revisions-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.revisions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.revisions-header h2 {
+  margin: 0;
+}
+.revision-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.revision-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid #2e3e29;
+  border-radius: 6px;
+  background: #131b14;
+  color: #dbe8d2;
+  font-size: 11px;
+  text-align: left;
+}
+.revision-row.active,
+.revision-row:hover {
+  border-color: #5b7843;
+  background: #1a261b;
+}
+.revision-ver {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.revision-restored {
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: #2f3b4a;
+  color: #bdd6f2;
+  font-size: 9px;
+}
+.revision-meta {
+  color: #9bb38b;
+  font-size: 10px;
+}
+.revision-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border: 1px solid #2d3c28;
+  border-radius: 6px;
+  background: #101611;
+  font-size: 10px;
+}
+.diff-tag-add {
+  color: #c2ebb5;
+}
+.diff-tag-del {
+  color: #f2b4bc;
+}
+.diff-tag-mod {
+  color: #f0cf80;
+}
 @media (max-width: 600px) {
   .session-create-row,
   .session-settings-grid,

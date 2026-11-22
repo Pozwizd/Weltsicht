@@ -216,6 +216,24 @@ export type RunSummary = Pick<
   'id' | 'workflowId' | 'title' | 'status' | 'input' | 'startedAt' | 'finishedAt' | 'revision'
 >;
 export type SavedWorkflow = { workflow: Diagram; revision: number; updatedAt: number };
+export type WorkflowRevisionSnapshot = {
+  revision: number;
+  savedAt: number;
+  title: string;
+  nodeCount: number;
+  linkCount: number;
+  restoredFrom?: number;
+  workflow: Diagram;
+};
+export type WorkflowDiff = {
+  titleChanged: boolean;
+  addedNodes: { id: string; label: string; type: NodeType }[];
+  removedNodes: { id: string; label: string; type: NodeType }[];
+  changedNodes: { id: string; label: string; type: NodeType; fields: string[] }[];
+  addedLinks: number;
+  removedLinks: number;
+  changedLinks: number;
+};
 export type ProviderAuthMethod = 'none' | 'api_key' | 'chatgpt' | 'oauth';
 export type ProviderSummary = {
   id: string;
@@ -747,4 +765,74 @@ export function interpolate(
     /\{\{\s*(input|previous|context)\s*\}\}/g,
     (_, key: keyof typeof values) => values[key],
   );
+}
+
+export function diffWorkflows(before: Diagram, after: Diagram): WorkflowDiff {
+  const beforeNodes = new Map(before.nodes.map((node) => [node.id, node]));
+  const afterNodes = new Map(after.nodes.map((node) => [node.id, node]));
+  const addedNodes: WorkflowDiff['addedNodes'] = [];
+  const removedNodes: WorkflowDiff['removedNodes'] = [];
+  const changedNodes: WorkflowDiff['changedNodes'] = [];
+
+  for (const [id, node] of afterNodes) {
+    const prev = beforeNodes.get(id);
+    if (!prev) {
+      addedNodes.push({ id: node.id, label: node.label, type: node.type });
+      continue;
+    }
+    const fields: string[] = [];
+    if (prev.type !== node.type) fields.push('type');
+    if (prev.label !== node.label) fields.push('label');
+    if (prev.description !== node.description) fields.push('description');
+    for (const key of Object.keys(node.config) as (keyof NodeConfig)[]) {
+      if (JSON.stringify(prev.config[key]) !== JSON.stringify(node.config[key])) {
+        fields.push(String(key));
+      }
+    }
+    if (fields.length) {
+      changedNodes.push({ id: node.id, label: node.label, type: node.type, fields });
+    }
+  }
+
+  for (const [id, node] of beforeNodes) {
+    if (!afterNodes.has(id)) {
+      removedNodes.push({ id: node.id, label: node.label, type: node.type });
+    }
+  }
+
+  const beforeLinks = new Map(before.links.map((link) => [link.id, link]));
+  const afterLinks = new Map(after.links.map((link) => [link.id, link]));
+  let addedLinks = 0;
+  let removedLinks = 0;
+  let changedLinks = 0;
+
+  for (const [id, link] of afterLinks) {
+    const prev = beforeLinks.get(id);
+    if (!prev) {
+      addedLinks += 1;
+    } else if (
+      prev.from !== link.from ||
+      prev.to !== link.to ||
+      prev.output !== link.output ||
+      prev.targetPort !== link.targetPort ||
+      prev.label !== link.label ||
+      Boolean(prev.loop) !== Boolean(link.loop)
+    ) {
+      changedLinks += 1;
+    }
+  }
+
+  for (const id of beforeLinks.keys()) {
+    if (!afterLinks.has(id)) removedLinks += 1;
+  }
+
+  return {
+    titleChanged: before.title !== after.title,
+    addedNodes,
+    removedNodes,
+    changedNodes,
+    addedLinks,
+    removedLinks,
+    changedLinks,
+  };
 }

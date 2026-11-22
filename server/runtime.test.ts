@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import {
+  diffWorkflows,
   emptyDiagram,
   makeLink,
   makeNode,
@@ -13,7 +14,7 @@ import {
   templateDiagram,
   validateWorkflow,
 } from '../shared/workflow.js';
-import type { RunState } from '../shared/workflow.js';
+import type { RunState, SavedWorkflow, WorkflowRevisionSnapshot } from '../shared/workflow.js';
 import { ApiError, openRuntime, WorkflowDoc, WorkspaceDoc } from './runtime.js';
 import { createApi } from './http.js';
 
@@ -292,6 +293,97 @@ test(
       server.close();
       server.closeAllConnections();
       await runtime.close();
+    }
+  },
+);
+
+test(
+  'stores workflow revision history across SQLite reopen, computes structural diffs, and restores older revisions cleanly',
+  { timeout: 15000 },
+  async (t) => {
+    const dbPath = await database(t);
+    const graph = templateDiagram('starter');
+    const runtime1 = await openRuntime(dbPath);
+    try {
+      const s1 = await runtime1.save(graph, 0);
+      assert.equal(s1.revision, 1);
+
+      const v2Graph = structuredClone(graph);
+      v2Graph.title = 'Граф версии 2';
+      const extra = makeNode('context', 440, 420, 'Доп. контекст');
+      v2Graph.nodes.push(extra);
+      v2Graph.links.push(makeLink(v2Graph.nodes[0].id, extra.id));
+      const s2 = await runtime1.save(v2Graph, 1);
+      assert.equal(s2.revision, 2);
+
+      const v3Graph = structuredClone(v2Graph);
+      v3Graph.nodes[1].config.text = 'Обновлённый контекст v3';
+      const s3 = await runtime1.save(v3Graph, 2);
+      assert.equal(s3.revision, 3);
+
+      const diff = diffWorkflows(s1.workflow, s2.workflow);
+      assert.equal(diff.titleChanged, true);
+      assert.equal(diff.addedNodes.length, 1);
+      assert.equal(diff.addedNodes[0].label, 'Доп. контекст');
+      assert.equal(diff.addedLinks, 1);
+    } finally {
+      await runtime1.close();
+    }
+
+    const runtime2 = await openRuntime(dbPath);
+    const server = createApi(runtime2);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No address');
+    const base = `http://127.0.0.1:${address.port}/api`;
+    try {
+      const listRes = await fetch(`${base}/workflows/${graph.id}/revisions`);
+      assert.equal(listRes.status, 200);
+      const revisions = (await listRes.json()) as WorkflowRevisionSnapshot[];
+      assert.deepEqual(
+        revisions.map((r) => r.revision),
+        [3, 2, 1],
+      );
+      assert.equal(revisions[2].nodeCount, 3);
+      assert.equal(revisions[1].nodeCount, 4);
+
+      const staleRes = await fetch(`${base}/workflows/${graph.id}/revisions/1/restore`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: 2 }),
+      });
+      assert.equal(staleRes.status, 409);
+
+      const missingRes = await fetch(`${base}/workflows/${graph.id}/revisions/99/restore`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: 3 }),
+      });
+      assert.equal(missingRes.status, 404);
+
+      const restoreRes = await fetch(`${base}/workflows/${graph.id}/revisions/1/restore`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: 3 }),
+      });
+      assert.equal(restoreRes.status, 200);
+      const restored = (await restoreRes.json()) as SavedWorkflow;
+      assert.equal(restored.revision, 4);
+      assert.equal(restored.workflow.nodes.length, 3);
+      assert.equal(restored.workflow.title, 'Первый граф');
+
+      const afterRes = await fetch(`${base}/workflows/${graph.id}/revisions`);
+      assert.equal(afterRes.status, 200);
+      const afterRevisions = (await afterRes.json()) as WorkflowRevisionSnapshot[];
+      assert.deepEqual(
+        afterRevisions.map((r) => r.revision),
+        [4, 3, 2, 1],
+      );
+      assert.equal(afterRevisions[0].restoredFrom, 1);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      await runtime2.close();
     }
   },
 );

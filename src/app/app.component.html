@@ -1488,6 +1488,84 @@
               </div>
             </div>
           </div>
+          @if (revision() > 0) {
+            <section class="inspector-section revisions-panel" aria-label="История версий графа">
+              <div class="revisions-header">
+                <h2>История версий (v{{ revision() }})</h2>
+                <button
+                  type="button"
+                  class="show-skipped"
+                  [disabled]="revisionsLoading()"
+                  (click)="loadRevisions()"
+                >
+                  {{ revisionsLoading() ? 'Обновляю…' : 'Обновить' }}
+                </button>
+              </div>
+              @for (rev of revisions(); track rev.revision) {
+                <div class="revision-item">
+                  <button
+                    type="button"
+                    class="revision-row"
+                    [class.active]="selectedRevision() === rev.revision"
+                    (click)="toggleRevision(rev.revision)"
+                  >
+                    <span class="revision-ver">
+                      <strong>v{{ rev.revision }}</strong>
+                      @if (rev.restoredFrom) {
+                        <small class="revision-restored">откат с v{{ rev.restoredFrom }}</small>
+                      }
+                    </span>
+                    <span class="revision-meta"
+                      >{{ rev.nodeCount }} узл. · {{ revisionDiffSummary(rev) }}</span
+                    >
+                  </button>
+                  @if (selectedRevision() === rev.revision) {
+                    @let diff = revisionDiff(rev);
+                    <div class="revision-diff">
+                      @if (diff.titleChanged) {
+                        <div class="diff-tag-mod">Изменено название графа</div>
+                      }
+                      @for (node of diff.addedNodes; track node.id) {
+                        <div class="diff-tag-add">+ {{ node.label }} ({{ node.type }})</div>
+                      }
+                      @for (node of diff.removedNodes; track node.id) {
+                        <div class="diff-tag-del">− {{ node.label }} ({{ node.type }})</div>
+                      }
+                      @for (node of diff.changedNodes; track node.id) {
+                        <div class="diff-tag-mod">~ {{ node.label }}: {{ node.fields.join(', ') }}</div>
+                      }
+                      @if (diff.addedLinks || diff.removedLinks || diff.changedLinks) {
+                        <div class="diff-tag-mod">
+                          Связи: +{{ diff.addedLinks }} / −{{ diff.removedLinks }} / ~{{ diff.changedLinks }}
+                        </div>
+                      }
+                      @if (
+                        !diff.titleChanged &&
+                        !diff.addedNodes.length &&
+                        !diff.removedNodes.length &&
+                        !diff.changedNodes.length &&
+                        !diff.addedLinks &&
+                        !diff.removedLinks &&
+                        !diff.changedLinks
+                      ) {
+                        <small class="tool-rules-empty">Полностью совпадает с текущим холстом.</small>
+                      }
+                      <button
+                        type="button"
+                        class="button secondary"
+                        [disabled]="restoreBusy() || (rev.revision === revision() && !dirty())"
+                        (click)="restoreRevision(rev.revision)"
+                      >
+                        Откатить к v{{ rev.revision }}
+                      </button>
+                    </div>
+                  }
+                </div>
+              } @empty {
+                <small class="tool-rules-empty">Сохранённые версии появятся здесь.</small>
+              }
+            </section>
+          }
           <div class="inspector-section">
             <h2>Из чего складывается мысль</h2>
             <ol class="getting-started">

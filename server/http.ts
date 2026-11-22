@@ -252,6 +252,31 @@ export function createApi(runtime: Runtime) {
           throw new ApiError(400, 'Некорректная версия или идентификатор графа.');
         return send(response, 200, await runtime.save(workflow, Number(data['revision'])));
       }
+      if (
+        parts[1] === 'workflows' &&
+        parts[3] === 'revisions' &&
+        parts.length === 4 &&
+        request.method === 'GET'
+      ) {
+        return send(response, 200, await runtime.listRevisions(parts[2]));
+      }
+      if (
+        parts[1] === 'workflows' &&
+        parts[3] === 'revisions' &&
+        parts[5] === 'restore' &&
+        parts.length === 6 &&
+        request.method === 'POST'
+      ) {
+        const targetRevision = Number(parts[4]);
+        if (!Number.isSafeInteger(targetRevision) || targetRevision <= 0)
+          throw new ApiError(400, 'Некорректный номер версии графа.');
+        const data = await optionalBody(request);
+        const expectedRevision =
+          typeof data['expectedRevision'] === 'number' && Number.isSafeInteger(data['expectedRevision'])
+            ? Number(data['expectedRevision'])
+            : undefined;
+        return send(response, 200, await runtime.restoreRevision(parts[2], targetRevision, expectedRevision));
+      }
       if (parts[1] === 'workflows' && parts[3] === 'evals' && parts.length === 4) {
         if (request.method === 'GET') return send(response, 200, await runtime.getEvals(parts[2]));
         if (request.method === 'PUT') {

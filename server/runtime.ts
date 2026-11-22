@@ -60,6 +60,7 @@ import type {
   ToolCatalogItem,
   WorkspaceExtensionStatus,
   WorkflowEvalSuite,
+  WorkflowRevisionSnapshot,
 } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
@@ -160,6 +161,15 @@ export const EvalSuiteDoc = defineDocFamily<WorkflowEvalSuite, string>({
   family: true,
   initial: (workflowId) => ({ workflowId, cases: [], batches: [] }),
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
+});
+type WorkflowHistoryState = { workflowId: string; revisions: WorkflowRevisionSnapshot[] };
+export const WorkflowHistoryDoc = defineDocFamily<WorkflowHistoryState, string>({
+  kind: 'weltsicht.workflow-history',
+  version: 1,
+  scope: 'session',
+  family: true,
+  initial: (workflowId) => ({ workflowId, revisions: [] }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 10,
 });
 
 type Values = { input: string; previous: string; context: string };
@@ -1427,6 +1437,20 @@ export async function openRuntime(
         saved = { workflow, revision: expectedRevision + 1, updatedAt: Date.now() };
         const doc = await tx.doc(WorkflowDoc, workflow.id, workflow.id);
         Object.assign(doc, saved);
+        const historyDoc = await tx.doc(WorkflowHistoryDoc, workflow.id, workflow.id);
+        historyDoc.workflowId = workflow.id;
+        historyDoc.revisions ??= [];
+        historyDoc.revisions = [
+          ...historyDoc.revisions.filter((item) => item.revision !== saved.revision),
+          {
+            revision: saved.revision,
+            savedAt: saved.updatedAt,
+            title: workflow.title,
+            nodeCount: workflow.nodes.length,
+            linkCount: workflow.links.length,
+            workflow: structuredClone(workflow),
+          },
+        ].slice(-30);
         const entry: WorkflowIndexItem = {
           id: workflow.id,
           title: workflow.title,
@@ -1436,6 +1460,85 @@ export async function openRuntime(
         };
         if (previous) state.workflowIndex[state.workflowIndex.indexOf(previous)] = entry;
         else state.workflowIndex.push(entry);
+      }, context);
+      return saved;
+    },
+    listRevisions: async (workflowId: string): Promise<WorkflowRevisionSnapshot[]> => {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId))
+        throw new ApiError(400, 'Некорректный идентификатор графа.');
+      const indexed = (await workspace()).workflowIndex?.find((item) => item.id === workflowId);
+      if (!indexed) throw new ApiError(404, 'Граф не найден.');
+      const history = await harness.snapshot(WorkflowHistoryDoc, workflowId, context);
+      if (history?.revisions?.length) {
+        return [...history.revisions]
+          .map((item) => JSON.parse(JSON.stringify(item)) as WorkflowRevisionSnapshot)
+          .sort((a, b) => b.revision - a.revision);
+      }
+      const current = await harness.snapshot(WorkflowDoc, workflowId, context);
+      if (!current || !current.revision) return [];
+      return [
+        {
+          revision: current.revision,
+          savedAt: current.updatedAt,
+          title: current.workflow.title,
+          nodeCount: current.workflow.nodes.length,
+          linkCount: current.workflow.links.length,
+          workflow: JSON.parse(JSON.stringify(current.workflow)) as Diagram,
+        },
+      ];
+    },
+    restoreRevision: async (
+      workflowId: string,
+      targetRevision: number,
+      expectedRevision?: number,
+    ): Promise<SavedWorkflow> => {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId))
+        throw new ApiError(400, 'Некорректный идентификатор графа.');
+      if (!Number.isSafeInteger(targetRevision) || targetRevision <= 0)
+        throw new ApiError(400, 'Некорректный номер версии графа.');
+      let saved!: SavedWorkflow;
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.workflowIndex ??= [];
+        const previous = state.workflowIndex.find((w) => w.id === workflowId);
+        if (!previous) throw new ApiError(404, 'Граф не найден.');
+        if (expectedRevision !== undefined && previous.revision !== expectedRevision) {
+          throw new ApiError(409, 'Граф изменён в другой вкладке. Обновите историю перед откатом.');
+        }
+        const historyDoc = await tx.doc(WorkflowHistoryDoc, workflowId, workflowId);
+        const currentDoc = await tx.doc(WorkflowDoc, workflowId, workflowId);
+        const snap =
+          historyDoc.revisions?.find((item) => item.revision === targetRevision)?.workflow ??
+          (currentDoc.revision === targetRevision ? currentDoc.workflow : undefined);
+        if (!snap) throw new ApiError(404, 'Указанная версия графа не найдена в истории.');
+        const restoredWorkflow = parseDiagram(JSON.parse(JSON.stringify(snap)));
+        saved = { workflow: restoredWorkflow, revision: previous.revision + 1, updatedAt: Date.now() };
+        Object.assign(currentDoc, saved);
+        historyDoc.workflowId = workflowId;
+        historyDoc.revisions ??= [];
+        const existingRevs = (
+          JSON.parse(JSON.stringify(historyDoc.revisions)) as WorkflowRevisionSnapshot[]
+        ).filter((item) => item.revision !== saved.revision);
+        historyDoc.revisions = [
+          ...existingRevs,
+          {
+            revision: saved.revision,
+            savedAt: saved.updatedAt,
+            title: restoredWorkflow.title,
+            nodeCount: restoredWorkflow.nodes.length,
+            linkCount: restoredWorkflow.links.length,
+            restoredFrom: targetRevision,
+            workflow: structuredClone(restoredWorkflow),
+          },
+        ].slice(-30);
+        const entry: WorkflowIndexItem = {
+          id: workflowId,
+          title: restoredWorkflow.title,
+          nodeCount: restoredWorkflow.nodes.length,
+          revision: saved.revision,
+          updatedAt: saved.updatedAt,
+        };
+        state.workflowIndex[state.workflowIndex.indexOf(previous)] = entry;
       }, context);
       return saved;
     },
@@ -1451,6 +1554,7 @@ export async function openRuntime(
         }
         state.workflowIndex = state.workflowIndex.filter((item) => item.id !== id);
         await tx.retireDoc(WorkflowDoc, id);
+        await tx.retireDoc(WorkflowHistoryDoc, id);
       }, context);
     },
     start: startRun,
