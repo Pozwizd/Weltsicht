@@ -11,6 +11,7 @@ import type { SessionState } from '../shared/session.js';
 import { emptyDiagram, makeLink, makeNode, templateDiagram } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
 import { runCli } from './cli.js';
+import { openRuntime } from './runtime.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -292,5 +293,51 @@ test(
     assert.equal(parsed.status, 'completed');
     assert.match(parsed.output, /Возможности/);
     assert.match(parsed.output, /Риски/);
+  },
+);
+
+test(
+  'shipped examples/verify-fix.harness.json and examples/extensions/project-info.mjs validate, export, and load cleanly',
+  { timeout: 15000 },
+  async (t) => {
+    const { cwd, database } = await tempEnv(t);
+
+    const capValidate = makeCapture();
+    const codeValidate = await runCli(['validate', 'examples/verify-fix.harness.json', '--json'], {
+      cwd: process.cwd(),
+      stdout: capValidate.stdout,
+      stderr: capValidate.stderr,
+    });
+    assert.equal(codeValidate, 0, capValidate.getErr());
+    const validated = JSON.parse(capValidate.getOut()) as { valid: boolean; issues: unknown[] };
+    assert.equal(validated.valid, true);
+    assert.deepEqual(validated.issues, []);
+
+    const capExport = makeCapture();
+    const codeExport = await runCli(['export', 'examples/verify-fix.harness.json'], {
+      cwd: process.cwd(),
+      stdout: capExport.stdout,
+      stderr: capExport.stderr,
+    });
+    assert.equal(codeExport, 0, capExport.getErr());
+    assert.ok(capExport.getOut().includes('defineExtension'));
+    assert.ok(capExport.getOut().includes('WELTSICHT_HARNESS'));
+
+    const extTargetDir = resolve(cwd, '.weltsicht', 'extensions');
+    await mkdir(extTargetDir, { recursive: true });
+    const extSource = await readFile(resolve('examples/extensions/project-info.mjs'), 'utf8');
+    await writeFile(resolve(extTargetDir, 'project-info.mjs'), extSource, 'utf8');
+
+    const runtime = await openRuntime(database);
+    try {
+      const statuses = await runtime.loadExtensions(cwd);
+      const entry = statuses.find((item) => item.name === 'example-project-info');
+      assert.ok(entry);
+      assert.equal(entry.loaded, true);
+      assert.equal(entry.toolCount, 1);
+      assert.deepEqual(entry.tools, ['project_summary']);
+    } finally {
+      await runtime.close();
+    }
   },
 );
