@@ -317,6 +317,25 @@ test('publishes saved workflow as local HTTP API with Bearer token and invokes i
   expect(body.status).toBe('completed');
   expect(body.output).toContain('Проверка E2E API');
 
+  const openapiRes = await page.request.get('/api/published/openapi.json');
+  expect(openapiRes.status()).toBe(200);
+  const openapi = (await openapiRes.json()) as { openapi: string; paths: Record<string, unknown> };
+  expect(openapi.openapi).toBe('3.1.0');
+  expect(openapi.paths[`/api/published/${slug}/run`]).toBeTruthy();
+
+  await publishPanel.getByRole('button', { name: 'SSE (/stream)', exact: true }).click();
+  await expect(publishPanel.locator('.publish-snippet')).toContainText(`/api/published/${slug}/stream`);
+
+  const streamRes = await page.request.post(`/api/published/${slug}/stream`, {
+    headers: { authorization: `Bearer ${token}` },
+    data: { input: 'Проверка SSE E2E' },
+  });
+  expect(streamRes.status()).toBe(200);
+  expect(streamRes.headers()['content-type'] ?? '').toContain('text/event-stream');
+  const streamText = await streamRes.text();
+  expect(streamText).toContain('"status":"completed"');
+  expect(streamText).toContain('Проверка SSE E2E');
+
   await publishPanel.getByRole('button', { name: 'Снять с публикации' }).click();
   await expect(publishPanel.locator('.publish-snippet')).toHaveCount(0);
 });

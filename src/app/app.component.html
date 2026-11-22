@@ -1688,6 +1688,27 @@
                     Копировать curl
                   </button>
                 </div>
+                <div class="publish-mode-row">
+                  <button
+                    type="button"
+                    class="show-skipped"
+                    [class.active]="publishSnippetMode() === 'run'"
+                    (click)="publishSnippetMode.set('run')"
+                  >
+                    JSON (/run)
+                  </button>
+                  <button
+                    type="button"
+                    class="show-skipped"
+                    [class.active]="publishSnippetMode() === 'stream'"
+                    (click)="publishSnippetMode.set('stream')"
+                  >
+                    SSE (/stream)
+                  </button>
+                  <a class="show-skipped" href="/api/published/openapi.json" target="_blank" rel="noopener"
+                    >OpenAPI 3.1</a
+                  >
+                </div>
                 <pre class="publish-snippet">{{ publishCurlSnippet() }}</pre>
               }
             </section>

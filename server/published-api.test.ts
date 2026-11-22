@@ -281,3 +281,126 @@ test(
     }
   },
 );
+
+test(
+  'supports authenticated async polling (GET /runs/:runId), live SSE stream (/stream), and OpenAPI 3.1 schema without secret leaks',
+  { timeout: 15000 },
+  async (t) => {
+    const runtime = await openRuntime(await database(t));
+    const { server, base } = await listen(runtime);
+    try {
+      const g1 = templateDiagram('starter');
+      await runtime.save(g1, 0);
+
+      const g2 = templateDiagram('starter');
+      g2.id = `other-${crypto.randomUUID()}`;
+      await runtime.save(g2, 0);
+
+      const pubRes = await fetch(`${base}/published/stream-api`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workflowId: g1.id, requireAuth: true }),
+      });
+      assert.equal(pubRes.status, 200);
+      const { token } = (await pubRes.json()) as PublishEndpointResult;
+      assert.ok(token);
+
+      // Publish second unauthenticated endpoint for OpenAPI & cross-workflow polling tests
+      const pub2Res = await fetch(`${base}/published/other-api`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workflowId: g2.id, requireAuth: false }),
+      });
+      assert.equal(pub2Res.status, 200);
+
+      // Launch async run on g1, poll via GET /api/published/stream-api/runs/:runId
+      const asyncRes = await fetch(`${base}/published/stream-api/run`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ input: 'Опрос статуса', async: true }),
+      });
+      assert.equal(asyncRes.status, 202);
+      const asyncBody = (await asyncRes.json()) as PublishedRunResponse;
+
+      // Without auth -> 401
+      const unauthPoll = await fetch(`${base}/published/stream-api/runs/${asyncBody.runId}`);
+      assert.equal(unauthPoll.status, 401);
+
+      // Wrong endpoint slug for run belonging to g1 -> 404
+      const crossPoll = await fetch(`${base}/published/other-api/runs/${asyncBody.runId}`);
+      assert.equal(crossPoll.status, 404);
+
+      const ref = await runtime.getRunRef(asyncBody.runId);
+      await runtime.harness.waitForTask(ref.taskId, BACKGROUND_CONTEXT);
+
+      const pollRes = await fetch(`${base}/published/stream-api/runs/${asyncBody.runId}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      assert.equal(pollRes.status, 200);
+      const polled = (await pollRes.json()) as PublishedRunResponse;
+      assert.equal(polled.status, 'completed');
+      assert.match(polled.output, /Опрос статуса/);
+
+      // SSE stream unauthorized -> 401
+      const unauthStream = await fetch(`${base}/published/stream-api/stream`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ input: 'Нет токена' }),
+      });
+      assert.equal(unauthStream.status, 401);
+
+      // SSE stream authorized -> 200 text/event-stream ending on terminal status
+      const streamRes = await fetch(`${base}/published/stream-api/stream`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ input: 'Потоковый вывод' }),
+      });
+      assert.equal(streamRes.status, 200);
+      assert.match(streamRes.headers.get('content-type') ?? '', /^text\/event-stream/);
+      const sseText = await streamRes.text();
+      const frames = sseText
+        .split(/\r?\n\r?\n/)
+        .map((block) =>
+          block
+            .split(/\r?\n/)
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trim())
+            .join('\n'),
+        )
+        .filter(Boolean)
+        .map((json) => JSON.parse(json) as PublishedRunResponse);
+      assert.ok(frames.length >= 1);
+      const lastFrame = frames.at(-1)!;
+      assert.equal(lastFrame.status, 'completed');
+      assert.match(lastFrame.output, /Потоковый вывод/);
+
+      // OpenAPI 3.1 schema without secret leaks
+      const openapiRes = await fetch(`${base}/published/openapi.json`);
+      assert.equal(openapiRes.status, 200);
+      const openapiRaw = await openapiRes.text();
+      assert.equal(openapiRaw.includes(token!), false);
+      assert.equal(openapiRaw.includes('tokenHash'), false);
+      const spec = JSON.parse(openapiRaw) as {
+        openapi: string;
+        components: { securitySchemes?: Record<string, unknown> };
+        paths: Record<string, Record<string, { security?: unknown[] }>>;
+      };
+      assert.equal(spec.openapi, '3.1.0');
+      assert.ok(spec.components.securitySchemes?.['bearerAuth']);
+      assert.deepEqual(spec.paths['/api/published/stream-api/run']?.['post']?.security, [{ bearerAuth: [] }]);
+      assert.ok(spec.paths['/api/published/stream-api/stream']?.['post']);
+      assert.ok(spec.paths['/api/published/stream-api/runs/{runId}']?.['get']);
+      assert.deepEqual(spec.paths['/api/published/other-api/run']?.['post']?.security, []);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      await runtime.close();
+    }
+  },
+);

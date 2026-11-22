@@ -1388,6 +1388,93 @@ export async function openRuntime(
       sessionConversationId: session.conversationId as ConversationId,
     });
   };
+  const listPublishedEndpoints = async (): Promise<PublishedEndpoint[]> => {
+    const index = (await workspace()).workflowIndex ?? [];
+    const titles = new Map(index.map((item) => [item.id, item.title]));
+    const pubSnapshot = await harness.snapshot(PublishedApiDoc, context);
+    const endpoints = Object.values(pubSnapshot?.endpoints ?? {});
+    return endpoints
+      .map((ep) => toPublicEndpoint(ep, titles.get(ep.workflowId)))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+  const resolveAuthorizedPublishedEndpoint = async (
+    rawSlug: string,
+    authorization?: string,
+  ): Promise<StoredPublishedEndpoint> => {
+    const slug = rawSlug.trim().toLowerCase();
+    if (!SLUG_RE.test(slug)) throw new ApiError(400, 'Некорректный адрес API (slug).');
+    const pubSnapshot = await harness.snapshot(PublishedApiDoc, context);
+    const ep = pubSnapshot?.endpoints?.[slug];
+    if (!ep) throw new ApiError(404, 'Опубликованный endpoint не найден.');
+    if (!ep.enabled) throw new ApiError(503, 'Опубликованный endpoint временно отключён.');
+    if (ep.requireAuth) {
+      const match = authorization?.match(/^Bearer\s+(.+)$/i);
+      const token = match?.[1]?.trim() ?? '';
+      if (!token || !verifyBearerToken(token, ep.tokenHash ?? '')) {
+        throw new ApiError(401, 'Требуется корректный Bearer-токен в заголовке Authorization.');
+      }
+    }
+    return JSON.parse(JSON.stringify(ep)) as StoredPublishedEndpoint;
+  };
+  const formatPublishedRun = (slug: string, rawRun: RunState): PublishedRunResponse => {
+    const run = JSON.parse(JSON.stringify(rawRun)) as RunState;
+    return {
+      slug,
+      runId: run.id,
+      workflowId: run.workflowId,
+      revision: run.revision,
+      status: run.status,
+      output: run.output,
+      ...(run.error ? { error: run.error } : {}),
+      ...(run.usage ? { usage: run.usage } : {}),
+      steps: run.steps.map((step) => ({
+        id: step.id,
+        nodeId: step.nodeId,
+        label: step.label,
+        type: step.type,
+        status: step.status,
+        ...(step.iteration !== undefined ? { iteration: step.iteration } : {}),
+        output: step.output,
+        ...(step.error ? { error: step.error } : {}),
+      })),
+    };
+  };
+  const launchPublishedRun = async (
+    ep: StoredPublishedEndpoint,
+    input: { input: string; requestId?: string },
+  ): Promise<{ launched: RunState; ref: RunRef }> => {
+    if (typeof input.input !== 'string' || !input.input.trim() || input.input.length > 20000) {
+      throw new ApiError(400, 'Укажите входной текст до 20 000 символов.');
+    }
+    const requestId = input.requestId?.trim() || crypto.randomUUID();
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(requestId)) {
+      throw new ApiError(400, 'Некорректный идентификатор запроса (requestId).');
+    }
+    let targetRevision = ep.pinnedRevision;
+    if (targetRevision === null) {
+      const indexed = (await workspace()).workflowIndex?.find((item) => item.id === ep.workflowId);
+      if (!indexed) throw new ApiError(404, 'Связанный граф не найден.');
+      targetRevision = indexed.revision;
+    }
+    const launched = await startRun(
+      ep.workflowId,
+      targetRevision,
+      input.input,
+      requestId,
+      undefined,
+      undefined,
+      { allowPinnedRevision: ep.pinnedRevision !== null },
+    );
+    await harness.commit(async (tx) => {
+      const pubDoc = await tx.doc(PublishedApiDoc);
+      const current = pubDoc.endpoints?.[ep.slug];
+      if (current) {
+        current.callCount += 1;
+        current.lastCalledAt = Date.now();
+      }
+    }, context);
+    return { launched, ref: await getRunRef(launched.id) };
+  };
   return {
     harness,
     auth,
@@ -1622,15 +1709,7 @@ export async function openRuntime(
         }
       }, context);
     },
-    listPublished: async (): Promise<PublishedEndpoint[]> => {
-      const index = (await workspace()).workflowIndex ?? [];
-      const titles = new Map(index.map((item) => [item.id, item.title]));
-      const pubSnapshot = await harness.snapshot(PublishedApiDoc, context);
-      const endpoints = Object.values(pubSnapshot?.endpoints ?? {});
-      return endpoints
-        .map((ep) => toPublicEndpoint(ep, titles.get(ep.workflowId)))
-        .sort((a, b) => b.updatedAt - a.updatedAt);
-    },
+    listPublished: listPublishedEndpoints,
     publishWorkflow: async (input: {
       slug: string;
       workflowId: string;
@@ -1728,82 +1807,216 @@ export async function openRuntime(
       rawSlug: string,
       input: { input: string; requestId?: string; async?: boolean; authorization?: string },
     ): Promise<{ statusCode: 200 | 202; body: PublishedRunResponse }> => {
-      const slug = rawSlug.trim().toLowerCase();
-      if (!SLUG_RE.test(slug)) throw new ApiError(400, 'Некорректный адрес API (slug).');
-      if (typeof input.input !== 'string' || !input.input.trim() || input.input.length > 20000) {
-        throw new ApiError(400, 'Укажите входной текст до 20 000 символов.');
-      }
-      const requestId = input.requestId?.trim() || crypto.randomUUID();
-      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(requestId)) {
-        throw new ApiError(400, 'Некорректный идентификатор запроса (requestId).');
-      }
-      const pubSnapshot = await harness.snapshot(PublishedApiDoc, context);
-      const ep = pubSnapshot?.endpoints?.[slug];
-      if (!ep) throw new ApiError(404, 'Опубликованный endpoint не найден.');
-      if (!ep.enabled) throw new ApiError(503, 'Опубликованный endpoint временно отключён.');
-      if (ep.requireAuth) {
-        const match = input.authorization?.match(/^Bearer\s+(.+)$/i);
-        const token = match?.[1]?.trim() ?? '';
-        if (!token || !verifyBearerToken(token, ep.tokenHash ?? '')) {
-          throw new ApiError(401, 'Требуется корректный Bearer-токен в заголовке Authorization.');
-        }
-      }
-      let targetRevision = ep.pinnedRevision;
-      if (targetRevision === null) {
-        const indexed = (await workspace()).workflowIndex?.find((item) => item.id === ep.workflowId);
-        if (!indexed) throw new ApiError(404, 'Связанный граф не найден.');
-        targetRevision = indexed.revision;
-      }
-      const launched = await startRun(
-        ep.workflowId,
-        targetRevision,
-        input.input,
-        requestId,
-        undefined,
-        undefined,
-        { allowPinnedRevision: ep.pinnedRevision !== null },
-      );
-      await harness.commit(async (tx) => {
-        const pubDoc = await tx.doc(PublishedApiDoc);
-        const current = pubDoc.endpoints?.[slug];
-        if (current) {
-          current.callCount += 1;
-          current.lastCalledAt = Date.now();
-        }
-      }, context);
-      const toResponse = (rawRun: RunState): PublishedRunResponse => {
-        const run = JSON.parse(JSON.stringify(rawRun)) as RunState;
-        return {
-          slug,
-          runId: run.id,
-          workflowId: run.workflowId,
-          revision: run.revision,
-          status: run.status,
-          output: run.output,
-          ...(run.error ? { error: run.error } : {}),
-          ...(run.usage ? { usage: run.usage } : {}),
-          steps: run.steps.map((step) => ({
-            id: step.id,
-            nodeId: step.nodeId,
-            label: step.label,
-            type: step.type,
-            status: step.status,
-            ...(step.iteration !== undefined ? { iteration: step.iteration } : {}),
-            output: step.output,
-            ...(step.error ? { error: step.error } : {}),
-          })),
-        };
-      };
+      const ep = await resolveAuthorizedPublishedEndpoint(rawSlug, input.authorization);
+      const { launched, ref } = await launchPublishedRun(ep, input);
       if (input.async) {
-        return { statusCode: 202, body: toResponse(launched) };
+        return { statusCode: 202, body: formatPublishedRun(ep.slug, launched) };
       }
       if (launched.status === 'completed' || launched.status === 'failed' || launched.status === 'aborted') {
-        return { statusCode: 200, body: toResponse(launched) };
+        return { statusCode: 200, body: formatPublishedRun(ep.slug, launched) };
       }
-      const ref = await getRunRef(launched.id);
       await harness.waitForTask(ref.taskId, context);
       const finalRun = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
-      return { statusCode: 200, body: toResponse(finalRun) };
+      return { statusCode: 200, body: formatPublishedRun(ep.slug, finalRun) };
+    },
+    getPublishedRun: async (
+      rawSlug: string,
+      runId: string,
+      authorization?: string,
+    ): Promise<PublishedRunResponse> => {
+      const ep = await resolveAuthorizedPublishedEndpoint(rawSlug, authorization);
+      const ref = await getRunRef(runId);
+      if (ref.workflowId !== ep.workflowId) {
+        throw new ApiError(404, 'Запуск не найден для этого опубликованного API.');
+      }
+      const run = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+      return formatPublishedRun(ep.slug, run);
+    },
+    streamPublished: async (
+      rawSlug: string,
+      input: { input: string; requestId?: string; authorization?: string },
+    ) => {
+      const ep = await resolveAuthorizedPublishedEndpoint(rawSlug, input.authorization);
+      const { launched, ref } = await launchPublishedRun(ep, input);
+      const watch = (await harness.watchDoc(RunDoc, ref.conversationId, context))!;
+      const initial = formatPublishedRun(ep.slug, watch.value ?? launched);
+      return {
+        slug: ep.slug,
+        initial,
+        watch,
+        format: (rawRun: RunState) => formatPublishedRun(ep.slug, rawRun),
+      };
+    },
+    publishedOpenApiSpec: async (serverOrigin: string): Promise<Record<string, unknown>> => {
+      const endpoints = (await listPublishedEndpoints()).filter((ep) => ep.enabled);
+      const paths: Record<string, unknown> = {};
+      for (const ep of endpoints) {
+        const security = ep.requireAuth ? [{ bearerAuth: [] }] : [];
+        paths[`/api/published/${ep.slug}/run`] = {
+          post: {
+            summary: `Run published workflow "${ep.title}"`,
+            operationId: `run_${ep.slug}`,
+            security,
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/PublishedRunRequest' },
+                },
+              },
+            },
+            responses: {
+              '200': {
+                description: 'Synchronous execution completed',
+                content: {
+                  'application/json': { schema: { $ref: '#/components/schemas/PublishedRunResponse' } },
+                },
+              },
+              '202': {
+                description: 'Asynchronous execution accepted',
+                content: {
+                  'application/json': { schema: { $ref: '#/components/schemas/PublishedRunResponse' } },
+                },
+              },
+              '401': {
+                description: 'Unauthorized (missing or invalid Bearer token)',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+              '409': {
+                description: 'Idempotency conflict on requestId',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+              '422': {
+                description: 'Workflow validation or configuration error',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+            },
+          },
+        };
+        paths[`/api/published/${ep.slug}/stream`] = {
+          post: {
+            summary: `Stream Server-Sent Events for "${ep.title}"`,
+            operationId: `stream_${ep.slug}`,
+            security,
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/PublishedRunRequest' },
+                },
+              },
+            },
+            responses: {
+              '200': {
+                description: 'SSE stream of PublishedRunResponse frames',
+                content: { 'text/event-stream': { schema: { type: 'string' } } },
+              },
+              '401': {
+                description: 'Unauthorized (missing or invalid Bearer token)',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+            },
+          },
+        };
+        paths[`/api/published/${ep.slug}/runs/{runId}`] = {
+          get: {
+            summary: `Get published workflow run status for "${ep.title}"`,
+            operationId: `getRun_${ep.slug}`,
+            security,
+            parameters: [
+              {
+                name: 'runId',
+                in: 'path',
+                required: true,
+                schema: { type: 'string' },
+              },
+            ],
+            responses: {
+              '200': {
+                description: 'Current run state',
+                content: {
+                  'application/json': { schema: { $ref: '#/components/schemas/PublishedRunResponse' } },
+                },
+              },
+              '401': {
+                description: 'Unauthorized (missing or invalid Bearer token)',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+              '404': {
+                description: 'Run not found for this endpoint',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+            },
+          },
+        };
+      }
+      return {
+        openapi: '3.1.0',
+        info: {
+          title: 'Weltsicht Published Workflows API',
+          version: '0.5.0',
+          description: 'Локальный HTTP API опубликованных графов Weltsicht.',
+        },
+        servers: [{ url: serverOrigin }],
+        components: {
+          securitySchemes: {
+            bearerAuth: {
+              type: 'http',
+              scheme: 'bearer',
+            },
+          },
+          schemas: {
+            PublishedRunRequest: {
+              type: 'object',
+              required: ['input'],
+              properties: {
+                input: { type: 'string', maxLength: 20000 },
+                requestId: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,100}$' },
+                async: { type: 'boolean', default: false },
+              },
+            },
+            PublishedRunStepSummary: {
+              type: 'object',
+              required: ['id', 'nodeId', 'label', 'type', 'status', 'output'],
+              properties: {
+                id: { type: 'string' },
+                nodeId: { type: 'string' },
+                label: { type: 'string' },
+                type: { type: 'string' },
+                status: { type: 'string' },
+                iteration: { type: 'integer' },
+                output: { type: 'string' },
+                error: { type: 'string' },
+              },
+            },
+            PublishedRunResponse: {
+              type: 'object',
+              required: ['slug', 'runId', 'workflowId', 'revision', 'status', 'output', 'steps'],
+              properties: {
+                slug: { type: 'string' },
+                runId: { type: 'string' },
+                workflowId: { type: 'string' },
+                revision: { type: 'integer' },
+                status: { type: 'string', enum: ['running', 'waiting', 'completed', 'failed', 'aborted'] },
+                output: { type: 'string' },
+                error: { type: 'string' },
+                steps: {
+                  type: 'array',
+                  items: { $ref: '#/components/schemas/PublishedRunStepSummary' },
+                },
+              },
+            },
+            ErrorResponse: {
+              type: 'object',
+              required: ['error'],
+              properties: {
+                error: { type: 'string' },
+              },
+            },
+          },
+        },
+        paths,
+      };
     },
     start: startRun,
     getEvals: async (workflowId: string): Promise<WorkflowEvalSuite> => {

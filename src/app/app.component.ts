@@ -201,6 +201,7 @@ export class AppComponent {
   readonly publishBusy = signal(false);
   readonly publishError = signal('');
   readonly publishedToken = signal<string | null>(null);
+  readonly publishSnippetMode = signal<'run' | 'stream'>('run');
   readonly currentPublished = computed(
     () => this.publishedEndpoints().find((ep) => ep.workflowId === this.diagram().id) ?? null,
   );
@@ -210,7 +211,9 @@ export class AppComponent {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3001';
     const tokenHint = this.publishedToken() ?? (ep.requireAuth ? '<BEARER_TOKEN>' : '');
     const authHeader = ep.requireAuth ? ` -H "Authorization: Bearer ${tokenHint}"` : '';
-    return `curl -X POST ${origin}/api/published/${ep.slug}/run -H "Content-Type: application/json"${authHeader} -d '{"input":"Привет"}'`;
+    const mode = this.publishSnippetMode();
+    const flag = mode === 'stream' ? '-N ' : '';
+    return `curl ${flag}-X POST ${origin}/api/published/${ep.slug}/${mode} -H "Content-Type: application/json"${authHeader} -d '{"input":"Привет"}'`;
   });
 
   readonly tool = signal<Tool>('select');

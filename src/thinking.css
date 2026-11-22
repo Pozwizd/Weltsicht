@@ -2532,6 +2532,21 @@ app-run-comparison {
   justify-content: space-between;
   gap: 8px;
 }
+.publish-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.publish-mode-row .show-skipped.active {
+  border-color: #6b8f50;
+  background: #233320;
+  color: #dff5b5;
+}
+.publish-mode-row a.show-skipped {
+  margin-left: auto;
+  text-decoration: none;
+}
 .publish-token-head small,
 .publish-status small {
   font-size: 10px;

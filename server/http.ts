@@ -662,6 +662,10 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
       if (url.pathname === '/api/published' && request.method === 'GET') {
         return send(response, 200, await runtime.listPublished());
       }
+      if (url.pathname === '/api/published/openapi.json' && request.method === 'GET') {
+        const origin = `http://${request.headers.host ?? '127.0.0.1:3001'}`;
+        return send(response, 200, await runtime.publishedOpenApiSpec(origin));
+      }
       if (parts[1] === 'published' && parts.length === 3 && request.method === 'PUT') {
         const data = await body(request);
         if (typeof data['workflowId'] !== 'string') {
@@ -690,6 +694,71 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         await readBody(request);
         await runtime.unpublishWorkflow(decodeURIComponent(parts[2]));
         return send(response, 200, { ok: true });
+      }
+      if (parts[1] === 'published' && parts[3] === 'runs' && parts.length === 5 && request.method === 'GET') {
+        const auth =
+          typeof request.headers.authorization === 'string' ? request.headers.authorization : undefined;
+        return send(
+          response,
+          200,
+          await runtime.getPublishedRun(decodeURIComponent(parts[2]), decodeURIComponent(parts[4]), auth),
+        );
+      }
+      if (
+        parts[1] === 'published' &&
+        parts[3] === 'stream' &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        const data = await body(request);
+        if (typeof data['input'] !== 'string') {
+          throw new ApiError(400, 'Укажите входной текст (input).');
+        }
+        if (data['requestId'] !== undefined && typeof data['requestId'] !== 'string') {
+          throw new ApiError(400, 'Некорректный requestId.');
+        }
+        const stream = await runtime.streamPublished(decodeURIComponent(parts[2]), {
+          input: data['input'],
+          ...(typeof data['requestId'] === 'string' ? { requestId: data['requestId'] } : {}),
+          authorization:
+            typeof request.headers.authorization === 'string' ? request.headers.authorization : undefined,
+        });
+        response.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        });
+        const isTerminal = (status: string) =>
+          status === 'completed' || status === 'failed' || status === 'aborted';
+        response.write(`data: ${JSON.stringify(stream.initial)}\n\n`);
+        if (isTerminal(stream.initial.status)) {
+          void stream.watch.stop();
+          response.end();
+          return;
+        }
+        let closed = false;
+        const finish = () => {
+          if (closed) return;
+          closed = true;
+          clearInterval(heartbeat);
+          void stream.watch.stop();
+          if (!response.destroyed) response.end();
+        };
+        const heartbeat = setInterval(() => {
+          if (!response.destroyed) response.write(': keepalive\n\n');
+        }, 15000);
+        response.on('close', finish);
+        stream.watch.start(async (rawRun) => {
+          if (!rawRun || closed || response.destroyed) return;
+          const payload = stream.format(rawRun);
+          if (!response.write(`data: ${JSON.stringify(payload)}\n\n`)) {
+            await Promise.race([once(response, 'drain'), once(response, 'close')]);
+          }
+          if (isTerminal(payload.status)) finish();
+        });
+        void stream.watch.closed.then(finish);
+        return;
       }
       if (parts[1] === 'published' && parts[3] === 'run' && parts.length === 4 && request.method === 'POST') {
         const data = await body(request);
