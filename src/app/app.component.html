@@ -1712,6 +1712,94 @@
                 <pre class="publish-snippet">{{ publishCurlSnippet() }}</pre>
               }
             </section>
+            <section class="inspector-section schedule-panel" aria-label="Расписание запусков">
+              <div class="publish-header">
+                <h2>Расписание запусков</h2>
+                @if (currentSchedules().length) {
+                  <span class="publish-badge">{{ currentSchedules().length }}</span>
+                }
+              </div>
+              <label class="field"
+                >Задача для расписания<input
+                  aria-label="Задача для расписания"
+                  maxlength="500"
+                  placeholder="Ежедневная сводка"
+                  [disabled]="scheduleBusy()"
+                  [value]="scheduleInput()"
+                  (input)="scheduleInput.set(textValue($event))"
+              /></label>
+              <label class="field"
+                >Интервал (мин)<input
+                  type="number"
+                  aria-label="Интервал (мин)"
+                  min="1"
+                  max="10080"
+                  [disabled]="scheduleBusy()"
+                  [value]="scheduleInterval()"
+                  (input)="scheduleInterval.set(numberValue($event))"
+              /></label>
+              @if (scheduleError()) {
+                <p class="schedule-error" role="alert">{{ scheduleError() }}</p>
+              }
+              <button
+                type="button"
+                class="button secondary"
+                [disabled]="scheduleBusy() || !health() || !scheduleInput().trim()"
+                (click)="createSchedule()"
+              >
+                Добавить расписание
+              </button>
+              <div class="schedule-list">
+                @for (sched of currentSchedules(); track sched.id) {
+                  <div class="schedule-item" [attr.data-schedule-id]="sched.id">
+                    <div class="schedule-row">
+                      <strong>{{ sched.input }}</strong>
+                      <small
+                        >{{ sched.enabled ? 'Активно' : 'Пауза' }} · каждые
+                        {{ sched.intervalMinutes }} мин</small
+                      >
+                    </div>
+                    <div class="schedule-meta">
+                      <span>Запусков: {{ sched.runCount }}</span>
+                      @if (sched.lastStatus) {
+                        <span> · {{ statusLabel(sched.lastStatus) }}</span>
+                      }
+                      @if (sched.lastError) {
+                        <div class="schedule-error">{{ sched.lastError }}</div>
+                      }
+                    </div>
+                    <div class="schedule-actions">
+                      <button
+                        type="button"
+                        class="show-skipped"
+                        [disabled]="scheduleBusy()"
+                        (click)="runScheduleNow(sched)"
+                      >
+                        Запустить сейчас
+                      </button>
+                      <button
+                        type="button"
+                        class="show-skipped"
+                        [disabled]="scheduleBusy()"
+                        (click)="toggleSchedule(sched)"
+                      >
+                        {{ sched.enabled ? 'Пауза' : 'Включить' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="show-skipped danger"
+                        [disabled]="scheduleBusy()"
+                        (click)="deleteSchedule(sched.id)"
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                } @empty {
+                  <small class="tool-rules-empty">Периодических запусков пока нет.</small>
+                }
+              </div>
+            </section>
           }
           <div class="inspector-section">
             <h2>Из чего складывается мысль</h2>

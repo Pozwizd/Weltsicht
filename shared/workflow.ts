@@ -273,6 +273,22 @@ export type PublishedRunResponse = {
   usage?: StepUsage;
   steps: PublishedRunStepSummary[];
 };
+export type WorkflowSchedule = {
+  id: string;
+  workflowId: string;
+  title: string;
+  input: string;
+  intervalMinutes: number;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  nextRunAt: number;
+  lastRunAt?: number;
+  lastRunId?: string;
+  lastStatus?: RunStatus;
+  lastError?: string;
+  runCount: number;
+};
 export type ProviderAuthMethod = 'none' | 'api_key' | 'chatgpt' | 'oauth';
 export type ProviderSummary = {
   id: string;

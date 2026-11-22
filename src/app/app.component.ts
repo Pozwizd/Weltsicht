@@ -48,6 +48,7 @@ import {
   ToolPolicyRule,
   WorkflowDiff,
   WorkflowRevisionSnapshot,
+  WorkflowSchedule,
   WORLD_H,
   WORLD_W,
 } from './diagram.model';
@@ -207,6 +208,14 @@ export class AppComponent {
   readonly publishError = signal('');
   readonly publishedToken = signal<string | null>(null);
   readonly publishSnippetMode = signal<'run' | 'stream'>('run');
+  readonly schedules = signal<WorkflowSchedule[]>([]);
+  readonly scheduleInput = signal('');
+  readonly scheduleInterval = signal(60);
+  readonly scheduleBusy = signal(false);
+  readonly scheduleError = signal('');
+  readonly currentSchedules = computed(() =>
+    this.schedules().filter((item) => item.workflowId === this.diagram().id),
+  );
   readonly currentPublished = computed(
     () => this.publishedEndpoints().find((ep) => ep.workflowId === this.diagram().id) ?? null,
   );
@@ -1683,6 +1692,7 @@ export class AppComponent {
     await this.runStore.refreshRuntime();
     void this.sessionStore.refreshSessions();
     void this.loadPublished();
+    void this.loadSchedules();
     if (this.revision() > 0) void this.loadRevisions(this.diagram().id);
   }
 
@@ -1705,6 +1715,7 @@ export class AppComponent {
       const current = id === this.diagram().id;
       await this.runStore.deleteWorkflow(id);
       this.publishedEndpoints.update((all) => all.filter((ep) => ep.workflowId !== id));
+      this.schedules.update((all) => all.filter((item) => item.workflowId !== id));
       if (current) {
         this.revisions.set([]);
         this.selectedRevision.set(null);
@@ -1901,6 +1912,92 @@ export class AppComponent {
       this.notify(`${label} скопирован в буфер обмена.`);
     } catch {
       this.notify(`Не удалось скопировать ${label.toLowerCase()}.`);
+    }
+  }
+
+  async loadSchedules(): Promise<void> {
+    try {
+      this.schedules.set(await runtimeApi.schedules());
+    } catch {
+      // Ignore transient schedule fetch error when offline.
+    }
+  }
+
+  async createSchedule(): Promise<void> {
+    const input = this.scheduleInput().trim();
+    const intervalMinutes = Math.round(this.scheduleInterval());
+    if (!input || this.scheduleBusy()) return;
+    this.scheduleBusy.set(true);
+    this.scheduleError.set('');
+    try {
+      const created = await runtimeApi.createSchedule({
+        workflowId: this.diagram().id,
+        input,
+        intervalMinutes,
+      });
+      this.schedules.update((all) => [created, ...all.filter((item) => item.id !== created.id)]);
+      this.scheduleInput.set('');
+      this.notify(`Расписание добавлено (каждые ${created.intervalMinutes} мин).`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось создать расписание.';
+      this.scheduleError.set(message);
+      this.notify(message);
+    } finally {
+      this.scheduleBusy.set(false);
+    }
+  }
+
+  async toggleSchedule(item: WorkflowSchedule): Promise<void> {
+    this.scheduleBusy.set(true);
+    this.scheduleError.set('');
+    try {
+      const updated = await runtimeApi.updateSchedule(item.id, {
+        workflowId: item.workflowId,
+        input: item.input,
+        intervalMinutes: item.intervalMinutes,
+        enabled: !item.enabled,
+      });
+      this.schedules.update((all) => [updated, ...all.filter((s) => s.id !== updated.id)]);
+      this.notify(updated.enabled ? 'Расписание включено.' : 'Расписание приостановлено.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось обновить расписание.';
+      this.scheduleError.set(message);
+      this.notify(message);
+    } finally {
+      this.scheduleBusy.set(false);
+    }
+  }
+
+  async runScheduleNow(item: WorkflowSchedule): Promise<void> {
+    this.scheduleBusy.set(true);
+    this.scheduleError.set('');
+    try {
+      const res = await runtimeApi.runScheduleNow(item.id);
+      this.schedules.update((all) => [res.schedule, ...all.filter((s) => s.id !== res.schedule.id)]);
+      void this.runStore.refreshRuns();
+      this.notify(`Запуск по расписанию завершён: ${this.statusLabel(res.run.status)}.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось запустить по расписанию.';
+      this.scheduleError.set(message);
+      this.notify(message);
+    } finally {
+      this.scheduleBusy.set(false);
+    }
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    this.scheduleBusy.set(true);
+    this.scheduleError.set('');
+    try {
+      await runtimeApi.deleteSchedule(id);
+      this.schedules.update((all) => all.filter((item) => item.id !== id));
+      this.notify('Расписание удалено.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось удалить расписание.';
+      this.scheduleError.set(message);
+      this.notify(message);
+    } finally {
+      this.scheduleBusy.set(false);
     }
   }
 

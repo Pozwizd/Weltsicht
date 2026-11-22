@@ -18,6 +18,7 @@ import type {
   WorkspaceExtensionStatus,
   WorkflowEvalSuite,
   WorkflowRevisionSnapshot,
+  WorkflowSchedule,
 } from '../../shared/workflow';
 import type { HarnessBundle } from '../../shared/pi-export';
 import type {
@@ -123,6 +124,36 @@ export const runtimeApi = {
     }),
   unpublishWorkflow: (slug: string) =>
     api<{ ok: boolean }>(`/published/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
+  schedules: (workflowId?: string) =>
+    api<WorkflowSchedule[]>(
+      workflowId ? `/schedules?workflowId=${encodeURIComponent(workflowId)}` : '/schedules',
+    ),
+  createSchedule: (payload: {
+    workflowId: string;
+    input: string;
+    intervalMinutes: number;
+    enabled?: boolean;
+  }) =>
+    api<WorkflowSchedule>('/schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSchedule: (
+    id: string,
+    payload: { workflowId: string; input: string; intervalMinutes: number; enabled?: boolean },
+  ) =>
+    api<WorkflowSchedule>(`/schedules/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteSchedule: (id: string) =>
+    api<{ ok: boolean }>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runScheduleNow: (id: string) =>
+    api<{ schedule: WorkflowSchedule; run: RunState }>(`/schedules/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(60000),
+      body: '{}',
+    }),
   deleteWorkflow: (id: string) => api(`/workflows/${id}`, { method: 'DELETE' }),
   draft: (prompt: string, provider?: string, model?: string) =>
     api<Diagram>('/workflows/draft', {

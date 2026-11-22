@@ -806,6 +806,63 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         });
         return send(response, res.statusCode, res.body);
       }
+      if (url.pathname === '/api/schedules') {
+        if (request.method === 'GET') {
+          const wfId = url.searchParams.get('workflowId')?.trim() || undefined;
+          return send(response, 200, await runtime.listSchedules(wfId));
+        }
+        if (request.method === 'POST') {
+          const data = await body(request);
+          if (typeof data['workflowId'] !== 'string' || typeof data['input'] !== 'string') {
+            throw new ApiError(400, 'Укажите workflowId и входную задачу (input).');
+          }
+          if (typeof data['intervalMinutes'] !== 'number') {
+            throw new ApiError(400, 'Укажите числовой интервал (intervalMinutes).');
+          }
+          return send(
+            response,
+            201,
+            await runtime.saveSchedule({
+              workflowId: data['workflowId'],
+              input: data['input'],
+              intervalMinutes: data['intervalMinutes'],
+              ...(typeof data['enabled'] === 'boolean' ? { enabled: data['enabled'] } : {}),
+            }),
+          );
+        }
+      }
+      if (parts[1] === 'schedules' && parts.length === 3) {
+        const scheduleId = decodeURIComponent(parts[2]);
+        if (request.method === 'PUT') {
+          const data = await body(request);
+          if (typeof data['workflowId'] !== 'string' || typeof data['input'] !== 'string') {
+            throw new ApiError(400, 'Укажите workflowId и входную задачу (input).');
+          }
+          if (typeof data['intervalMinutes'] !== 'number') {
+            throw new ApiError(400, 'Укажите числовой интервал (intervalMinutes).');
+          }
+          return send(
+            response,
+            200,
+            await runtime.saveSchedule({
+              id: scheduleId,
+              workflowId: data['workflowId'],
+              input: data['input'],
+              intervalMinutes: data['intervalMinutes'],
+              ...(typeof data['enabled'] === 'boolean' ? { enabled: data['enabled'] } : {}),
+            }),
+          );
+        }
+        if (request.method === 'DELETE') {
+          await readBody(request);
+          await runtime.deleteSchedule(scheduleId);
+          return send(response, 200, { ok: true });
+        }
+      }
+      if (parts[1] === 'schedules' && parts[3] === 'run' && parts.length === 4 && request.method === 'POST') {
+        await emptyPostBody(request);
+        return send(response, 200, await runtime.triggerSchedule(decodeURIComponent(parts[2])));
+      }
       throw new ApiError(404, 'API-маршрут не найден.');
     } catch (error) {
       if (response.headersSent) {

@@ -13,6 +13,15 @@ npm start
 
 Откройте [http://127.0.0.1:4200](http://127.0.0.1:4200). Команда `npm start` поднимает Angular-интерфейс и локальный runtime-сервер (`127.0.0.1:3001`, проксируемый через `/api`).
 
+Для автономного production/self-hosted запуска в одном процессе:
+
+```powershell
+npm run build
+npm run serve
+```
+
+Сервер автоматически определяет собранный фронтенд в `dist/weltsicht/browser` (или каталог `WELTSICHT_STATIC_DIR`) и отдаёт UI и `/api` на `http://127.0.0.1:3001`.
+
 Для быстрого старта без API-ключа выберите **«Попробовать без модели»** (или **«Структуры → Две точки зрения → общий вывод»** / **«Граф-компрессор контекста»**). Эти структуры исполняют настоящие задачи Pi Durable в SQLite без вызова внешних моделей.
 
 ## Провайдеры, подписки OAuth и API-ключи
@@ -74,10 +83,10 @@ npm run cli -- run template:perspectives --input "Разобрать архит�
 
 Готовые примеры находятся в каталоге [examples/](examples/README.md).
 
-## История версий и публикация HTTP API
+## История версий, Published HTTP API v2, MCP-менеджер и расписания
 
-- **История ревизий и откат (M4-1):** каждое сохранение графа записывает снимок в `WorkflowHistoryDoc` (хранятся последние 30 версий). При снятом выделении на холсте панель **«История версий»** показывает структурный diff (`diffWorkflows`: добавленные/удалённые/изменённые узлы и связи) относительно текущего холста и позволяет откатиться к любой версии в один клик с созданием новой ревизии и optimistic-блокировкой (`expectedRevision`). Маршруты: `GET /api/workflows/:id/revisions`, `POST /api/workflows/:id/revisions/:rev/restore`.
-- **Публикация графов как HTTP API (M4-2):** любой сохранённый граф без узлов `approval` с неограниченным таймаутом (`seconds: 0`) можно опубликовать через панель **«HTTP API графа»** или `PUT /api/published/:slug` с опциональной фиксацией `pinnedRevision` и SHA-256 хешированным Bearer-токеном (открытый токен возвращается ровно один раз при выпуске/ротации и никогда не раскрывается через `GET /api/published`). Поддерживаются синхронный (`200`), асинхронный (`async: true`, `202`) и идемпотентный (`requestId`) режимы:
+- **История ревизий и откат (`WorkflowHistoryDoc`):** каждое сохранение графа записывает снимок в `WorkflowHistoryDoc` (до 30 версий). При снятом выделении на холсте панель **«История версий»** показывает структурный diff (`diffWorkflows`) и позволяет откатиться к любой версии в один клик (`expectedRevision`). Маршруты: `GET /api/workflows/:id/revisions`, `POST /api/workflows/:id/revisions/:rev/restore`.
+- **Публикация графов как HTTP API v2 (`PublishedApiDoc`):** сохранённые графы (без узлов `approval` с `seconds: 0`) публикуются через панель **«HTTP API графа»** или `PUT /api/published/:slug` с опциональной фиксацией `pinnedRevision` и SHA-256 хешированным Bearer-токеном. Доступны синхронный (`POST /api/published/:slug/run`), асинхронный (`async: true` → `GET /api/published/:slug/runs/:runId`), потоковый SSE (`POST /api/published/:slug/stream`) и машиночитаемая схема `GET /api/published/openapi.json` (`OpenAPI 3.1.0`):
 
 ```bash
 curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
@@ -86,6 +95,9 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
   -d '{"input":"Разобрать задачу","requestId":"req-1"}'
 ```
 
+- **Визуальный менеджер MCP-серверов (`PUT/DELETE /api/mcp/:name`):** кнопка **«Настроить MCP»** открывает lazy-диалог управления Streamable HTTP MCP-серверами с маскированным вводом заголовков авторизации и хранением только в `${database}.mcp.json` (без раскрытия секретов в `GET /api/mcp`).
+- **Периодические расписания (`ScheduleDoc`):** панель **«Расписание запусков»** и API `/api/schedules` позволяют настраивать периодическое выполнение графов с заданным интервалом (`1..10080` мин), ставить расписания на паузу, запускать немедленно (`POST /api/schedules/:id/run`) и отслеживать историю запусков.
+
 ## Проверки и структура репозитория
 
 ```powershell
@@ -93,12 +105,12 @@ npm run format
 npm run check
 npm run test:runtime
 npm run test:e2e
-npx ng build
+npm run build
 ```
 
 - `shared/`: `workflow.ts`, `node-registry.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`.
-- `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `sessions.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `http.ts`, `cli.ts`.
-- `src/app/`: редактор холста и lazy-панели на `@defer` (`providers-auth`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
+- `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `sessions.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `http.ts` (API + статика SPA), `cli.ts`.
+- `src/app/`: редактор холста и lazy-панели на `@defer` (`providers-auth`, `mcp-manager`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
 - `examples/`: переносимый пакет [examples/verify-fix.harness.json](examples/verify-fix.harness.json) и расширение [examples/extensions/project-info.mjs](examples/extensions/project-info.mjs).
 
 ## Лицензия и участие

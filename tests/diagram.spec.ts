@@ -420,3 +420,39 @@ test('configures, tests connection, and removes an MCP server from the visual MC
     mcpServer.closeAllConnections();
   }
 });
+
+test('creates a workflow schedule, triggers it manually, persists across reload, and deletes it', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать без модели', exact: true }).click();
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+
+  await page.locator('.canvas').click({ position: { x: 20, y: 20 } });
+  const schedulePanel = page.getByLabel('Расписание запусков');
+  await expect(schedulePanel).toBeVisible();
+
+  await schedulePanel.getByRole('textbox', { name: 'Задача для расписания' }).fill('Плановый аудит');
+  await schedulePanel.getByRole('spinbutton', { name: 'Интервал (мин)' }).fill('15');
+  await schedulePanel.getByRole('button', { name: 'Добавить расписание', exact: true }).click();
+
+  const item = schedulePanel.locator('.schedule-item');
+  await expect(item).toHaveCount(1);
+  await expect(item).toContainText('Плановый аудит');
+  await expect(item).toContainText('Активно · каждые 15 мин');
+
+  await item.getByRole('button', { name: 'Запустить сейчас', exact: true }).click();
+  await expect(item).toContainText('Запусков: 1');
+  await expect(item).toContainText('Завершён');
+
+  await page.reload();
+  await page.locator('.canvas').click({ position: { x: 20, y: 20 } });
+  const reloadedItem = page.getByLabel('Расписание запусков').locator('.schedule-item');
+  await expect(reloadedItem).toHaveCount(1);
+  await expect(reloadedItem).toContainText('Запусков: 1');
+
+  await reloadedItem.getByRole('button', { name: 'Удалить', exact: true }).click();
+  await expect(reloadedItem).toHaveCount(0);
+});

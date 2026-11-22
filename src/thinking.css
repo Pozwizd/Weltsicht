@@ -2575,6 +2575,50 @@ app-run-comparison {
   white-space: pre-wrap;
   word-break: break-all;
 }
+.schedule-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.schedule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.schedule-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid #2e3e29;
+  border-radius: 6px;
+  background: #131b14;
+  font-size: 11px;
+}
+.schedule-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.schedule-row small,
+.schedule-meta {
+  font-size: 10px;
+  color: #9bb38b;
+}
+.schedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.schedule-actions .show-skipped.danger {
+  border-color: #6b3842;
+  color: #f2b4bc;
+}
+.schedule-error {
+  margin: 0;
+  color: #efb0b8;
+  font-size: 11px;
+}
 .providers-connect {
   display: flex;
   gap: 7px;
