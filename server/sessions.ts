@@ -1,0 +1,1227 @@
+import { realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { awaitWithContext, BACKGROUND_CONTEXT, withoutAbortSignal } from '@earendil-works/chord/context';
+import type { Context } from '@earendil-works/chord/context';
+import type { Message, TextContent } from '@earendil-works/pi-ai';
+import type { Models } from '@earendil-works/pi-ai/models';
+import {
+  AssistantEntry,
+  CompactionEntry,
+  CompactionTask,
+  configure,
+  DEFAULT_COMPACTION_POLICY,
+  defineDoc,
+  defineDocFamily,
+  defineExtension,
+  hook,
+  ResetEntry,
+  SystemEntry,
+  ToolResultEntry,
+  ToolTask,
+  UserEntry,
+} from '@earendil-works/pi-durable';
+import type {
+  CompactionPolicy,
+  CompactionSettings,
+  ContextEdit,
+  Conversation,
+  ConversationId,
+  ConversationView,
+  EntryDraft,
+  EntryId,
+  EntryRecord,
+  Harness,
+  JsonObject,
+  LiveState,
+  Registry,
+  SessionDocToken,
+  TaskId,
+  ToolRegistration,
+  UsageState,
+  WatchEnd,
+} from '@earendil-works/pi-durable';
+import { createCodingTools, createPowerShellTool } from '@earendil-works/pi-durable/tools';
+import type {
+  CompactionStrategy,
+  PendingToolApproval,
+  SessionActiveTool,
+  SessionContextView,
+  SessionEntryView,
+  SessionEventSnapshot,
+  SessionJson,
+  SessionState,
+  ToolPolicy,
+} from '../shared/session.js';
+import { isValidProviderId } from '../shared/workflow.js';
+import type { NodeConfig, StepUsage } from '../shared/workflow.js';
+import { ApiError } from './errors.js';
+
+const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
+const MUTATING_TOOLS = new Set(['write', 'edit', 'bash', 'powershell']);
+const PATH_TOOLS = new Set(['read', 'write', 'edit']);
+
+export type SessionCtxState = {
+  sessionId: string;
+  cwd: string;
+  toolPolicy: ToolPolicy;
+  compactionStrategy: CompactionStrategy;
+};
+
+export const SessionDoc = defineDocFamily<SessionState, string>({
+  kind: 'weltsicht.session',
+  version: 1,
+  scope: 'session',
+  family: true,
+  initial: (id) => ({
+    id,
+    conversationId: 0,
+    title: 'Новая сессия',
+    workflowId: '',
+    cwd: '',
+    provider: 'openai',
+    model: 'gpt-6-sol',
+    thinkingLevel: 'off',
+    instructions: '',
+    tools: [],
+    toolPolicy: 'confirm',
+    compactionStrategy: 'default',
+    runIds: [],
+    pendingTool: null,
+    createdAt: 0,
+    updatedAt: 0,
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 20,
+});
+
+export const SessionCtxDoc = defineDoc<SessionCtxState>({
+  kind: 'weltsicht.session-ctx',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({
+    sessionId: '',
+    cwd: '',
+    toolPolicy: 'confirm',
+    compactionStrategy: 'default',
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
+});
+
+export type ToolDecisionPayload = {
+  decision: 'allow' | 'allow_session' | 'deny';
+  args?: Record<string, SessionJson>;
+  reason?: string;
+};
+
+export type ApprovalGate = {
+  wait(approvalId: string): Promise<ToolDecisionPayload>;
+  resolve(approvalId: string, payload: ToolDecisionPayload): boolean;
+  rejectAll(reason: string): void;
+};
+
+export function createApprovalGate(): ApprovalGate {
+  const waiters = new Map<
+    string,
+    { resolve: (value: ToolDecisionPayload) => void; reject: (error: Error) => void }
+  >();
+  return {
+    wait: (approvalId) =>
+      new Promise<ToolDecisionPayload>((resolvePromise, rejectPromise) => {
+        waiters.set(approvalId, { resolve: resolvePromise, reject: rejectPromise });
+      }),
+    resolve: (approvalId, payload) => {
+      const waiter = waiters.get(approvalId);
+      if (!waiter) return false;
+      waiters.delete(approvalId);
+      waiter.resolve(payload);
+      return true;
+    },
+    rejectAll: (reason) => {
+      for (const [id, waiter] of waiters) {
+        waiters.delete(id);
+        waiter.reject(new Error(reason));
+      }
+    },
+  };
+}
+
+function isRelativeEscape(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+export async function assertInsideCwd(cwd: string, rawPath: string): Promise<string | null> {
+  if (!cwd.trim() || typeof rawPath !== 'string' || !rawPath.trim()) return null;
+  const root = await realpath(resolve(cwd)).catch(() => null);
+  if (!root) return null;
+  const candidate = resolve(root, rawPath);
+  if (isRelativeEscape(root, candidate)) return null;
+
+  let probe = candidate;
+  while (true) {
+    const resolvedProbe = await realpath(probe).catch(() => null);
+    if (resolvedProbe) {
+      if (isRelativeEscape(root, resolvedProbe)) return null;
+      break;
+    }
+    const parent = dirname(probe);
+    if (parent === probe) return null;
+    probe = parent;
+  }
+  return candidate;
+}
+
+function messageText(message: Message): string {
+  if (message.role === 'system') {
+    if (typeof message.content === 'string') return message.content;
+    return message.content.map((part) => part.text).join('\n');
+  }
+  if (message.role === 'user') {
+    if (typeof message.content === 'string') return message.content;
+    return message.content
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n');
+  }
+  if (message.role === 'assistant') {
+    const parts: string[] = [];
+    for (const part of message.content) {
+      if (part.type === 'text' && part.text) parts.push(part.text);
+      else if (part.type === 'toolCall') parts.push(`[tool_call: ${part.name}]`);
+    }
+    return parts.join('\n');
+  }
+  return message.content
+    .filter((part) => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n');
+}
+
+function collectFilesFromMessages(messages: readonly Message[]): { read: string[]; modified: string[] } {
+  const read = new Set<string>();
+  const modified = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== 'assistant') continue;
+    for (const part of message.content) {
+      if (part.type !== 'toolCall') continue;
+      const target = part.arguments['path'];
+      if (typeof target !== 'string' || !target.trim()) continue;
+      if (part.name === 'read') read.add(target.trim());
+      if (part.name === 'write' || part.name === 'edit') modified.add(target.trim());
+    }
+  }
+  return { read: [...read], modified: [...modified] };
+}
+
+export function buildCompactionSummary(
+  strategy: CompactionStrategy,
+  messages: readonly Message[],
+  instructions?: string,
+): string {
+  const files = collectFilesFromMessages(messages);
+  const filesBlock = [
+    files.read.length ? `Прочитаны: ${files.read.join(', ')}` : '',
+    files.modified.length ? `Изменены: ${files.modified.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (strategy === 'prune_tools') {
+    const lines: string[] = ['[Сжатие: prune_tools]'];
+    for (const msg of messages) {
+      if (msg.role === 'system') continue;
+      const text = messageText(msg).trim();
+      if (!text) continue;
+      if (msg.role === 'toolResult') {
+        lines.push(
+          text.length > 200
+            ? `toolResult(${msg.toolName}): [tool output pruned: ${text.length} chars]`
+            : `toolResult(${msg.toolName}): ${text}`,
+        );
+      } else {
+        lines.push(`${msg.role}: ${text.slice(0, 800)}`);
+      }
+    }
+    if (filesBlock) lines.push(filesBlock);
+    if (instructions?.trim()) lines.push(`Указания: ${instructions.trim()}`);
+    return lines.join('\n');
+  }
+
+  if (strategy === 'structured_memory') {
+    const goals: string[] = [];
+    const results: string[] = [];
+    for (const msg of messages) {
+      if (msg.role === 'user') {
+        const text = messageText(msg).trim();
+        if (text) goals.push(`- ${text.slice(0, 600)}`);
+      } else if (msg.role === 'assistant') {
+        const text = msg.content
+          .filter((part): part is TextContent => part.type === 'text' && Boolean(part.text.trim()))
+          .map((part) => part.text.trim())
+          .join(' ')
+          .trim();
+        if (text) results.push(`- ${text.slice(0, 600)}`);
+      } else if (msg.role === 'toolResult' && msg.isError) {
+        const err = messageText(msg).trim();
+        if (err) results.push(`- Ошибка ${msg.toolName}: ${err.slice(0, 300)}`);
+      }
+    }
+    const sections = [
+      '## Цели и ограничения',
+      goals.slice(-6).join('\n') || '- Нет явных пользовательских целей.',
+      '## Прочитанные и изменённые файлы',
+      filesBlock || '- Файлы не затрагивались.',
+      '## Ключевые результаты',
+      results.slice(-8).join('\n') || '- Промежуточных итогов нет.',
+    ];
+    if (instructions?.trim()) sections.push('## Дополнительные указания', instructions.trim());
+    return sections.join('\n\n');
+  }
+
+  const lines: string[] = ['[Сводка сессии]'];
+  for (const msg of messages) {
+    if (msg.role === 'system') continue;
+    const text = messageText(msg).trim();
+    if (text) lines.push(`${msg.role}: ${text.slice(0, 500)}`);
+  }
+  if (filesBlock) lines.push(filesBlock);
+  if (instructions?.trim()) lines.push(`Указания: ${instructions.trim()}`);
+  return lines.join('\n');
+}
+
+export function createCodingExtension() {
+  const coding = createCodingTools();
+  const extraTools: ToolRegistration[] =
+    process.platform === 'win32' ? [createPowerShellTool() as unknown as ToolRegistration] : [];
+  return defineExtension({
+    name: 'weltsicht-coding',
+    tools: [...(coding.tools ?? []), ...extraTools],
+  });
+}
+
+export function createHarnessHooksExtension(harnessRef: { current?: Harness }, gate: ApprovalGate) {
+  return defineExtension({
+    name: 'weltsicht-harness-hooks',
+    hooks: [
+      hook(ToolTask, {
+        beforeTool: async (call, api, context) => {
+          if (!CODING_TOOLS.has(call.name)) return undefined;
+          const ctxDoc = await api.snapshot(SessionCtxDoc, api.conversationId, context);
+          if (!ctxDoc?.cwd) return { block: 'Рабочий каталог (cwd) сессии не задан.' };
+
+          if (PATH_TOOLS.has(call.name)) {
+            const rawPath = call.arguments['path'];
+            if (typeof rawPath !== 'string' || !(await assertInsideCwd(ctxDoc.cwd, rawPath)))
+              return { block: `Путь выходит за пределы рабочего каталога сессии (${ctxDoc.cwd}).` };
+          }
+
+          const sessionDoc = ctxDoc.sessionId
+            ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
+            : undefined;
+          const policy: ToolPolicy =
+            sessionDoc && sessionDoc.conversationId === Number(api.conversationId)
+              ? sessionDoc.toolPolicy
+              : ctxDoc.toolPolicy;
+
+          if (!MUTATING_TOOLS.has(call.name) || policy !== 'confirm') return undefined;
+          const harness = harnessRef.current;
+          if (!harness || !ctxDoc.sessionId || sessionDoc?.conversationId !== Number(api.conversationId)) {
+            return { block: 'Ожидает подтверждения пользователя (активная сессия недоступна).' };
+          }
+
+          const approvalId = crypto.randomUUID();
+          const pending: PendingToolApproval = {
+            id: approvalId,
+            callId: call.id,
+            toolName: call.name,
+            args: structuredClone(call.arguments) as Record<string, SessionJson>,
+            createdAt: Date.now(),
+          };
+          await harness.commit(async (tx) => {
+            const doc = await tx.doc(SessionDoc, ctxDoc.sessionId, ctxDoc.sessionId);
+            doc.pendingTool = pending;
+            doc.updatedAt = Date.now();
+          }, context);
+
+          try {
+            const payload = await awaitWithContext(gate.wait(approvalId), context);
+            if (payload.decision === 'deny') {
+              return { block: payload.reason?.trim() || 'Вызов инструмента отклонён пользователем.' };
+            }
+            if (payload.args) {
+              if (PATH_TOOLS.has(call.name)) {
+                const editedPath = payload.args['path'];
+                if (typeof editedPath !== 'string' || !(await assertInsideCwd(ctxDoc.cwd, editedPath))) {
+                  return { block: `Изменённый путь выходит за пределы рабочего каталога (${ctxDoc.cwd}).` };
+                }
+              }
+              return { arguments: payload.args as JsonObject };
+            }
+            return undefined;
+          } catch {
+            return { block: 'Выполнение инструмента отменено.' };
+          } finally {
+            await harness
+              .commit(async (tx) => {
+                const doc = await tx.doc(SessionDoc, ctxDoc.sessionId, ctxDoc.sessionId);
+                if (doc.pendingTool?.id === approvalId) {
+                  doc.pendingTool = null;
+                  doc.updatedAt = Date.now();
+                }
+              }, withoutAbortSignal(context))
+              .catch(() => undefined);
+          }
+        },
+      }),
+      hook(CompactionTask, {
+        beforeCompact: async (compaction, api, context) => {
+          const ctxDoc = await api.snapshot(SessionCtxDoc, api.conversationId, context);
+          const sessionDoc = ctxDoc?.sessionId
+            ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
+            : undefined;
+          const strategy =
+            sessionDoc && sessionDoc.conversationId === Number(api.conversationId)
+              ? sessionDoc.compactionStrategy
+              : (ctxDoc?.compactionStrategy ?? 'default');
+          if (strategy === 'default') return undefined;
+          return { summary: buildCompactionSummary(strategy, compaction.messages, compaction.instructions) };
+        },
+      }),
+    ],
+  });
+}
+
+function estimateTokens(text: string): number {
+  return text ? Math.max(1, Math.ceil(text.length / 4)) : 0;
+}
+
+function entryToView(entry: EntryRecord, inContext: boolean, edited: boolean): SessionEntryView {
+  const id = Number(entry.id);
+  if (CompactionEntry.is(entry) || entry.kind === 'weltsicht.compaction') {
+    const msg = entry.model?.[0];
+    const text = msg ? messageText(msg) : '';
+    return {
+      id,
+      kind: entry.kind,
+      role: 'compaction',
+      text,
+      estimatedTokens: estimateTokens(text),
+      inContext,
+      edited,
+    };
+  }
+  if (ResetEntry.is(entry)) {
+    const msg = entry.model?.[0];
+    const text = msg ? messageText(msg) : '';
+    return {
+      id,
+      kind: entry.kind,
+      role: 'reset',
+      text,
+      estimatedTokens: estimateTokens(text),
+      inContext,
+      edited,
+    };
+  }
+  if (SystemEntry.is(entry)) {
+    const msg = entry.model?.[0];
+    const text = msg ? messageText(msg) : '';
+    return {
+      id,
+      kind: entry.kind,
+      role: 'system',
+      text,
+      estimatedTokens: estimateTokens(text),
+      inContext,
+      edited,
+    };
+  }
+  if (UserEntry.is(entry) || entry.model?.[0]?.role === 'user') {
+    const msg = entry.model?.[0];
+    const text = msg ? messageText(msg) : '';
+    return {
+      id,
+      kind: entry.kind,
+      role: 'user',
+      text,
+      estimatedTokens: estimateTokens(text),
+      inContext,
+      edited,
+    };
+  }
+  if (AssistantEntry.is(entry) || entry.model?.[0]?.role === 'assistant') {
+    const msg = entry.model?.[0];
+    if (msg?.role === 'assistant') {
+      const text = msg.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('\n');
+      const toolCalls = msg.content
+        .filter((part) => part.type === 'toolCall')
+        .map((part) => ({ id: part.id, name: part.name, args: JSON.stringify(part.arguments ?? {}) }));
+      return {
+        id,
+        kind: entry.kind,
+        role: 'assistant',
+        text,
+        ...(toolCalls.length ? { toolCalls } : {}),
+        estimatedTokens: estimateTokens(text + toolCalls.map((call) => call.name + call.args).join('')),
+        inContext,
+        edited,
+      };
+    }
+  }
+  if (ToolResultEntry.is(entry) || entry.model?.[0]?.role === 'toolResult') {
+    const msg = entry.model?.[0];
+    const text = msg ? messageText(msg) : '';
+    const toolName = msg?.role === 'toolResult' ? msg.toolName : undefined;
+    return {
+      id,
+      kind: entry.kind,
+      role: 'toolResult',
+      text,
+      ...(toolName ? { toolName } : {}),
+      estimatedTokens: estimateTokens(text),
+      inContext,
+      edited,
+    };
+  }
+  return {
+    id,
+    kind: entry.kind,
+    role: 'other',
+    text: '',
+    estimatedTokens: 0,
+    inContext,
+    edited,
+  };
+}
+
+function sumConversationUsage(usageDoc: UsageState | undefined): StepUsage {
+  const totals: StepUsage = { input: 0, output: 0, reasoning: 0, totalTokens: 0, costTotal: 0 };
+  if (!usageDoc) return totals;
+  for (const bucket of [usageDoc.models, usageDoc.tools]) {
+    for (const item of Object.values(bucket ?? {})) {
+      totals.input += item.input ?? 0;
+      totals.output += item.output ?? 0;
+      totals.reasoning += item.reasoning ?? 0;
+      totals.totalTokens += item.totalTokens ?? 0;
+      totals.costTotal = Number((totals.costTotal + (item.cost?.total ?? 0)).toFixed(6));
+    }
+  }
+  return totals;
+}
+
+function resolveCompactionPolicy(
+  settings: CompactionSettings | undefined,
+  provider: string,
+  modelId: string,
+): CompactionPolicy {
+  const override = settings?.modelOverrides?.[`${provider}/${modelId}`];
+  return {
+    enabled: override?.enabled ?? settings?.enabled ?? DEFAULT_COMPACTION_POLICY.enabled,
+    reserveTokens:
+      override?.reserveTokens ?? settings?.reserveTokens ?? DEFAULT_COMPACTION_POLICY.reserveTokens,
+    keepRecentTokens:
+      override?.keepRecentTokens ?? settings?.keepRecentTokens ?? DEFAULT_COMPACTION_POLICY.keepRecentTokens,
+    backgroundTokens:
+      override?.backgroundTokens ?? settings?.backgroundTokens ?? DEFAULT_COMPACTION_POLICY.backgroundTokens,
+  };
+}
+
+function snapshotFromView(session: SessionState, view: ConversationView | undefined): SessionEventSnapshot {
+  const live = view?.docs['pi.live'] as LiveState | undefined;
+  const usageDoc = view?.docs['pi.usage'] as UsageState | undefined;
+  const partialMessage = live?.generation?.message;
+  const streamingText =
+    partialMessage?.role === 'assistant'
+      ? partialMessage.content
+          .filter((part) => part.type === 'text')
+          .map((part) => part.text)
+          .join('\n')
+      : '';
+  const activeTools: SessionActiveTool[] = (live?.tools ?? []).map((slot) => ({
+    id: slot.callId,
+    name: slot.name,
+    status: slot.status,
+    output: slot.output ?? '',
+  }));
+  const editedTargets = new Set<number>();
+  for (const entry of view?.entries ?? []) {
+    for (const edit of entry.edits ?? []) editedTargets.add(Number(edit.target));
+  }
+  const entries = (view?.entries ?? []).map((entry) =>
+    entryToView(entry, true, editedTargets.has(Number(entry.id))),
+  );
+  return {
+    session: structuredClone(session),
+    busy: Boolean(live?.run),
+    streamingText,
+    activeTools,
+    usage: sumConversationUsage(usageDoc),
+    entries,
+    compactionRunning: Boolean(live?.compactions?.length),
+  };
+}
+
+export function createSessionManager<TWorkspace extends JsonObject & { sessionIndex?: string[] }>(deps: {
+  harness: Harness;
+  models: Models;
+  registry: Registry;
+  workspaceDoc: SessionDocToken<TWorkspace>;
+  approvalGate: ApprovalGate;
+  compactionSettings?: CompactionSettings;
+  context?: Context;
+}) {
+  const ctx = deps.context ?? BACKGROUND_CONTEXT;
+
+  const validateCwd = async (rawCwd: unknown): Promise<string> => {
+    if (rawCwd === undefined || rawCwd === '') return '';
+    if (typeof rawCwd !== 'string') throw new ApiError(400, 'Некорректный путь рабочего каталога (cwd).');
+    const trimmed = rawCwd.trim();
+    if (!trimmed) return '';
+    const resolved = resolve(trimmed);
+    const info = await stat(resolved).catch(() => null);
+    if (!info || !info.isDirectory())
+      throw new ApiError(400, `Рабочий каталог (cwd) не существует или не является папкой: ${trimmed}`);
+    return resolved;
+  };
+
+  const validateTools = (rawTools: unknown): string[] => {
+    if (rawTools === undefined) return [];
+    if (!Array.isArray(rawTools) || rawTools.length > 50)
+      throw new ApiError(400, 'Некорректный список инструментов сессии.');
+    const seen = new Set<string>();
+    for (const entry of rawTools) {
+      if (typeof entry !== 'string' || !/^[a-zA-Z0-9_.:-]{1,120}$/.test(entry))
+        throw new ApiError(400, 'Некорректное имя инструмента.');
+      seen.add(entry);
+    }
+    return [...seen];
+  };
+
+  const validatePolicy = (value: unknown, fallback: ToolPolicy): ToolPolicy => {
+    if (value === undefined) return fallback;
+    if (value === 'confirm' || value === 'auto') return value;
+    throw new ApiError(400, 'Некорректная политика инструментов (ожидалось confirm или auto).');
+  };
+
+  const validateStrategy = (value: unknown, fallback: CompactionStrategy): CompactionStrategy => {
+    if (value === undefined) return fallback;
+    if (value === 'default' || value === 'prune_tools' || value === 'structured_memory') return value;
+    throw new ApiError(400, 'Некорректная стратегия сжатия.');
+  };
+
+  const validateThinking = (
+    value: unknown,
+    fallback: NodeConfig['thinkingLevel'],
+  ): NodeConfig['thinkingLevel'] => {
+    if (value === undefined) return fallback;
+    if (value === 'off' || value === 'low' || value === 'medium' || value === 'high') return value;
+    throw new ApiError(400, 'Некорректная глубина рассуждений.');
+  };
+
+  const selectedToolRegistrations = (names: string[]) => {
+    const enabled = new Set(names);
+    return deps.registry
+      .snapshot()
+      .tools()
+      .filter((entry) => enabled.has(entry.tool.name))
+      .map((entry) => entry.tool);
+  };
+
+  const get = async (id: string): Promise<SessionState> => {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new ApiError(400, 'Некорректный идентификатор сессии.');
+    const doc = await deps.harness.snapshot(SessionDoc, id, ctx);
+    if (!doc || !doc.conversationId) throw new ApiError(404, 'Сессия не найдена.');
+    return structuredClone(doc) as SessionState;
+  };
+
+  const requireConversation = async (session: SessionState): Promise<Conversation> => {
+    const conversation = await deps.harness.conversation(session.conversationId as ConversationId, ctx);
+    if (!conversation) throw new ApiError(404, 'Связанная беседа сессии не найдена.');
+    return conversation;
+  };
+
+  const list = async (): Promise<SessionState[]> => {
+    const workspace = await deps.harness.snapshot(deps.workspaceDoc, ctx);
+    const ids = workspace?.sessionIndex ?? [];
+    const docs = await Promise.all(ids.map((id) => deps.harness.snapshot(SessionDoc, id, ctx)));
+    return docs
+      .flatMap((doc) => (doc && doc.conversationId ? [structuredClone(doc) as SessionState] : []))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+
+  const create = async (input: Record<string, unknown>): Promise<SessionState> => {
+    const title =
+      typeof input['title'] === 'string' && input['title'].trim()
+        ? input['title'].trim().slice(0, 120)
+        : 'Новая сессия';
+    const workflowId =
+      typeof input['workflowId'] === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(input['workflowId'])
+        ? input['workflowId']
+        : '';
+    const cwd = await validateCwd(input['cwd']);
+    const provider =
+      typeof input['provider'] === 'string' && input['provider'].trim() ? input['provider'].trim() : 'openai';
+    if (!isValidProviderId(provider)) throw new ApiError(400, 'Некорректный провайдер.');
+    const model =
+      typeof input['model'] === 'string' && input['model'].trim()
+        ? input['model'].trim().slice(0, 150)
+        : 'gpt-6-sol';
+    const thinkingLevel = validateThinking(input['thinkingLevel'], 'off');
+    const instructions =
+      typeof input['instructions'] === 'string' ? input['instructions'].slice(0, 20000) : '';
+    const tools = validateTools(input['tools']);
+    const toolPolicy = validatePolicy(input['toolPolicy'], 'confirm');
+    const compactionStrategy = validateStrategy(input['compactionStrategy'], 'default');
+
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    await deps.harness.commit(async (tx) => {
+      const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+      await configure(tx, conversation.id, {
+        model: { provider, modelId: model },
+        thinkingLevel,
+        instructions,
+        tools: selectedToolRegistrations(tools),
+        ...(cwd ? { cwd } : {}),
+      });
+      const ctxDoc = await tx.doc(SessionCtxDoc, conversation.id);
+      ctxDoc.sessionId = id;
+      ctxDoc.cwd = cwd;
+      ctxDoc.toolPolicy = toolPolicy;
+      ctxDoc.compactionStrategy = compactionStrategy;
+      const doc = await tx.doc(SessionDoc, id, id);
+      Object.assign(doc, {
+        id,
+        conversationId: Number(conversation.id),
+        title,
+        workflowId,
+        cwd,
+        provider,
+        model,
+        thinkingLevel,
+        instructions,
+        tools,
+        toolPolicy,
+        compactionStrategy,
+        runIds: [],
+        pendingTool: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const workspace = await tx.doc(deps.workspaceDoc);
+      workspace.sessionIndex ??= [];
+      workspace.sessionIndex.push(id);
+    }, ctx);
+
+    return get(id);
+  };
+
+  const update = async (id: string, patch: Record<string, unknown>): Promise<SessionState> => {
+    const current = await get(id);
+    const title =
+      patch['title'] !== undefined
+        ? typeof patch['title'] === 'string' && patch['title'].trim()
+          ? patch['title'].trim().slice(0, 120)
+          : current.title
+        : current.title;
+    const workflowId =
+      patch['workflowId'] !== undefined
+        ? typeof patch['workflowId'] === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(patch['workflowId'])
+          ? patch['workflowId']
+          : current.workflowId
+        : current.workflowId;
+    const cwd = patch['cwd'] !== undefined ? await validateCwd(patch['cwd']) : current.cwd;
+    const provider =
+      patch['provider'] !== undefined
+        ? typeof patch['provider'] === 'string' && isValidProviderId(patch['provider'].trim())
+          ? patch['provider'].trim()
+          : (() => {
+              throw new ApiError(400, 'Некорректный провайдер.');
+            })()
+        : current.provider;
+    const model =
+      patch['model'] !== undefined
+        ? typeof patch['model'] === 'string' && patch['model'].trim()
+          ? patch['model'].trim().slice(0, 150)
+          : (() => {
+              throw new ApiError(400, 'Укажите модель.');
+            })()
+        : current.model;
+    const thinkingLevel = validateThinking(patch['thinkingLevel'], current.thinkingLevel);
+    const instructions =
+      patch['instructions'] !== undefined
+        ? typeof patch['instructions'] === 'string'
+          ? patch['instructions'].slice(0, 20000)
+          : current.instructions
+        : current.instructions;
+    const tools = patch['tools'] !== undefined ? validateTools(patch['tools']) : current.tools;
+    const toolPolicy = validatePolicy(patch['toolPolicy'], current.toolPolicy);
+    const compactionStrategy = validateStrategy(patch['compactionStrategy'], current.compactionStrategy);
+
+    await deps.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionDoc, id, id);
+      Object.assign(doc, {
+        title,
+        workflowId,
+        cwd,
+        provider,
+        model,
+        thinkingLevel,
+        instructions,
+        tools,
+        toolPolicy,
+        compactionStrategy,
+        updatedAt: Date.now(),
+      });
+      const ctxDoc = await tx.doc(SessionCtxDoc, current.conversationId as ConversationId);
+      ctxDoc.sessionId = id;
+      ctxDoc.cwd = cwd;
+      ctxDoc.toolPolicy = toolPolicy;
+      ctxDoc.compactionStrategy = compactionStrategy;
+    }, ctx);
+
+    const conversation = await requireConversation(current);
+    await conversation.configure(
+      {
+        model: { provider, modelId: model },
+        thinkingLevel,
+        instructions,
+        tools: selectedToolRegistrations(tools),
+        cwd: cwd || null,
+      },
+      ctx,
+    );
+    return get(id);
+  };
+
+  const remove = async (id: string): Promise<void> => {
+    const session = await get(id);
+    const conversation = await deps.harness.conversation(session.conversationId as ConversationId, ctx);
+    if (session.pendingTool) {
+      deps.approvalGate.resolve(session.pendingTool.id, {
+        decision: 'deny',
+        reason: 'Сессия удалена.',
+      });
+    }
+    if (conversation) await conversation.abort(ctx).catch(() => undefined);
+    await deps.harness.commit(async (tx) => {
+      const workspace = await tx.doc(deps.workspaceDoc);
+      workspace.sessionIndex = (workspace.sessionIndex ?? []).filter((item) => item !== id);
+      await tx.retireDoc(SessionDoc, id);
+    }, ctx);
+  };
+
+  const submitMessage = async (
+    id: string,
+    input: { content: string; mode?: 'steer' | 'followUp' | 'reject'; requestId?: string },
+  ) => {
+    if (typeof input.content !== 'string' || !input.content.trim() || input.content.length > 50000)
+      throw new ApiError(400, 'Укажите текст сообщения до 50 000 символов.');
+    const mode = input.mode ?? 'followUp';
+    if (!['steer', 'followUp', 'reject'].includes(mode))
+      throw new ApiError(400, 'Некорректный режим доставки сообщения.');
+    const session = await get(id);
+    const conversation = await requireConversation(session);
+    const submission = await conversation.submit(
+      {
+        type: 'input',
+        content: input.content,
+        whenBusy: mode,
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+      },
+      ctx,
+    );
+    await deps.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionDoc, id, id);
+      doc.updatedAt = Date.now();
+    }, ctx);
+    deps.harness.resume();
+    return { submissionId: String(submission.id), session: await get(id) };
+  };
+
+  const abort = async (id: string): Promise<SessionState> => {
+    const session = await get(id);
+    if (session.pendingTool) {
+      deps.approvalGate.resolve(session.pendingTool.id, {
+        decision: 'deny',
+        reason: 'Выполнение сессии остановлено.',
+      });
+    }
+    const conversation = await requireConversation(session);
+    await conversation.abort(ctx);
+    await deps.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionDoc, id, id);
+      doc.pendingTool = null;
+      doc.updatedAt = Date.now();
+    }, ctx);
+    return get(id);
+  };
+
+  const reset = async (id: string, handoff?: string): Promise<SessionState> => {
+    const session = await get(id);
+    const conversation = await requireConversation(session);
+    await conversation.reset(handoff?.trim() || undefined, ctx);
+    await deps.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionDoc, id, id);
+      doc.updatedAt = Date.now();
+    }, ctx);
+    return get(id);
+  };
+
+  const fork = async (
+    id: string,
+    input: { at: number; title?: string; workflowId?: string; compactionStrategy?: CompactionStrategy },
+  ): Promise<SessionState> => {
+    if (!Number.isSafeInteger(input.at) || input.at <= 0)
+      throw new ApiError(400, 'Укажите корректный идентификатор записи (at) для ветвления.');
+    const parent = await get(id);
+    const conversation = await requireConversation(parent);
+    const childConversation = await conversation.fork(
+      input.at as EntryId,
+      { ownership: { kind: 'ownerless' } },
+      ctx,
+    );
+    const strategy = validateStrategy(input.compactionStrategy, parent.compactionStrategy);
+    const childId = crypto.randomUUID();
+    const now = Date.now();
+    const title =
+      typeof input.title === 'string' && input.title.trim()
+        ? input.title.trim().slice(0, 120)
+        : `${parent.title} (форк #${input.at})`;
+    const workflowId =
+      typeof input.workflowId === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(input.workflowId)
+        ? input.workflowId
+        : parent.workflowId;
+
+    await deps.harness.commit(async (tx) => {
+      const ctxDoc = await tx.doc(SessionCtxDoc, childConversation.id);
+      ctxDoc.sessionId = childId;
+      ctxDoc.cwd = parent.cwd;
+      ctxDoc.toolPolicy = parent.toolPolicy;
+      ctxDoc.compactionStrategy = strategy;
+      const doc = await tx.doc(SessionDoc, childId, childId);
+      Object.assign(doc, {
+        ...parent,
+        id: childId,
+        conversationId: Number(childConversation.id),
+        title,
+        workflowId,
+        compactionStrategy: strategy,
+        parentSessionId: parent.id,
+        forkedAtEntryId: input.at,
+        runIds: [],
+        pendingTool: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const workspace = await tx.doc(deps.workspaceDoc);
+      workspace.sessionIndex ??= [];
+      workspace.sessionIndex.push(childId);
+    }, ctx);
+    return get(childId);
+  };
+
+  const contextView = async (id: string): Promise<SessionContextView> => {
+    const session = await get(id);
+    const conversation = await requireConversation(session);
+    const [active, fullPage] = await Promise.all([
+      conversation.context(ctx),
+      conversation.entries({ order: 'ascending' }, 500, undefined, ctx),
+    ]);
+    const activeIds = new Set(active.entries.map((entry) => Number(entry.id)));
+    const editedTargets = new Set<number>();
+    for (const entry of active.entries) {
+      for (const edit of entry.edits ?? []) editedTargets.add(Number(edit.target));
+    }
+
+    const breakdown = { system: 0, user: 0, assistant: 0, toolResult: 0, compaction: 0 };
+    const messageOverrides = new Map<number, Message[]>();
+    // Map active message contributions back to entries roughly by active view + edits.
+    const views = fullPage.items.map((entry) => {
+      const idNum = Number(entry.id);
+      const inContext = activeIds.has(idNum);
+      const edited = editedTargets.has(idNum);
+      const view = entryToView(entry, inContext, edited);
+      if (inContext && !edited && view.role in breakdown) {
+        breakdown[view.role as keyof typeof breakdown] += view.estimatedTokens;
+      }
+      return view;
+    });
+    for (const entry of active.entries) {
+      for (const edit of entry.edits ?? []) {
+        if (edit.action === 'replace') {
+          messageOverrides.set(Number(edit.target), [...edit.messages]);
+        } else if (edit.action === 'omit') {
+          messageOverrides.set(Number(edit.target), []);
+        }
+      }
+    }
+    const finalEntries = views.map((view) => {
+      if (!view.inContext || !view.edited) return view;
+      const override = messageOverrides.get(view.id);
+      if (!override || !override.length) {
+        return { ...view, inContext: false, estimatedTokens: 0 };
+      }
+      const replacedText = override.map((msg) => messageText(msg)).join('\n');
+      const tokens = estimateTokens(replacedText);
+      if (view.role in breakdown) breakdown[view.role as keyof typeof breakdown] += tokens;
+      return { ...view, text: replacedText, estimatedTokens: tokens };
+    });
+
+    const totalTokens =
+      breakdown.system + breakdown.user + breakdown.assistant + breakdown.toolResult + breakdown.compaction;
+    const modelMeta = deps.models.getModel(session.provider, session.model);
+    const contextWindow = modelMeta?.contextWindow ?? 128_000;
+    const policy = resolveCompactionPolicy(deps.compactionSettings, session.provider, session.model);
+    const touchedFiles = collectFilesFromMessages(active.messages);
+
+    return {
+      sessionId: session.id,
+      conversationId: session.conversationId,
+      headEntryId: active.head ? Number(active.head.id) : null,
+      contextWindow,
+      estimatedTokens: totalTokens,
+      compactionThresholds: {
+        reserveTokens: policy.reserveTokens,
+        keepRecentTokens: policy.keepRecentTokens,
+        backgroundTokens: policy.backgroundTokens,
+      },
+      breakdown,
+      touchedFiles,
+      entries: finalEntries,
+    };
+  };
+
+  const editContext = async (
+    id: string,
+    input: { target: number; action: 'omit' | 'replace'; text?: string },
+  ): Promise<SessionContextView> => {
+    if (!Number.isSafeInteger(input.target) || input.target <= 0)
+      throw new ApiError(400, 'Укажите корректный target EntryId.');
+    if (input.action !== 'omit' && input.action !== 'replace')
+      throw new ApiError(400, 'Допустимы действия omit или replace.');
+    if (input.action === 'replace' && typeof input.text !== 'string')
+      throw new ApiError(400, 'Для действия replace укажите заменяющий текст.');
+
+    const session = await get(id);
+    const conversation = await requireConversation(session);
+    const active = await conversation.context(ctx);
+    const targetEntry = active.entries.find((entry) => Number(entry.id) === input.target);
+    if (!targetEntry) throw new ApiError(404, 'Целевая запись не найдена в активном контексте.');
+
+    let edit: ContextEdit;
+    if (input.action === 'omit') {
+      edit = { target: targetEntry.id, action: 'omit' };
+    } else {
+      const replacementText = input.text!;
+      const orig = targetEntry.model?.[0];
+      let replacement: Message;
+      if (orig?.role === 'assistant') {
+        replacement = { ...orig, content: [{ type: 'text', text: replacementText }] };
+      } else if (orig?.role === 'toolResult') {
+        replacement = { ...orig, content: [{ type: 'text', text: replacementText }] };
+      } else if (orig?.role === 'system') {
+        replacement = { ...orig, content: replacementText };
+      } else {
+        replacement = {
+          role: 'user',
+          content: [{ type: 'text', text: replacementText }],
+          timestamp: Date.now(),
+        };
+      }
+      edit = { target: targetEntry.id, action: 'replace', messages: [replacement] };
+    }
+
+    const sub = await conversation.submit(
+      { type: 'write', entry: { kind: 'weltsicht.context-edit', edits: [edit] } },
+      ctx,
+    );
+    await sub.wait(ctx);
+    return contextView(id);
+  };
+
+  const compact = async (
+    id: string,
+    input: { instructions?: string; strategy?: CompactionStrategy },
+  ): Promise<{ compacted: boolean; strategy: CompactionStrategy; context: SessionContextView }> => {
+    let session = await get(id);
+    const strategy = validateStrategy(input.strategy, session.compactionStrategy);
+    if (strategy !== session.compactionStrategy) {
+      session = await update(id, { compactionStrategy: strategy });
+    }
+    const conversation = await requireConversation(session);
+    const taskId = await conversation.compact(input.instructions?.trim() || undefined, ctx);
+    deps.harness.resume();
+    const settled = await deps.harness.waitForTask(
+      taskId as TaskId<{ entryId?: EntryId; submissionId?: string }>,
+      ctx,
+    );
+    if (settled.state.outcome.status === 'failed') {
+      throw new ApiError(502, settled.state.outcome.error.message || 'Ошибка сжатия контекста.');
+    }
+
+    let compacted = false;
+    if (settled.state.outcome.status === 'completed') {
+      const result = settled.state.outcome.result;
+      if (result?.submissionId) {
+        const sub = await deps.harness.submission(result.submissionId as never, ctx);
+        await sub?.wait(ctx);
+        compacted = true;
+      } else if (result?.entryId) {
+        compacted = true;
+      }
+    }
+
+    if (!compacted) {
+      const active = await conversation.context(ctx);
+      if (active.entries.length >= 2) {
+        const summary = buildCompactionSummary(strategy, active.messages, input.instructions);
+        const lastKept = [...active.entries]
+          .reverse()
+          .find((entry) => entry.model?.[0]?.role === 'user' || entry.model?.[0]?.role === 'assistant');
+        const head: EntryId | 'self' =
+          lastKept && lastKept.id !== active.entries[0].id ? lastKept.id : 'self';
+        const draft: EntryDraft = {
+          kind: 'weltsicht.compaction',
+          head,
+          model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: Date.now() }],
+          data: { reason: 'manual', strategy },
+        };
+        const sub = await conversation.submit({ type: 'write', entry: draft }, ctx);
+        await sub.wait(ctx);
+        compacted = true;
+      }
+    }
+
+    await deps.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionDoc, id, id);
+      doc.updatedAt = Date.now();
+    }, ctx);
+
+    return { compacted, strategy, context: await contextView(id) };
+  };
+
+  const decideTool = async (
+    id: string,
+    input: {
+      approvalId: string;
+      decision: 'allow' | 'allow_session' | 'deny';
+      args?: Record<string, SessionJson>;
+      reason?: string;
+    },
+  ): Promise<SessionState> => {
+    const session = await get(id);
+    if (!session.pendingTool || session.pendingTool.id !== input.approvalId)
+      throw new ApiError(409, 'Запрос подтверждения инструмента уже закрыт или устарел.');
+    if (!['allow', 'allow_session', 'deny'].includes(input.decision))
+      throw new ApiError(400, 'Некорректное решение по инструменту.');
+
+    if (input.decision === 'allow_session') {
+      await deps.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionDoc, id, id);
+        doc.toolPolicy = 'auto';
+        doc.pendingTool = null;
+        doc.updatedAt = Date.now();
+        const ctxDoc = await tx.doc(SessionCtxDoc, session.conversationId as ConversationId);
+        ctxDoc.toolPolicy = 'auto';
+      }, ctx);
+    } else {
+      await deps.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionDoc, id, id);
+        doc.pendingTool = null;
+        doc.updatedAt = Date.now();
+      }, ctx);
+    }
+
+    deps.approvalGate.resolve(input.approvalId, {
+      decision: input.decision,
+      ...(input.args ? { args: input.args } : {}),
+      ...(input.reason ? { reason: input.reason } : {}),
+    });
+    return get(id);
+  };
+
+  const watch = async (id: string) => {
+    let latestSession = await get(id);
+    const conversation = await requireConversation(latestSession);
+    const convWatch = await conversation.watch(ctx);
+    const docWatch = await deps.harness.watchDoc(SessionDoc, id, ctx);
+    let latestConv: ConversationView | undefined = convWatch.value;
+    let stopped = false;
+
+    const currentSnapshot = () => snapshotFromView(latestSession, latestConv);
+    let settleClosed!: (end: WatchEnd) => void;
+    const closed = new Promise<WatchEnd>((resolveClosed) => {
+      settleClosed = resolveClosed;
+    });
+
+    const stop = async (): Promise<WatchEnd> => {
+      if (stopped) return closed;
+      stopped = true;
+      const [convEnd] = await Promise.all([
+        convWatch.stop(),
+        docWatch ? docWatch.stop() : Promise.resolve(undefined),
+      ]);
+      settleClosed(convEnd);
+      return convEnd;
+    };
+
+    const start = (listener: (snapshot: SessionEventSnapshot) => Promise<void>) => {
+      let queue = Promise.resolve();
+      const emit = () => {
+        if (stopped) return;
+        const snapshot = currentSnapshot();
+        queue = queue.then(() => listener(snapshot)).catch(() => undefined);
+      };
+      convWatch.start(async (nextView) => {
+        latestConv = nextView;
+        emit();
+      });
+      docWatch?.start(async (nextDoc) => {
+        if (nextDoc) {
+          latestSession = structuredClone(nextDoc) as SessionState;
+          emit();
+        } else {
+          await stop();
+        }
+      });
+      void convWatch.closed.then((end) => {
+        if (!stopped) {
+          stopped = true;
+          void docWatch?.stop();
+          settleClosed(end);
+        }
+      });
+    };
+
+    return {
+      get value() {
+        return currentSnapshot();
+      },
+      start,
+      stop,
+      closed,
+    };
+  };
+
+  return {
+    list,
+    get,
+    create,
+    update,
+    remove,
+    submitMessage,
+    abort,
+    reset,
+    fork,
+    context: contextView,
+    editContext,
+    compact,
+    decideTool,
+    watch,
+  };
+}

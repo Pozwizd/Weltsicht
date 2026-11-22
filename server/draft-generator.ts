@@ -6,6 +6,7 @@ import {
   defaultInputPort,
   emptyDiagram,
   isBranchNode,
+  isValidProviderId,
   layoutDiagram,
   makeLink,
   makeNode,
@@ -69,10 +70,7 @@ function extractJson(raw: string): unknown {
   }
 }
 
-function normalizeDraft(
-  rawValue: unknown,
-  defaultModel: { provider: 'openai' | 'anthropic'; modelId: string },
-): Diagram {
+function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; modelId: string }): Diagram {
   if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue))
     throw new Error('Ожидался объект графа.');
   const raw = rawValue as RawDraft;
@@ -99,7 +97,9 @@ function normalizeDraft(
     const node = makeNode(def.type as NodeType, 0, 0, label);
     if (node.type === 'agent') {
       node.config.provider =
-        n['provider'] === 'anthropic' || n['provider'] === 'openai' ? n['provider'] : defaultModel.provider;
+        typeof n['provider'] === 'string' && isValidProviderId(n['provider'].trim())
+          ? n['provider'].trim()
+          : defaultModel.provider;
       node.config.model =
         typeof n['model'] === 'string' && n['model'].trim()
           ? n['model'].trim().slice(0, 150)
@@ -176,9 +176,9 @@ async function resolveModel(
   models: Models,
   health: () => Promise<RuntimeHealth>,
   injectedModels: boolean,
-  requestedProvider?: 'openai' | 'anthropic',
+  requestedProvider?: string,
   requestedModel?: string,
-): Promise<{ provider: 'openai' | 'anthropic'; modelId: string }> {
+): Promise<{ provider: string; modelId: string }> {
   if (requestedProvider && requestedModel?.trim())
     return { provider: requestedProvider, modelId: requestedModel.trim() };
 
@@ -187,7 +187,7 @@ async function resolveModel(
     const match =
       available.find((item) => !requestedProvider || item.provider === requestedProvider) ?? available[0];
     return match
-      ? { provider: match.provider as 'openai' | 'anthropic', modelId: match.id }
+      ? { provider: match.provider, modelId: match.id }
       : { provider: requestedProvider ?? 'openai', modelId: 'gpt-6-sol' };
   }
 
@@ -198,7 +198,7 @@ async function resolveModel(
   if (!provider)
     throw new ApiError(
       422,
-      'Подключите ChatGPT или укажите OPENAI_API_KEY / ANTHROPIC_API_KEY в .env, чтобы собрать граф по описанию.',
+      'Подключите провайдера (например, ChatGPT или API-ключ в .env), чтобы собрать граф по описанию.',
     );
   const available = await models.getAvailable(provider);
   const fallback =
@@ -214,7 +214,7 @@ export async function generateWorkflowDraft(
   models: Models,
   health: () => Promise<RuntimeHealth>,
   injectedModels: boolean,
-  input: { prompt: string; provider?: 'openai' | 'anthropic'; model?: string },
+  input: { prompt: string; provider?: string; model?: string },
 ): Promise<Diagram> {
   const prompt = input.prompt.trim();
   if (!prompt || prompt.length > 10000)

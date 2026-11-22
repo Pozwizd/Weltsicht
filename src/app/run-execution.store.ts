@@ -3,6 +3,9 @@ import type {
   EvalCase,
   KnowledgeDocSummary,
   McpServerStatus,
+  OpenAIAuthStatus,
+  ProviderModelInfo,
+  ProviderSummary,
   RunState,
   RunSummary,
   RuntimeHealth,
@@ -21,11 +24,15 @@ export class RunExecutionStore {
   private stream: EventSource | null = null;
   private pendingRequest: { id: string; workflowId: string; revision: number; input: string } | null = null;
   private pendingReplay: { id: string; runId: string; nodeId: string; revision: number } | null = null;
+  private readonly inflightModels = new Map<string, Promise<ProviderModelInfo[]>>();
 
   readonly health = signal<RuntimeHealth | null>(null);
-  readonly openaiMethod = computed(
-    () => this.health()?.providers.find((provider) => provider.id === 'openai')?.method ?? 'none',
-  );
+  readonly openaiMethod = computed<OpenAIAuthStatus['method']>(() => {
+    const method = this.health()?.providers.find((provider) => provider.id === 'openai')?.method;
+    return method === 'chatgpt' || method === 'api_key' ? method : 'none';
+  });
+  readonly providers = signal<ProviderSummary[]>([]);
+  readonly modelsByProvider = signal<Record<string, ProviderModelInfo[]>>({});
   readonly serverError = signal('');
   readonly library = signal<SavedWorkflow[]>([]);
   readonly fragments = signal<WorkflowFragment[]>([]);
@@ -42,7 +49,9 @@ export class RunExecutionStore {
   readonly runState = signal<RunState | null>(null);
   readonly runHistory = signal<RunSummary[]>([]);
   readonly runId = signal('');
-  readonly runTab = signal<'trace' | 'result' | 'history' | 'compare' | 'eval'>('trace');
+  readonly runTab = signal<
+    'trace' | 'result' | 'history' | 'compare' | 'eval' | 'session' | 'tree' | 'context'
+  >('trace');
   readonly comparisonRun = signal<RunState | null>(null);
   readonly showSkipped = signal(false);
   readonly decisionNote = signal('');
@@ -81,16 +90,39 @@ export class RunExecutionStore {
     this.decisionDraft.set(this.runState()?.pending?.draft ?? '');
   }
 
+  async loadProviderModels(providerId: string): Promise<ProviderModelInfo[]> {
+    if (!providerId) return [];
+    const cached = this.modelsByProvider()[providerId];
+    if (cached) return cached;
+    let pending = this.inflightModels.get(providerId);
+    if (!pending) {
+      pending = runtimeApi
+        .providerModels(providerId)
+        .then((items) => {
+          this.modelsByProvider.update((all) => ({ ...all, [providerId]: items }));
+          return items;
+        })
+        .catch(() => [])
+        .finally(() => this.inflightModels.delete(providerId));
+      this.inflightModels.set(providerId, pending);
+    }
+    return pending;
+  }
+
   async refreshRuntime(): Promise<void> {
     try {
       this.health.set(await runtimeApi.health());
       this.library.set(await runtimeApi.list());
       this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
-      const [tools, knowledge, mcp] = await Promise.all([
+      const [providers, tools, knowledge, mcp] = await Promise.all([
+        runtimeApi.providers().catch(() => []),
         runtimeApi.tools().catch(() => []),
         runtimeApi.knowledge().catch(() => []),
         runtimeApi.mcpStatus().catch(() => []),
       ]);
+      this.providers.set(providers);
+      this.modelsByProvider.set({});
+      this.inflightModels.clear();
       this.availableTools.set(tools);
       this.knowledgeDocs.set(knowledge);
       this.mcpServers.set(mcp);
@@ -98,7 +130,7 @@ export class RunExecutionStore {
       const runId = this.runId();
       if (runId && !this.stream) {
         try {
-          this.attachRun(await api<RunState>(`/runs/${runId}`));
+          this.streamRun(await api<RunState>(`/runs/${runId}`));
         } catch {
           this.runId.set('');
           this.runState.set(null);
@@ -240,10 +272,6 @@ export class RunExecutionStore {
       const run = await runtimeApi.start(saved.workflow.id, saved.revision, input, this.pendingRequest.id);
       this.pendingRequest = null;
       this.attachRun(run);
-      this.runTab.set('trace');
-      this.activeStep.set('');
-      this.runnerOpen.set(true);
-      void this.refreshRuns();
       return run;
     } finally {
       this.runBusy.set(false);
@@ -268,10 +296,6 @@ export class RunExecutionStore {
       this.pendingReplay = null;
       this.comparisonRun.set(parent);
       this.attachRun(next);
-      this.runTab.set('trace');
-      this.activeStep.set('');
-      this.runnerOpen.set(true);
-      void this.refreshRuns();
       return next;
     } finally {
       this.runBusy.set(false);
@@ -279,7 +303,7 @@ export class RunExecutionStore {
   }
 
   async showRun(id: string): Promise<void> {
-    this.attachRun(await api<RunState>(`/runs/${id}`));
+    this.streamRun(await api<RunState>(`/runs/${id}`));
     this.runTab.set('trace');
   }
 
@@ -314,7 +338,15 @@ export class RunExecutionStore {
     }
   }
 
-  private attachRun(run: RunState): void {
+  attachRun(run: RunState): void {
+    this.streamRun(run);
+    this.runTab.set('trace');
+    this.activeStep.set('');
+    this.runnerOpen.set(true);
+    void this.refreshRuns();
+  }
+
+  private streamRun(run: RunState): void {
     if (this.comparisonRun()?.id === run.id) this.comparisonRun.set(null);
     this.stream?.close();
     this.stream = null;

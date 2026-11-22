@@ -43,11 +43,17 @@ test(
       const toolsRes = await fetch(`${base}/tools`);
       assert.equal(toolsRes.status, 200);
       const catalog = (await toolsRes.json()) as ToolCatalogItem[];
-      assert.deepEqual(catalog.map((item) => item.name).sort(), [
-        'knowledge_list',
-        'knowledge_read',
-        'web_fetch',
-      ]);
+      assert.deepEqual(
+        catalog
+          .filter((item) => item.source === 'builtin')
+          .map((item) => item.name)
+          .sort(),
+        ['knowledge_list', 'knowledge_read', 'web_fetch'],
+      );
+      const codingNames = catalog.filter((item) => item.source === 'coding').map((item) => item.name);
+      for (const expected of ['bash', 'edit', 'read', 'write']) {
+        assert.ok(codingNames.includes(expected), `Expected coding tool ${expected}`);
+      }
 
       for (const badName of ['../secret.txt', '.env', 'malware.exe', 'dir/file.md']) {
         await assert.rejects(

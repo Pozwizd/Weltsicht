@@ -13,13 +13,17 @@ export type NodeType =
   | 'wait'
   | 'collect'
   | 'transform'
-  | 'approval';
+  | 'approval'
+  | 'compact';
+export type SessionMode = 'isolated' | 'shared' | 'forked';
 export type NodeConfig = {
   instructions: string;
   prompt: string;
-  provider: 'openai' | 'anthropic';
+  provider: string;
   model: string;
   thinkingLevel: 'off' | 'low' | 'medium' | 'high';
+  sessionMode: SessionMode;
+  compactionStrategy: 'default' | 'prune_tools' | 'structured_memory';
   text: string;
   source: 'input' | 'previous';
   operator: 'contains' | 'equals';
@@ -86,7 +90,7 @@ export type KnowledgeDocSummary = {
 export type ToolCatalogItem = {
   name: string;
   description: string;
-  source: 'builtin' | 'mcp';
+  source: 'builtin' | 'coding' | 'mcp';
 };
 export type McpServerStatus = {
   name: string;
@@ -171,10 +175,12 @@ export type RunStep = {
   usage?: StepUsage;
   editedByHuman?: boolean;
   toolCalls?: ToolCallTrace[];
+  entryId?: number;
 };
 export type RunState = {
   id: string;
   workflowId: string;
+  sessionId?: string;
   title: string;
   revision: number;
   status: RunStatus;
@@ -197,10 +203,31 @@ export type RunSummary = Pick<
   'id' | 'workflowId' | 'title' | 'status' | 'input' | 'startedAt' | 'finishedAt' | 'revision'
 >;
 export type SavedWorkflow = { workflow: Diagram; revision: number; updatedAt: number };
+export type ProviderAuthMethod = 'none' | 'api_key' | 'chatgpt' | 'oauth';
+export type ProviderSummary = {
+  id: string;
+  name: string;
+  configured: boolean;
+  method: ProviderAuthMethod;
+  supportsOAuth: boolean;
+  oauthName?: string;
+  supportsApiKey: boolean;
+  modelCount: number;
+};
+export type ProviderModelInfo = {
+  id: string;
+  name: string;
+  provider: string;
+  contextWindow: number;
+  maxTokens: number;
+  reasoning: boolean;
+  available: boolean;
+};
 export type OpenAILogin = {
   id: string;
   status: 'starting' | 'waiting' | 'exchanging' | 'completed' | 'failed' | 'cancelled';
   url: string;
+  userCode?: string;
   message: string;
   error: string;
   prompt: {
@@ -217,13 +244,24 @@ export type OpenAIAuthStatus = {
   subscription: boolean;
   login: OpenAILogin | null;
 };
+export type ProviderAuthStatus = {
+  connected: boolean;
+  method: ProviderAuthMethod;
+  subscription: boolean;
+  login: OpenAILogin | null;
+};
 export type RuntimeHealth = {
   runtime: 'pi-durable';
   version: string;
   storage: 'sqlite';
-  providers: { id: 'openai' | 'anthropic'; configured: boolean; method: 'none' | 'api_key' | 'chatgpt' }[];
+  providers: { id: string; configured: boolean; method: ProviderAuthMethod }[];
 };
 export type ValidationIssue = { nodeId: string | null; message: string };
+
+export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export function isValidProviderId(value: string): boolean {
+  return PROVIDER_ID_PATTERN.test(value);
+}
 
 export const NODE_W = 208;
 export const NODE_H = 104;
@@ -245,6 +283,8 @@ export function defaultConfig(): NodeConfig {
     provider: 'openai',
     model: 'gpt-6-sol',
     thinkingLevel: 'off',
+    sessionMode: 'isolated',
+    compactionStrategy: 'default',
     text: '',
     source: 'previous',
     operator: 'contains',
@@ -263,6 +303,10 @@ export function makeNode(type: NodeType, x: number, y: number, label?: string): 
   if (type === 'approval') {
     config.text = 'Проверьте результат и выберите, продолжать ли работу.\n\n{{previous}}';
     config.seconds = 0;
+  }
+  if (type === 'compact') {
+    config.compactionStrategy = 'structured_memory';
+    config.text = '';
   }
   return {
     id: crypto.randomUUID(),
@@ -431,6 +475,8 @@ export function parseDiagram(value: unknown): Diagram {
         }
       } else {
         const parsed = text(value, field?.max ?? (key === 'model' ? 150 : key === 'value' ? 2000 : 20000));
+        if (definition.type === 'agent' && key === 'provider' && !isValidProviderId(parsed))
+          throw new Error('Некорректный идентификатор провайдера.');
         if (field?.options && !field.options.some((option) => option.value === parsed))
           throw new Error('Некорректное значение настройки: ' + field.name);
         Object.assign(config, { [key]: parsed });
@@ -545,6 +591,8 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
         add(node.id, 'Слишком длинное значение «' + field.name + '».');
     }
+    if (node.type === 'agent' && !isValidProviderId(node.config.provider))
+      add(node.id, 'Некорректный идентификатор провайдера.');
     if (node.config.tools.length > 50) add(node.id, 'Слишком много инструментов у одного узла (до 50).');
     for (const toolName of node.config.tools) {
       if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(toolName)) {

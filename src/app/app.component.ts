@@ -15,6 +15,7 @@ import {
   CanvasLink,
   CanvasNode,
   COLORS,
+  CompactionStrategy,
   Diagram,
   diagramSvg,
   edge,
@@ -34,7 +35,9 @@ import {
   NodeType,
   NodeConfig,
   NODE_TYPES,
+  SessionJson,
   TemplateKind,
+  ToolPolicy,
   SavedWorkflow,
   templateDiagram,
   WORLD_H,
@@ -46,11 +49,15 @@ import { CanvasMenuComponent, CanvasMenu } from './canvas-menu.component';
 import { RunStepComponent } from './run-step.component';
 import { RunComparisonComponent } from './run-comparison.component';
 import { EvalPanelComponent } from './eval-panel.component';
+import { SessionPanelComponent } from './session-panel.component';
+import { SessionTreeComponent } from './session-tree.component';
+import { ContextXrayComponent } from './context-xray.component';
 import { extractFragment, instantiateFragment } from '../../shared/fragments';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
 import { GraphDocumentStore } from './graph-document.store';
 import { RunExecutionStore } from './run-execution.store';
+import { SessionStore, type CreateSessionPayload } from './session.store';
 import { runtimeApi } from './runtime-client';
 
 type Tool = 'select' | 'create' | 'link' | 'hand';
@@ -60,7 +67,7 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
   selector: 'app-root',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  providers: [GraphDocumentStore, CanvasViewportStore, RunExecutionStore],
+  providers: [GraphDocumentStore, CanvasViewportStore, RunExecutionStore, SessionStore],
   imports: [
     IconsComponent,
     OpenAIAuthComponent,
@@ -68,6 +75,9 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
     RunStepComponent,
     RunComparisonComponent,
     EvalPanelComponent,
+    SessionPanelComponent,
+    SessionTreeComponent,
+    ContextXrayComponent,
   ],
   templateUrl: './app.component.html',
 })
@@ -76,6 +86,7 @@ export class AppComponent {
   private readonly docStore = inject(GraphDocumentStore);
   private readonly viewport = inject(CanvasViewportStore);
   private readonly runStore = inject(RunExecutionStore);
+  private readonly sessionStore = inject(SessionStore);
   private readonly canvas = viewChild.required<ElementRef<HTMLElement>>('canvas');
   private readonly openaiAuth = viewChild.required(OpenAIAuthComponent);
   private drag: {
@@ -123,6 +134,8 @@ export class AppComponent {
 
   readonly health = this.runStore.health;
   readonly openaiMethod = this.runStore.openaiMethod;
+  readonly providers = this.runStore.providers;
+  readonly modelsByProvider = this.runStore.modelsByProvider;
   readonly serverError = this.runStore.serverError;
   readonly library = this.runStore.library;
   readonly fragments = this.runStore.fragments;
@@ -151,6 +164,13 @@ export class AppComponent {
   readonly activeStep = this.runStore.activeStep;
   readonly running = this.runStore.running;
   readonly currentStep = this.runStore.currentStep;
+
+  readonly sessions = this.sessionStore.sessions;
+  readonly activeSession = this.sessionStore.activeSession;
+  readonly sessionSnapshot = this.sessionStore.snapshot;
+  readonly sessionContext = this.sessionStore.contextView;
+  readonly sessionBusy = this.sessionStore.busy;
+  readonly sessionError = this.sessionStore.error;
 
   readonly tool = signal<Tool>('select');
   readonly shape = signal<NodeType>('agent');
@@ -217,6 +237,43 @@ export class AppComponent {
   readonly selectedNode = computed(() =>
     this.selection()?.type === 'node' ? this.nodes().find((n) => n.id === this.selection()!.id) : undefined,
   );
+  readonly providerOptions = computed(() => {
+    const list = this.providers();
+    const options = list.length
+      ? list.map((item) => ({
+          value: item.id,
+          label: item.configured ? `${item.name} ✓` : item.name,
+        }))
+      : [
+          { value: 'openai', label: 'OpenAI' },
+          { value: 'anthropic', label: 'Anthropic' },
+        ];
+    const current = this.selectedNode();
+    if (
+      current?.type === 'agent' &&
+      current.config.provider &&
+      !options.some((o) => o.value === current.config.provider)
+    )
+      return [...options, { value: current.config.provider, label: current.config.provider }];
+    return options;
+  });
+  readonly selectedProviderInfo = computed(() => {
+    const node = this.selectedNode();
+    return node?.type === 'agent' ? this.providers().find((p) => p.id === node.config.provider) : undefined;
+  });
+  readonly selectedProviderModels = computed(() => {
+    const node = this.selectedNode();
+    return node?.type === 'agent' ? (this.modelsByProvider()[node.config.provider] ?? []) : [];
+  });
+  readonly availableModelCount = computed(
+    () => this.selectedProviderModels().filter((model) => model.available).length,
+  );
+  readonly hasSelectedCatalogModel = computed(() => {
+    const node = this.selectedNode();
+    return (
+      node?.type === 'agent' && this.selectedProviderModels().some((model) => model.id === node.config.model)
+    );
+  });
   readonly selectedLink = computed(() =>
     this.selection()?.type === 'link' ? this.links().find((l) => l.id === this.selection()!.id) : undefined,
   );
@@ -298,6 +355,11 @@ export class AppComponent {
         }
       });
       onCleanup(() => clearTimeout(timer));
+    });
+    effect(() => {
+      const node = this.selectedNode();
+      if (node?.type === 'agent' && node.config.provider)
+        void this.runStore.loadProviderModels(node.config.provider);
     });
   }
 
@@ -1364,7 +1426,48 @@ export class AppComponent {
         ? `${node.config.operator === 'contains' ? 'Содержит' : 'Равно'}: ${node.config.value}`
         : 'Настройте условие';
     if (node.type === 'wait') return `${node.config.seconds} сек. · с восстановлением`;
+    if (node.type === 'compact') {
+      const strategy = node.config.compactionStrategy ?? 'default';
+      if (strategy === 'prune_tools') return 'Свернуть инструменты';
+      if (strategy === 'structured_memory') return 'Структурированная память';
+      return 'Стандартное сжатие';
+    }
     return this.definition(node.type).description;
+  }
+
+  setProvider(event: Event): void {
+    const node = this.selectedNode();
+    if (!node || node.type !== 'agent') return;
+    const prevProvider = node.config.provider;
+    const nextProvider = this.textValue(event);
+    if (prevProvider === nextProvider) return;
+    const currentModel = node.config.model;
+    const prevCatalog = this.modelsByProvider()[prevProvider] ?? [];
+    const shouldReplaceModel =
+      !currentModel.trim() ||
+      (prevProvider === 'openai' && currentModel === 'gpt-6-sol') ||
+      prevCatalog.some((item) => item.id === currentModel);
+    this.updateNode({ config: { ...node.config, provider: nextProvider } });
+    void this.runStore.loadProviderModels(nextProvider).then((models) => {
+      if (!shouldReplaceModel || !models.length) return;
+      const latest = this.nodes().find((n) => n.id === node.id);
+      if (!latest || latest.config.provider !== nextProvider || latest.config.model !== currentModel) return;
+      const preferred = models.find((model) => model.available) ?? models[0];
+      if (preferred) this.updateNode({ config: { ...latest.config, model: preferred.id } });
+    });
+  }
+
+  selectCatalogModel(event: Event): void {
+    const node = this.selectedNode();
+    const model = this.textValue(event);
+    if (!node || !model) return;
+    this.updateNode({ config: { ...node.config, model } });
+  }
+
+  formatContextWindow(tokens: number): string {
+    if (!tokens) return '';
+    if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
+    return `${Math.round(tokens / 1000)}k`;
   }
 
   setConfig(field: Exclude<keyof NodeConfig, 'tools'>, event: Event): void {
@@ -1438,6 +1541,7 @@ export class AppComponent {
 
   async refreshRuntime(): Promise<void> {
     await this.runStore.refreshRuntime();
+    void this.sessionStore.refreshSessions();
   }
 
   async saveGraph(): Promise<SavedWorkflow | undefined> {
@@ -1541,7 +1645,19 @@ export class AppComponent {
       return;
     }
     try {
-      await this.runStore.startRun();
+      const active = this.activeSession();
+      if (active) {
+        const saved = await this.saveGraph();
+        if (!saved) return;
+        const run = await this.sessionStore.runGraphTurn(
+          this.runInput().trim(),
+          saved.workflow.id,
+          saved.revision,
+        );
+        this.runStore.attachRun(run);
+      } else {
+        await this.runStore.startRun();
+      }
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось запустить граф.');
     }
@@ -1561,6 +1677,118 @@ export class AppComponent {
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось остановить запуск.');
     }
+  }
+
+  async selectSession(id: string): Promise<void> {
+    try {
+      await this.sessionStore.selectSession(id);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось переключить сессию.');
+    }
+  }
+
+  async createSession(input: CreateSessionPayload): Promise<void> {
+    try {
+      const created = await this.sessionStore.createSession(input);
+      this.notify(`Сессия «${created.title}» создана.`);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось создать сессию.');
+    }
+  }
+
+  async updateSession(
+    patch: Partial<{ toolPolicy: ToolPolicy; compactionStrategy: CompactionStrategy }>,
+  ): Promise<void> {
+    try {
+      await this.sessionStore.updateActiveSession(patch);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось обновить сессию.');
+    }
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    try {
+      await this.sessionStore.deleteSession(id);
+      this.notify('Сессия удалена.');
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось удалить сессию.');
+    }
+  }
+
+  async steerSession(event: { content: string; mode: 'steer' | 'followUp' }): Promise<void> {
+    try {
+      await this.sessionStore.steer(event.content, event.mode);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось отправить сообщение в сессию.');
+    }
+  }
+
+  async abortSession(): Promise<void> {
+    try {
+      await this.sessionStore.abort();
+      this.notify('Активный ход сессии прерван.');
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось прервать сессию.');
+    }
+  }
+
+  async resetSession(handoff?: string): Promise<void> {
+    try {
+      await this.sessionStore.reset(handoff);
+      this.notify('Контекст сессии сброшен.');
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось сбросить сессию.');
+    }
+  }
+
+  async forkSession(event: { at: number; title?: string }): Promise<void> {
+    try {
+      const child = await this.sessionStore.fork(event.at, event.title);
+      if (child) this.notify(`Создана ветка «${child.title}».`);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось создать ветку сессии.');
+    }
+  }
+
+  async compactSession(event: { strategy: CompactionStrategy; instructions?: string }): Promise<void> {
+    try {
+      const res = await this.sessionStore.compact(event.strategy, event.instructions);
+      if (res) {
+        this.notify(res.compacted ? 'Контекст сжат.' : 'Нечего сжимать: записей недостаточно.');
+      }
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось выполнить сжатие.');
+    }
+  }
+
+  async editSessionContext(event: {
+    target: number;
+    action: 'omit' | 'replace';
+    text?: string;
+  }): Promise<void> {
+    try {
+      await this.sessionStore.editContext(event.target, event.action, event.text);
+      this.notify(event.action === 'omit' ? 'Запись скрыта из контекста.' : 'Запись контекста обновлена.');
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось изменить контекст.');
+    }
+  }
+
+  async decideSessionTool(event: {
+    approvalId: string;
+    decision: 'allow' | 'allow_session' | 'deny';
+    args?: Record<string, SessionJson>;
+    reason?: string;
+  }): Promise<void> {
+    try {
+      await this.sessionStore.decideTool(event.approvalId, event.decision, event.args, event.reason);
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось отправить решение.');
+    }
+  }
+
+  async refreshSessionContext(): Promise<void> {
+    await this.sessionStore.refreshContext();
   }
 
   @HostListener('document:keydown', ['$event'])

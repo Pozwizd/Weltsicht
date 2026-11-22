@@ -1,5 +1,5 @@
 import { defineTask } from '@earendil-works/pi-durable';
-import type { TaskId, PhaseHandler } from '@earendil-works/pi-durable';
+import type { ConversationId, TaskId, PhaseHandler } from '@earendil-works/pi-durable';
 import { interpolate, nodeDefinition } from '../shared/workflow.js';
 import type {
   Artifact,
@@ -16,13 +16,20 @@ import type { RunDoc, ThinkingNode } from './runtime.js';
 type Values = { input: string; previous: string; context: string };
 type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact | null };
 type Ledger = { edges: Record<string, EdgeValue>; done: string[]; count: number };
-type Input = { graph: Diagram; input: string; reused: RunStep[] };
+type Input = {
+  graph: Diagram;
+  input: string;
+  reused: RunStep[];
+  sessionId?: string;
+  sessionConversationId?: ConversationId;
+};
 type NodeResult = {
   output: string;
   context: string;
   branch: string;
   usage?: StepUsage;
   toolCalls?: ToolCallTrace[];
+  entryId?: number;
 };
 type ChildWait = { child: TaskId<NodeResult>; nodeId: string; inputs: Artifact[] };
 type Phase =
@@ -139,6 +146,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
     now: number,
     usage?: StepUsage,
     toolCalls?: ToolCallTrace[],
+    entryId?: number,
   ) => {
     const step = run.steps.find((item) => item.id === stepId)!;
     Object.assign(step, {
@@ -150,12 +158,13 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
       finishedAt: now,
       ...(usage ? { usage } : {}),
       ...(toolCalls?.length ? { toolCalls } : {}),
+      ...(entryId ? { entryId } : {}),
     });
     if (step.type === 'output') run.output = [run.output, artifact.text].filter(Boolean).join('\n\n');
   };
   return defineTask<Input, Phase, string>({
     name: 'weltsicht.graph-with-ports',
-    version: 2,
+    version: 3,
     migrate: (rawInput, rawCheckpoint, fromVersion) => {
       const checkpoint = rawCheckpoint as Record<string, unknown>;
       if (fromVersion === 1 && checkpoint['phase'] === 'result' && !('children' in checkpoint)) {
@@ -222,7 +231,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               const inputs = inputsFor(candidate.id);
               return (
                 (candidate.type !== 'input' && !inputs.length) ||
-                !['agent', 'wait', 'approval'].includes(candidate.type)
+                !['agent', 'wait', 'approval', 'compact'].includes(candidate.type)
               );
             });
             if (nextFast) {
@@ -277,18 +286,33 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               return { status: 'running', checkpoint: { phase: 'dispatch', ...ledger } };
             }
             const asyncNodes = ready.filter(
-              (candidate) => candidate.type === 'agent' || candidate.type === 'wait',
+              (candidate) =>
+                candidate.type === 'agent' || candidate.type === 'wait' || candidate.type === 'compact',
             );
             if (asyncNodes.length) {
-              if (ledger.count + asyncNodes.length > 200)
-                throw new Error('Превышен лимит: 200 шагов за запуск.');
+              const sessionMutating = asyncNodes.find(
+                (node) =>
+                  (node.type === 'agent' &&
+                    node.config.sessionMode === 'shared' &&
+                    Boolean(task.input.sessionConversationId)) ||
+                  node.type === 'compact',
+              );
+              const batch = sessionMutating ? [sessionMutating] : asyncNodes;
+              if (ledger.count + batch.length > 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
               const children: ChildWait[] = [];
-              for (const node of asyncNodes) {
+              for (const node of batch) {
                 const inputs = inputsFor(node.id);
                 const values = valuesFor(task.input.input, inputs);
                 const child = await tx.createTask(
                   nodeTask,
-                  { node, values },
+                  {
+                    node,
+                    values,
+                    ...(task.input.sessionId ? { sessionId: task.input.sessionId } : {}),
+                    ...(task.input.sessionConversationId
+                      ? { sessionConversationId: task.input.sessionConversationId }
+                      : {}),
+                  },
                   { ownership: { kind: 'task', taskId: task.id } },
                 );
                 run.steps.push(stepFor(node, String(child), values, inputs, runtime.now()));
@@ -398,6 +422,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               runtime.now(),
               outcome.result.usage,
               outcome.result.toolCalls,
+              outcome.result.entryId,
             );
             ledger = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact);
           }

@@ -7,7 +7,7 @@ test('shows a thinking constructor and connected Pi Durable runtime', async ({ p
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Соберите ход мысли.' })).toBeVisible();
   await expect(page.locator('.runtime-badge')).toHaveClass(/online/);
-  await expect(page.locator('.shape-card')).toHaveCount(9);
+  await expect(page.locator('.shape-card')).toHaveCount(10);
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
   await page.screenshot({ path: testInfo.outputPath('thinking-workspace.png') });
 });

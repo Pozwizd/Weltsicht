@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { once } from 'node:events';
-import { parseDiagram } from '../shared/workflow.js';
+import type { CompactionStrategy, SessionJson } from '../shared/session.js';
+import { isValidProviderId, parseDiagram } from '../shared/workflow.js';
 import { ApiError, openRuntime } from './runtime.js';
 
 type Runtime = Awaited<ReturnType<typeof openRuntime>>;
@@ -27,17 +28,21 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
     throw new ApiError(400, 'Некорректный JSON.');
   }
 }
-async function emptyPostBody(request: IncomingMessage): Promise<void> {
+async function optionalBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   if (!request.headers['content-type']?.includes('application/json'))
     throw new ApiError(415, 'Ожидался application/json.');
   const raw = (await readBody(request)).trim();
-  if (!raw) return;
+  if (!raw) return {};
   try {
     const data: unknown = JSON.parse(raw);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+    return data as Record<string, unknown>;
   } catch {
     throw new ApiError(400, 'Некорректный JSON.');
   }
+}
+async function emptyPostBody(request: IncomingMessage): Promise<void> {
+  await optionalBody(request);
 }
 function send(response: ServerResponse, status: number, value: unknown) {
   response.writeHead(status, {
@@ -45,6 +50,36 @@ function send(response: ServerResponse, status: number, value: unknown) {
     'cache-control': 'no-store',
   });
   response.end(JSON.stringify(value));
+}
+function streamSse<T>(
+  response: ServerResponse,
+  watch: {
+    readonly value: T;
+    start(listener: (value: T) => Promise<void>): void;
+    stop(): Promise<unknown>;
+    readonly closed: Promise<unknown>;
+  },
+) {
+  response.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  });
+  response.write(`data: ${JSON.stringify(watch.value)}\n\n`);
+  const heartbeat = setInterval(() => response.write(': keepalive\n\n'), 15000);
+  response.on('close', () => {
+    clearInterval(heartbeat);
+    void watch.stop();
+  });
+  watch.start(async (value) => {
+    if (!response.destroyed && !response.write(`data: ${JSON.stringify(value)}\n\n`))
+      await Promise.race([once(response, 'drain'), once(response, 'close')]);
+  });
+  void watch.closed.then(() => {
+    clearInterval(heartbeat);
+    response.end();
+  });
 }
 export function createApi(runtime: Runtime) {
   return createServer(async (request, response) => {
@@ -67,33 +102,41 @@ export function createApi(runtime: Runtime) {
       if (parts[0] !== 'api') throw new ApiError(404, 'API-маршрут не найден.');
       if (request.method === 'GET' && url.pathname === '/api/health')
         return send(response, 200, await runtime.health());
-      if (request.method === 'GET' && url.pathname === '/api/auth/openai')
-        return send(response, 200, await runtime.auth.status());
-      if (request.method === 'POST' && url.pathname === '/api/auth/openai/login') {
-        await emptyPostBody(request);
-        return send(response, 202, runtime.auth.begin());
-      }
-      if (request.method === 'POST' && url.pathname === '/api/auth/openai/answer') {
-        const data = await body(request);
-        if (
-          typeof data['id'] !== 'string' ||
-          typeof data['promptId'] !== 'string' ||
-          typeof data['value'] !== 'string'
-        )
-          throw new ApiError(400, 'Некорректный ответ авторизации.');
-        runtime.auth.answer(data['id'], data['promptId'], data['value']);
-        return send(response, 200, { ok: true });
-      }
-      if (request.method === 'POST' && url.pathname === '/api/auth/openai/cancel') {
-        const data = await body(request);
-        if (typeof data['id'] !== 'string') throw new ApiError(400, 'Не указан вход для отмены.');
-        await runtime.auth.cancel(data['id']);
-        return send(response, 200, await runtime.auth.status());
-      }
-      if (request.method === 'POST' && url.pathname === '/api/auth/openai/logout') {
-        await emptyPostBody(request);
-        await runtime.auth.logout();
-        return send(response, 200, await runtime.auth.status());
+      if (request.method === 'GET' && url.pathname === '/api/providers')
+        return send(response, 200, await runtime.providers());
+      if (parts[1] === 'providers' && parts[3] === 'models' && parts.length === 4 && request.method === 'GET')
+        return send(response, 200, await runtime.providerModels(decodeURIComponent(parts[2])));
+      if (parts[1] === 'auth' && parts.length >= 3 && parts.length <= 4) {
+        const providerId = decodeURIComponent(parts[2]);
+        if (!isValidProviderId(providerId)) throw new ApiError(404, 'Неизвестный провайдер.');
+        if (parts.length === 3 && request.method === 'GET')
+          return send(response, 200, await runtime.providerAuth.status(providerId));
+        if (parts.length === 4 && request.method === 'POST') {
+          if (parts[3] === 'login') {
+            await emptyPostBody(request);
+            return send(response, 202, runtime.providerAuth.begin(providerId));
+          }
+          if (parts[3] === 'answer') {
+            const data = await body(request);
+            if (
+              typeof data['id'] !== 'string' ||
+              typeof data['promptId'] !== 'string' ||
+              typeof data['value'] !== 'string'
+            )
+              throw new ApiError(400, 'Некорректный ответ авторизации.');
+            runtime.providerAuth.answer(providerId, data['id'], data['promptId'], data['value']);
+            return send(response, 200, { ok: true });
+          }
+          if (parts[3] === 'cancel') {
+            const data = await body(request);
+            if (typeof data['id'] !== 'string') throw new ApiError(400, 'Не указан вход для отмены.');
+            return send(response, 200, await runtime.providerAuth.cancel(providerId, data['id']));
+          }
+          if (parts[3] === 'logout') {
+            await emptyPostBody(request);
+            return send(response, 200, await runtime.providerAuth.logout(providerId));
+          }
+        }
       }
       if (request.method === 'GET' && url.pathname === '/api/tools')
         return send(response, 200, runtime.tools());
@@ -154,8 +197,7 @@ export function createApi(runtime: Runtime) {
         if (typeof data['prompt'] !== 'string') throw new ApiError(400, 'Опишите задачу текстом.');
         if (
           data['provider'] !== undefined &&
-          data['provider'] !== 'openai' &&
-          data['provider'] !== 'anthropic'
+          (typeof data['provider'] !== 'string' || !isValidProviderId(data['provider']))
         )
           throw new ApiError(400, 'Неизвестный провайдер.');
         if (data['model'] !== undefined && typeof data['model'] !== 'string')
@@ -279,27 +321,188 @@ export function createApi(runtime: Runtime) {
         return send(response, 200, { ok: true });
       }
       if (parts[1] === 'runs' && parts[3] === 'events' && parts.length === 4 && request.method === 'GET') {
-        const watch = await runtime.watch(parts[2]);
-        response.writeHead(200, {
-          'content-type': 'text/event-stream',
-          'cache-control': 'no-cache, no-transform',
-          connection: 'keep-alive',
-          'x-accel-buffering': 'no',
-        });
-        response.write(`data: ${JSON.stringify(watch.value)}\n\n`);
-        const heartbeat = setInterval(() => response.write(': keepalive\n\n'), 15000);
-        response.on('close', () => {
-          clearInterval(heartbeat);
-          void watch.stop();
-        });
-        watch.start(async (value) => {
-          if (!response.destroyed && !response.write(`data: ${JSON.stringify(value)}\n\n`))
-            await Promise.race([once(response, 'drain'), once(response, 'close')]);
-        });
-        void watch.closed.then(() => {
-          clearInterval(heartbeat);
-          response.end();
-        });
+        streamSse(response, await runtime.watch(parts[2]));
+        return;
+      }
+      if (url.pathname === '/api/sessions') {
+        if (request.method === 'GET') return send(response, 200, await runtime.sessions.list());
+        if (request.method === 'POST')
+          return send(response, 201, await runtime.sessions.create(await body(request)));
+      }
+      if (parts[1] === 'sessions' && parts.length === 3) {
+        if (request.method === 'GET') return send(response, 200, await runtime.sessions.get(parts[2]));
+        if (request.method === 'PATCH')
+          return send(response, 200, await runtime.sessions.update(parts[2], await body(request)));
+        if (request.method === 'DELETE') {
+          await readBody(request);
+          await runtime.sessions.remove(parts[2]);
+          return send(response, 200, { ok: true });
+        }
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'turns' &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        const data = await body(request);
+        if (typeof data['input'] !== 'string' || !data['input'].trim() || data['input'].length > 20000)
+          throw new ApiError(400, 'Укажите входной текст хода сессии до 20 000 символов.');
+        if (
+          data['requestId'] !== undefined &&
+          (typeof data['requestId'] !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(data['requestId']))
+        )
+          throw new ApiError(400, 'Некорректный requestId.');
+        if (data['revision'] !== undefined && !Number.isSafeInteger(data['revision']))
+          throw new ApiError(400, 'Некорректная версия графа.');
+        return send(
+          response,
+          201,
+          await runtime.startSessionTurn(parts[2], {
+            input: data['input'],
+            ...(typeof data['workflowId'] === 'string' ? { workflowId: data['workflowId'] } : {}),
+            ...(typeof data['revision'] === 'number' ? { revision: data['revision'] } : {}),
+            ...(typeof data['requestId'] === 'string' ? { requestId: data['requestId'] } : {}),
+          }),
+        );
+      }
+      if (
+        parts[1] === 'sessions' &&
+        (parts[3] === 'steer' || parts[3] === 'messages') &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        const data = await body(request);
+        if (typeof data['content'] !== 'string') throw new ApiError(400, 'Укажите текст сообщения.');
+        const mode =
+          data['mode'] !== undefined
+            ? (data['mode'] as 'steer' | 'followUp' | 'reject')
+            : parts[3] === 'steer'
+              ? 'steer'
+              : 'followUp';
+        const requestId = typeof data['requestId'] === 'string' ? data['requestId'] : undefined;
+        return send(
+          response,
+          202,
+          await runtime.sessions.submitMessage(parts[2], {
+            content: data['content'],
+            mode,
+            ...(requestId ? { requestId } : {}),
+          }),
+        );
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'abort' &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        await emptyPostBody(request);
+        return send(response, 200, await runtime.sessions.abort(parts[2]));
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'reset' &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        const data = await optionalBody(request);
+        const handoff = typeof data['handoff'] === 'string' ? data['handoff'] : undefined;
+        return send(response, 200, await runtime.sessions.reset(parts[2], handoff));
+      }
+      if (parts[1] === 'sessions' && parts[3] === 'fork' && parts.length === 4 && request.method === 'POST') {
+        const data = await body(request);
+        if (typeof data['at'] !== 'number') throw new ApiError(400, 'Укажите номер записи (at) для форка.');
+        return send(
+          response,
+          201,
+          await runtime.sessions.fork(parts[2], {
+            at: data['at'],
+            ...(typeof data['title'] === 'string' ? { title: data['title'] } : {}),
+            ...(typeof data['workflowId'] === 'string' ? { workflowId: data['workflowId'] } : {}),
+            ...(typeof data['compactionStrategy'] === 'string'
+              ? { compactionStrategy: data['compactionStrategy'] as CompactionStrategy }
+              : {}),
+          }),
+        );
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'compact' &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        const data = await optionalBody(request);
+        return send(
+          response,
+          200,
+          await runtime.sessions.compact(parts[2], {
+            ...(typeof data['instructions'] === 'string' ? { instructions: data['instructions'] } : {}),
+            ...(typeof data['strategy'] === 'string'
+              ? { strategy: data['strategy'] as CompactionStrategy }
+              : {}),
+          }),
+        );
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'context' &&
+        parts.length === 4 &&
+        request.method === 'GET'
+      ) {
+        return send(response, 200, await runtime.sessions.context(parts[2]));
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'context' &&
+        parts[4] === 'edit' &&
+        parts.length === 5 &&
+        request.method === 'POST'
+      ) {
+        const data = await body(request);
+        if (typeof data['target'] !== 'number' || typeof data['action'] !== 'string')
+          throw new ApiError(400, 'Укажите target EntryId и action (omit | replace).');
+        return send(
+          response,
+          200,
+          await runtime.sessions.editContext(parts[2], {
+            target: data['target'],
+            action: data['action'] as 'omit' | 'replace',
+            ...(typeof data['text'] === 'string' ? { text: data['text'] } : {}),
+          }),
+        );
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'tool-decision' &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        const data = await body(request);
+        if (typeof data['approvalId'] !== 'string' || typeof data['decision'] !== 'string')
+          throw new ApiError(400, 'Укажите approvalId и decision.');
+        const args =
+          data['args'] && typeof data['args'] === 'object' && !Array.isArray(data['args'])
+            ? (data['args'] as Record<string, SessionJson>)
+            : undefined;
+        return send(
+          response,
+          200,
+          await runtime.sessions.decideTool(parts[2], {
+            approvalId: data['approvalId'],
+            decision: data['decision'] as 'allow' | 'allow_session' | 'deny',
+            ...(args ? { args } : {}),
+            ...(typeof data['reason'] === 'string' ? { reason: data['reason'] } : {}),
+          }),
+        );
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'events' &&
+        parts.length === 4 &&
+        request.method === 'GET'
+      ) {
+        streamSse(response, await runtime.sessions.watch(parts[2]));
         return;
       }
       throw new ApiError(404, 'API-маршрут не найден.');

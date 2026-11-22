@@ -3,6 +3,9 @@ import type {
   EvalCase,
   KnowledgeDocSummary,
   McpServerStatus,
+  NodeConfig,
+  ProviderModelInfo,
+  ProviderSummary,
   RunState,
   RunSummary,
   RuntimeHealth,
@@ -10,6 +13,13 @@ import type {
   ToolCatalogItem,
   WorkflowEvalSuite,
 } from '../../shared/workflow';
+import type {
+  CompactionStrategy,
+  SessionContextView,
+  SessionJson,
+  SessionState,
+  ToolPolicy,
+} from '../../shared/session';
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers);
@@ -26,6 +36,8 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
 }
 export const runtimeApi = {
   health: () => api<RuntimeHealth>('/health'),
+  providers: () => api<ProviderSummary[]>('/providers'),
+  providerModels: (id: string) => api<ProviderModelInfo[]>(`/providers/${encodeURIComponent(id)}/models`),
   tools: () => api<ToolCatalogItem[]>('/tools'),
   mcpStatus: () => api<McpServerStatus[]>('/mcp'),
   reloadMcp: () => api<McpServerStatus[]>('/mcp/reload', { method: 'POST', body: '{}' }),
@@ -43,7 +55,7 @@ export const runtimeApi = {
       body: JSON.stringify({ workflow, revision }),
     }),
   deleteWorkflow: (id: string) => api(`/workflows/${id}`, { method: 'DELETE' }),
-  draft: (prompt: string, provider?: 'openai' | 'anthropic', model?: string) =>
+  draft: (prompt: string, provider?: string, model?: string) =>
     api<Diagram>('/workflows/draft', {
       method: 'POST',
       signal: AbortSignal.timeout(90000),
@@ -77,5 +89,90 @@ export const runtimeApi = {
       method: 'POST',
       signal: AbortSignal.timeout(120000),
       body: JSON.stringify({ revision }),
+    }),
+  sessions: () => api<SessionState[]>('/sessions'),
+  createSession: (body: {
+    title?: string;
+    workflowId?: string;
+    cwd?: string;
+    provider?: string;
+    model?: string;
+    thinkingLevel?: NodeConfig['thinkingLevel'];
+    instructions?: string;
+    tools?: string[];
+    toolPolicy?: ToolPolicy;
+    compactionStrategy?: CompactionStrategy;
+  }) => api<SessionState>('/sessions', { method: 'POST', body: JSON.stringify(body) }),
+  getSession: (id: string) => api<SessionState>(`/sessions/${encodeURIComponent(id)}`),
+  updateSession: (
+    id: string,
+    body: Partial<{
+      title: string;
+      workflowId: string;
+      cwd: string;
+      provider: string;
+      model: string;
+      thinkingLevel: NodeConfig['thinkingLevel'];
+      instructions: string;
+      tools: string[];
+      toolPolicy: ToolPolicy;
+      compactionStrategy: CompactionStrategy;
+    }>,
+  ) =>
+    api<SessionState>(`/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteSession: (id: string) =>
+    api<{ ok: boolean }>(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  startSessionTurn: (
+    id: string,
+    body: { input: string; workflowId?: string; revision?: number; requestId?: string },
+  ) =>
+    api<RunState>(`/sessions/${encodeURIComponent(id)}/turns`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  steerSession: (id: string, content: string, mode: 'steer' | 'followUp' = 'steer') =>
+    api<{ submissionId: string; session: SessionState }>(`/sessions/${encodeURIComponent(id)}/steer`, {
+      method: 'POST',
+      body: JSON.stringify({ content, mode }),
+    }),
+  abortSession: (id: string) =>
+    api<SessionState>(`/sessions/${encodeURIComponent(id)}/abort`, { method: 'POST', body: '{}' }),
+  resetSession: (id: string, handoff?: string) =>
+    api<SessionState>(`/sessions/${encodeURIComponent(id)}/reset`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(handoff ? { handoff } : {}) }),
+    }),
+  forkSession: (id: string, at: number, title?: string) =>
+    api<SessionState>(`/sessions/${encodeURIComponent(id)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify({ at, ...(title ? { title } : {}) }),
+    }),
+  compactSession: (id: string, body?: { instructions?: string; strategy?: CompactionStrategy }) =>
+    api<{ compacted: boolean; strategy: CompactionStrategy; context: SessionContextView }>(
+      `/sessions/${encodeURIComponent(id)}/compact`,
+      {
+        method: 'POST',
+        signal: AbortSignal.timeout(60000),
+        body: JSON.stringify(body ?? {}),
+      },
+    ),
+  sessionContext: (id: string) => api<SessionContextView>(`/sessions/${encodeURIComponent(id)}/context`),
+  editSessionContext: (id: string, body: { target: number; action: 'omit' | 'replace'; text?: string }) =>
+    api<SessionContextView>(`/sessions/${encodeURIComponent(id)}/context/edit`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  decideSessionTool: (
+    id: string,
+    body: {
+      approvalId: string;
+      decision: 'allow' | 'allow_session' | 'deny';
+      args?: Record<string, SessionJson>;
+      reason?: string;
+    },
+  ) =>
+    api<SessionState>(`/sessions/${encodeURIComponent(id)}/tool-decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 };

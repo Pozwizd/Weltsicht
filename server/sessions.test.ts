@@ -1,0 +1,469 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
+import type { SessionContextView, SessionState } from '../shared/session.js';
+import { FileCredentialStore } from './credentials.js';
+import { createApi } from './http.js';
+import { openRuntime } from './runtime.js';
+
+async function tempEnv(t: TestContext) {
+  await mkdir('.weltsicht/tests', { recursive: true });
+  const root = resolve(`.weltsicht/tests/sessions-${crypto.randomUUID()}`);
+  const cwd = resolve(root, 'workspace');
+  await mkdir(cwd, { recursive: true });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true }).catch(() => undefined);
+  });
+  return { root, cwd, database: resolve(root, 'runtime.sqlite') };
+}
+
+async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => boolean): Promise<T> {
+  for (let i = 0; i < 300; i++) {
+    const value = await read();
+    if (matches(value)) return value;
+    await delay(15);
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+async function createTestModels(database: string, provider: ReturnType<typeof fauxProvider>['provider']) {
+  const store = await FileCredentialStore.open(`${database}.auth`);
+  const models = createModels({ credentials: store });
+  models.setProvider(provider);
+  return models;
+}
+
+async function startApi(runtime: Awaited<ReturnType<typeof openRuntime>>) {
+  const server = createApi(runtime);
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No server address');
+  const base = `http://127.0.0.1:${address.port}/api`;
+  const post = (path: string, body: unknown = {}) =>
+    fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  return {
+    base,
+    post,
+    close: async () => {
+      server.close();
+      server.closeAllConnections();
+      await runtime.close();
+    },
+  };
+}
+
+test(
+  'coding tools respect cwd sandbox and beforeTool pauses mutating tools for approval',
+  { timeout: 25000 },
+  async (t) => {
+    const { root, cwd, database } = await tempEnv(t);
+    await writeFile(resolve(cwd, 'hello.txt'), 'привет из cwd', 'utf8');
+    await writeFile(resolve(root, 'outside.txt'), 'секрет снаружи', 'utf8');
+
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    let readInsideOutput = '';
+    let readOutsideError = '';
+
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage([fauxToolCall('read', { path: 'hello.txt' }, { id: 'call-read-in' })], {
+          stopReason: 'toolUse',
+        }),
+      (transcript) => {
+        const last = transcript.messages.at(-1);
+        if (last?.role === 'toolResult') {
+          readInsideOutput = last.content
+            .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n');
+        }
+        return fauxAssistantMessage(
+          [fauxToolCall('read', { path: '../outside.txt' }, { id: 'call-read-out' })],
+          {
+            stopReason: 'toolUse',
+          },
+        );
+      },
+      (transcript) => {
+        const last = transcript.messages.at(-1);
+        if (last?.role === 'toolResult') {
+          readOutsideError = last.content
+            .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n');
+        }
+        return fauxAssistantMessage('Чтение проверено.');
+      },
+      () =>
+        fauxAssistantMessage(
+          [fauxToolCall('write', { path: 'created.txt', content: 'denied-body' }, { id: 'call-write-deny' })],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Запись была отклонена.'),
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall(
+              'write',
+              { path: 'created.txt', content: 'allowed-body' },
+              { id: 'call-write-allow' },
+            ),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Файл создан после разрешения.'),
+      () =>
+        fauxAssistantMessage(
+          [fauxToolCall('write', { path: 'second.txt', content: 'auto-body' }, { id: 'call-write-auto' })],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Второй файл создан без паузы.'),
+    ]);
+
+    const models = await createTestModels(database, faux.provider);
+    const runtime = await openRuntime(database, models);
+    const api = await startApi(runtime);
+
+    try {
+      const createdRes = await api.post('/sessions', {
+        title: 'Coding sandbox',
+        cwd,
+        provider: 'openai',
+        model: 'gpt-6-sol',
+        tools: ['read', 'write', 'edit', 'bash'],
+        toolPolicy: 'confirm',
+      });
+      assert.equal(createdRes.status, 201);
+      const session = (await createdRes.json()) as SessionState;
+
+      // Turn 1: read inside passes immediately, read outside blocked by beforeTool.
+      const msg1 = await api.post(`/sessions/${session.id}/messages`, { content: 'Прочитай файлы' });
+      assert.equal(msg1.status, 202);
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) =>
+          ctx.entries.some((entry) => entry.role === 'assistant' && entry.text.includes('Чтение проверено')),
+      );
+      assert.ok(readInsideOutput.includes('привет из cwd'));
+      assert.match(readOutsideError, /рабочего каталога/);
+
+      // Turn 2: write pauses on beforeTool, then denied.
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Запиши первый файл' });
+      const awaitingDeny = await waitFor(
+        async () => (await (await fetch(`${api.base}/sessions/${session.id}`)).json()) as SessionState,
+        (s) => s.pendingTool?.toolName === 'write',
+      );
+      const denyRes = await api.post(`/sessions/${session.id}/tool-decision`, {
+        approvalId: awaitingDeny.pendingTool!.id,
+        decision: 'deny',
+        reason: 'Не создавай этот файл',
+      });
+      assert.equal(denyRes.status, 200);
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Запись была отклонена')),
+      );
+      await assert.rejects(readFile(resolve(cwd, 'created.txt'), 'utf8'));
+
+      // Turn 3: write pauses, then allowed for entire session.
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Запиши с разрешением на сессию' });
+      const awaitingAllow = await waitFor(
+        async () => (await (await fetch(`${api.base}/sessions/${session.id}`)).json()) as SessionState,
+        (s) => s.pendingTool?.toolName === 'write',
+      );
+      const allowRes = await api.post(`/sessions/${session.id}/tool-decision`, {
+        approvalId: awaitingAllow.pendingTool!.id,
+        decision: 'allow_session',
+      });
+      assert.equal(allowRes.status, 200);
+      const updatedSession = (await allowRes.json()) as SessionState;
+      assert.equal(updatedSession.toolPolicy, 'auto');
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Файл создан после разрешения')),
+      );
+      assert.equal(await readFile(resolve(cwd, 'created.txt'), 'utf8'), 'allowed-body');
+
+      // Turn 4: subsequent write executes automatically without pendingTool.
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Запиши второй файл' });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Второй файл создан без паузы')),
+      );
+      assert.equal(await readFile(resolve(cwd, 'second.txt'), 'utf8'), 'auto-body');
+      assert.equal(
+        ((await (await fetch(`${api.base}/sessions/${session.id}`)).json()) as SessionState).pendingTool,
+        null,
+      );
+    } finally {
+      await api.close();
+    }
+  },
+);
+
+test(
+  'sessions survive SQLite reopen, support Context X-Ray edits, and reset with handoff',
+  { timeout: 25000 },
+  async (t) => {
+    const { cwd, database } = await tempEnv(t);
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    let seenMessagesText = '';
+    faux.setResponses([
+      () => fauxAssistantMessage('Первый ответ модели'),
+      () => fauxAssistantMessage('Второй ответ модели'),
+      (transcript) => {
+        seenMessagesText = transcript.messages
+          .map((m) =>
+            typeof m.content === 'string'
+              ? m.content
+              : m.content
+                  .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+                  .map((p) => p.text)
+                  .join(' '),
+          )
+          .join('\n');
+        return fauxAssistantMessage('Третий ответ после редактирования');
+      },
+    ]);
+
+    const models1 = await createTestModels(database, faux.provider);
+    const runtime1 = await openRuntime(database, models1);
+    const api1 = await startApi(runtime1);
+    let sessionId = '';
+    try {
+      const created = await api1.post('/sessions', {
+        title: 'Долгая сессия',
+        cwd,
+        provider: 'openai',
+        model: 'gpt-6-sol',
+      });
+      assert.equal(created.status, 201);
+      sessionId = ((await created.json()) as SessionState).id;
+
+      await api1.post(`/sessions/${sessionId}/messages`, { content: 'Первая важная реплика' });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api1.base}/sessions/${sessionId}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Первый ответ модели')),
+      );
+      await api1.post(`/sessions/${sessionId}/messages`, { content: 'Вторая реплика для замены' });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api1.base}/sessions/${sessionId}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Второй ответ модели')),
+      );
+    } finally {
+      await api1.close();
+    }
+
+    // Reopen SQLite and verify persistence + Context X-Ray edits + reset.
+    const models2 = await createTestModels(database, faux.provider);
+    const runtime2 = await openRuntime(database, models2);
+    const api2 = await startApi(runtime2);
+    try {
+      const restored = (await (await fetch(`${api2.base}/sessions/${sessionId}`)).json()) as SessionState;
+      assert.equal(restored.title, 'Долгая сессия');
+
+      const beforeEdit = (await (
+        await fetch(`${api2.base}/sessions/${sessionId}/context`)
+      ).json()) as SessionContextView;
+      const firstUser = beforeEdit.entries.find((e) => e.role === 'user' && e.text.includes('Первая'))!;
+      const secondUser = beforeEdit.entries.find((e) => e.role === 'user' && e.text.includes('Вторая'))!;
+      assert.ok(firstUser && secondUser);
+      assert.ok(beforeEdit.contextWindow > 0);
+      assert.ok(beforeEdit.estimatedTokens > 0);
+
+      const omitRes = await api2.post(`/sessions/${sessionId}/context/edit`, {
+        target: firstUser.id,
+        action: 'omit',
+      });
+      assert.equal(omitRes.status, 200);
+      const afterOmit = (await omitRes.json()) as SessionContextView;
+      const omittedEntry = afterOmit.entries.find((e) => e.id === firstUser.id)!;
+      assert.equal(omittedEntry.inContext, false);
+      assert.equal(omittedEntry.edited, true);
+
+      const replaceRes = await api2.post(`/sessions/${sessionId}/context/edit`, {
+        target: secondUser.id,
+        action: 'replace',
+        text: 'Очищенная формулировка второго запроса',
+      });
+      assert.equal(replaceRes.status, 200);
+      const afterReplace = (await replaceRes.json()) as SessionContextView;
+      assert.equal(
+        afterReplace.entries.find((e) => e.id === secondUser.id)?.text,
+        'Очищенная формулировка второго запроса',
+      );
+
+      await api2.post(`/sessions/${sessionId}/messages`, { content: 'Третий шаг' });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api2.base}/sessions/${sessionId}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Третий ответ')),
+      );
+      assert.ok(!seenMessagesText.includes('Первая важная реплика'));
+      assert.ok(seenMessagesText.includes('Очищенная формулировка второго запроса'));
+
+      const resetRes = await api2.post(`/sessions/${sessionId}/reset`, {
+        handoff: 'Стартуем чистую ветку с итогом этапа 1',
+      });
+      assert.equal(resetRes.status, 200);
+      const afterReset = (await (
+        await fetch(`${api2.base}/sessions/${sessionId}/context`)
+      ).json()) as SessionContextView;
+      const activeTexts = afterReset.entries.filter((e) => e.inContext).map((e) => e.text);
+      assert.ok(activeTexts.some((t) => t.includes('Стартуем чистую ветку с итогом этапа 1')));
+      assert.ok(!activeTexts.some((t) => t.includes('Третий ответ')));
+    } finally {
+      await api2.close();
+    }
+  },
+);
+
+test(
+  'forks isolate branches at EntryId and beforeCompact executes prune_tools and structured_memory strategies',
+  { timeout: 25000 },
+  async (t) => {
+    const { cwd, database } = await tempEnv(t);
+    const largeDoc = 'X'.repeat(450);
+    await writeFile(resolve(cwd, 'big.md'), largeDoc, 'utf8');
+
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage([fauxToolCall('read', { path: 'big.md' }, { id: 'call-big-read' })], {
+          stopReason: 'toolUse',
+        }),
+      () => fauxAssistantMessage('Анализ большого документа завершён.'),
+      () => fauxAssistantMessage('Второе сообщение перед сжатием для накопления истории.'),
+    ]);
+
+    const models = await createTestModels(database, faux.provider);
+    const runtime = await openRuntime(database, models, {
+      compaction: { keepRecentTokens: 1, reserveTokens: 1000, backgroundTokens: 0 },
+    });
+    const api = await startApi(runtime);
+
+    try {
+      const created = await api.post('/sessions', {
+        title: 'Compaction Lab',
+        cwd,
+        provider: 'openai',
+        model: 'gpt-6-sol',
+        tools: ['read'],
+        toolPolicy: 'confirm',
+      });
+      assert.equal(created.status, 201);
+      const rootSession = (await created.json()) as SessionState;
+
+      await api.post(`/sessions/${rootSession.id}/messages`, { content: 'Изучи big.md и сделай вывод' });
+      const afterTurn1 = await waitFor(
+        async () =>
+          (await (
+            await fetch(`${api.base}/sessions/${rootSession.id}/context`)
+          ).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Анализ большого документа')),
+      );
+      const turn1Assistant = afterTurn1.entries.find((e) => e.text.includes('Анализ большого документа'))!;
+
+      await api.post(`/sessions/${rootSession.id}/messages`, { content: 'Уточни следующий шаг по плану' });
+      const afterTurn2 = await waitFor(
+        async () =>
+          (await (
+            await fetch(`${api.base}/sessions/${rootSession.id}/context`)
+          ).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Второе сообщение перед сжатием')),
+      );
+      const turn2Assistant = afterTurn2.entries.find((e) =>
+        e.text.includes('Второе сообщение перед сжатием'),
+      )!;
+      assert.ok(afterTurn2.touchedFiles.read.includes('big.md'));
+
+      // Fork 1: from turn1 (prefix isolation check)
+      const prefixForkRes = await api.post(`/sessions/${rootSession.id}/fork`, {
+        at: turn1Assistant.id,
+        title: 'Форк с хода 1',
+      });
+      assert.equal(prefixForkRes.status, 201);
+      const prefixFork = (await prefixForkRes.json()) as SessionState;
+      assert.equal(prefixFork.parentSessionId, rootSession.id);
+      assert.equal(prefixFork.forkedAtEntryId, turn1Assistant.id);
+      const prefixCtx = (await (
+        await fetch(`${api.base}/sessions/${prefixFork.id}/context`)
+      ).json()) as SessionContextView;
+      assert.ok(prefixCtx.entries.some((e) => e.text.includes('Анализ большого документа')));
+      assert.ok(!prefixCtx.entries.some((e) => e.text.includes('Второе сообщение перед сжатием')));
+
+      // Fork 2: from turn2 -> compact with prune_tools via native CompactionTask + beforeCompact
+      const forkPruneRes = await api.post(`/sessions/${rootSession.id}/fork`, {
+        at: turn2Assistant.id,
+        title: 'Форк prune_tools',
+        compactionStrategy: 'prune_tools',
+      });
+      assert.equal(forkPruneRes.status, 201);
+      const forkPrune = (await forkPruneRes.json()) as SessionState;
+      const compactPruneRes = await api.post(`/sessions/${forkPrune.id}/compact`, {
+        strategy: 'prune_tools',
+      });
+      assert.equal(compactPruneRes.status, 200);
+      const compactPrune = (await compactPruneRes.json()) as {
+        compacted: boolean;
+        strategy: string;
+        context: SessionContextView;
+      };
+      assert.equal(compactPrune.compacted, true);
+      assert.equal(compactPrune.strategy, 'prune_tools');
+      const pruneSummary = compactPrune.context.entries.find((e) => e.role === 'compaction');
+      assert.ok(pruneSummary, 'Expected compaction entry for prune_tools');
+      assert.match(pruneSummary.text, /\[Сжатие: prune_tools\]/);
+      assert.match(pruneSummary.text, /\[tool output pruned:/);
+      assert.ok(pruneSummary.text.includes('big.md'));
+
+      // Fork 3: from turn2 -> compact with structured_memory
+      const forkStructRes = await api.post(`/sessions/${rootSession.id}/fork`, {
+        at: turn2Assistant.id,
+        title: 'Форк structured_memory',
+        compactionStrategy: 'structured_memory',
+      });
+      assert.equal(forkStructRes.status, 201);
+      const forkStruct = (await forkStructRes.json()) as SessionState;
+      const compactStructRes = await api.post(`/sessions/${forkStruct.id}/compact`, {
+        strategy: 'structured_memory',
+        instructions: 'Сохрани путь к big.md',
+      });
+      assert.equal(compactStructRes.status, 200);
+      const compactStruct = (await compactStructRes.json()) as {
+        compacted: boolean;
+        strategy: string;
+        context: SessionContextView;
+      };
+      assert.equal(compactStruct.compacted, true);
+      const structSummary = compactStruct.context.entries.find((e) => e.role === 'compaction');
+      assert.ok(structSummary, 'Expected compaction entry for structured_memory');
+      assert.ok(structSummary.text.includes('## Цели и ограничения'));
+      assert.ok(structSummary.text.includes('## Прочитанные и изменённые файлы'));
+      assert.ok(structSummary.text.includes('big.md'));
+      assert.ok(structSummary.text.includes('Сохрани путь к big.md'));
+
+      // Parent root session was not compacted by child forks
+      const rootCtxNow = (await (
+        await fetch(`${api.base}/sessions/${rootSession.id}/context`)
+      ).json()) as SessionContextView;
+      assert.ok(!rootCtxNow.entries.some((e) => e.role === 'compaction'));
+    } finally {
+      await api.close();
+    }
+  },
+);

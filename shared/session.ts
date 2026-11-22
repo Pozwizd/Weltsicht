@@ -1,0 +1,91 @@
+import type { NodeConfig, StepUsage } from './workflow';
+
+export type JsonScalar = string | number | boolean | null;
+export type SessionJson = JsonScalar | SessionJson[] | { [key: string]: SessionJson };
+
+export type ToolPolicy = 'confirm' | 'auto';
+export type CompactionStrategy = 'default' | 'prune_tools' | 'structured_memory';
+
+export type PendingToolApproval = {
+  id: string;
+  callId: string;
+  toolName: string;
+  args: Record<string, SessionJson>;
+  createdAt: number;
+};
+
+export type SessionState = {
+  id: string;
+  conversationId: number;
+  title: string;
+  workflowId: string;
+  cwd: string;
+  provider: string;
+  model: string;
+  thinkingLevel: NodeConfig['thinkingLevel'];
+  instructions: string;
+  tools: string[];
+  toolPolicy: ToolPolicy;
+  compactionStrategy: CompactionStrategy;
+  parentSessionId?: string;
+  forkedAtEntryId?: number;
+  runIds: string[];
+  pendingTool: PendingToolApproval | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type SessionEntryView = {
+  id: number;
+  kind: string;
+  role: 'system' | 'user' | 'assistant' | 'toolResult' | 'compaction' | 'reset' | 'other';
+  text: string;
+  toolName?: string;
+  toolCalls?: { id: string; name: string; args: string }[];
+  estimatedTokens: number;
+  inContext: boolean;
+  edited: boolean;
+};
+
+export type SessionContextView = {
+  sessionId: string;
+  conversationId: number;
+  headEntryId: number | null;
+  contextWindow: number;
+  estimatedTokens: number;
+  compactionThresholds: {
+    reserveTokens: number;
+    keepRecentTokens: number;
+    backgroundTokens: number;
+  };
+  breakdown: {
+    system: number;
+    user: number;
+    assistant: number;
+    toolResult: number;
+    compaction: number;
+  };
+  touchedFiles: {
+    read: string[];
+    modified: string[];
+  };
+  entries: SessionEntryView[];
+};
+
+export type SessionActiveTool = {
+  id: string;
+  name: string;
+  status: 'pending' | 'running' | 'done';
+  output: string;
+  isError?: boolean;
+};
+
+export type SessionEventSnapshot = {
+  session: SessionState;
+  busy: boolean;
+  streamingText: string;
+  activeTools: SessionActiveTool[];
+  usage: StepUsage;
+  entries: SessionEntryView[];
+  compactionRunning: boolean;
+};

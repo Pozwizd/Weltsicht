@@ -1,10 +1,10 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createModels } from '@earendil-works/pi-ai/models';
 import type { Models } from '@earendil-works/pi-ai/models';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
-import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
+import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import {
   AssistantEntry,
+  CompactionEntry,
+  CompactionTask,
   configure,
   createRegistry,
   defineDoc,
@@ -16,9 +16,21 @@ import {
   ToolResultEntry,
   UsageDoc,
 } from '@earendil-works/pi-durable';
-import type { ConversationId, LiveState, TaskId, Tx } from '@earendil-works/pi-durable';
+import type {
+  CompactionInput,
+  CompactionResult,
+  CompactionSettings,
+  ConversationId,
+  EntryId,
+  LiveState,
+  TaskId,
+  Tx,
+  UsageState,
+} from '@earendil-works/pi-durable';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { interpolate, validateWorkflow, parseDiagram } from '../shared/workflow.js';
+import type { CompactionStrategy } from '../shared/session.js';
+import { interpolate, isValidProviderId, validateWorkflow, parseDiagram } from '../shared/workflow.js';
 import type {
   CanvasNode,
   Diagram,
@@ -27,9 +39,13 @@ import type {
   EvalCaseResult,
   KnowledgeDocSummary,
   McpServerStatus,
+  ProviderAuthMethod,
+  ProviderModelInfo,
+  ProviderSummary,
   RunState,
   RuntimeHealth,
   SavedWorkflow,
+  SessionMode,
   StepUsage,
   ToolCallTrace,
   ToolCatalogItem,
@@ -37,11 +53,21 @@ import type {
 } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
+import { ProviderAuthManager } from './provider-auth.js';
 import { ApiError } from './errors.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
 import { createBuiltinTools, createKnowledgeStore, type LookupFn } from './tools.js';
 import { createMcpBridge } from './mcp-bridge.js';
+import {
+  buildCompactionSummary,
+  createApprovalGate,
+  createCodingExtension,
+  createHarnessHooksExtension,
+  createSessionManager,
+  SessionCtxDoc,
+  SessionDoc,
+} from './sessions.js';
 import { extractFragment } from '../shared/fragments.js';
 import type { WorkflowFragment } from '../shared/fragments.js';
 export { ApiError } from './errors.js';
@@ -50,6 +76,7 @@ const context = BACKGROUND_CONTEXT;
 type RunRef = {
   id: string;
   workflowId: string;
+  sessionId?: string;
   conversationId: ConversationId;
   taskId: TaskId;
   requestId: string;
@@ -70,6 +97,7 @@ type WorkspaceState = {
   workflowIndex?: WorkflowIndexItem[];
   runs: RunRef[];
   fragments?: WorkflowFragment[];
+  sessionIndex?: string[];
 };
 export const WorkspaceDoc = defineDoc<WorkspaceState>({
   kind: 'weltsicht.workspace',
@@ -128,12 +156,57 @@ type NodeResult = {
   branch: string;
   usage?: StepUsage;
   toolCalls?: ToolCallTrace[];
+  entryId?: number;
 };
-type NodeInput = { node: CanvasNode; values: Values };
+type NodeInput = {
+  node: CanvasNode;
+  values: Values;
+  sessionId?: string;
+  sessionConversationId?: ConversationId;
+};
 type NodePhase =
   | { phase: 'execute' }
-  | { phase: 'agent'; conversationId: ConversationId }
-  | { phase: 'wake' };
+  | {
+      phase: 'agent';
+      conversationId: ConversationId;
+      sessionMode?: SessionMode;
+      baselineUsage?: StepUsage;
+      lastEntryIdBefore?: number;
+    }
+  | { phase: 'wake' }
+  | {
+      phase: 'compact';
+      childTaskId: TaskId<CompactionResult>;
+      sessionConversationId: ConversationId;
+      strategy: CompactionStrategy;
+      instructions: string;
+    };
+
+function sumUsageDoc(usageDoc: Readonly<UsageState> | undefined): StepUsage {
+  const empty: StepUsage = { input: 0, output: 0, reasoning: 0, totalTokens: 0, costTotal: 0 };
+  if (!usageDoc) return empty;
+  return Object.values(usageDoc.models ?? {}).reduce<StepUsage>(
+    (acc, item) => ({
+      input: acc.input + (item.input ?? 0),
+      output: acc.output + (item.output ?? 0),
+      reasoning: acc.reasoning + (item.reasoning ?? 0),
+      totalTokens: acc.totalTokens + (item.totalTokens ?? 0),
+      costTotal: Number((acc.costTotal + (item.cost?.total ?? 0)).toFixed(6)),
+    }),
+    empty,
+  );
+}
+
+function diffUsage(after: StepUsage, before?: StepUsage): StepUsage {
+  if (!before) return after;
+  return {
+    input: Math.max(0, after.input - before.input),
+    output: Math.max(0, after.output - before.output),
+    reasoning: Math.max(0, after.reasoning - before.reasoning),
+    totalTokens: Math.max(0, after.totalTokens - before.totalTokens),
+    costTotal: Number(Math.max(0, after.costTotal - before.costTotal).toFixed(6)),
+  };
+}
 
 async function completeNode(tx: Tx, conversationId: ConversationId, taskId: TaskId, result: NodeResult) {
   const run = await tx.doc(RunDoc, conversationId);
@@ -145,6 +218,7 @@ async function completeNode(tx: Tx, conversationId: ConversationId, taskId: Task
     step.branch = result.branch;
     if (result.usage) step.usage = result.usage;
     if (result.toolCalls?.length) step.toolCalls = result.toolCalls;
+    if (result.entryId) step.entryId = result.entryId;
     step.finishedAt = Date.now();
   }
   return { status: 'terminal' as const, outcome: { status: 'completed' as const, result } };
@@ -152,28 +226,128 @@ async function completeNode(tx: Tx, conversationId: ConversationId, taskId: Task
 
 export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
   name: 'weltsicht.thinking-node',
-  version: 1,
+  version: 2,
+  migrate: (rawInput, rawCheckpoint) => ({
+    input: rawInput as NodeInput,
+    checkpoint: rawCheckpoint as NodePhase,
+  }),
   initial: () => ({ phase: 'execute' }),
   phases: {
     execute: async (task, runtime, ctx) => {
       const { node, values } = task.input;
       if (node.type === 'agent') {
+        const mode: SessionMode = task.input.sessionConversationId
+          ? (node.config.sessionMode ?? 'isolated')
+          : 'isolated';
         await runtime.commit(async (tx) => {
-          const child = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
-          await tx.doc(LiveDoc, child.id);
           const enabledTools = new Set(node.config.tools ?? []);
           const selectedTools = runtime.registry
             .tools()
             .filter((entry) => enabledTools.has(entry.tool.name))
             .map((entry) => entry.tool);
-          await configure(tx, child.id, {
+          const instructions =
+            node.config.instructions + (values.context ? `\n\nКонтекст задачи:\n${values.context}` : '');
+          let targetId: ConversationId;
+          let extraConfig: { cwd?: string } = {};
+          let lastEntryIdBefore = 0;
+
+          if (mode === 'shared') {
+            targetId = task.input.sessionConversationId!;
+            const latestBefore = (await tx.scanEntries({ conversationId: targetId, order: 'descending' }, 1))
+              .items[0];
+            lastEntryIdBefore = latestBefore ? Number(latestBefore.id) : 0;
+          } else if (mode === 'forked') {
+            const sourceId = task.input.sessionConversationId!;
+            const latest = (await tx.scanEntries({ conversationId: sourceId, order: 'descending' }, 1))
+              .items[0];
+            lastEntryIdBefore = latest ? Number(latest.id) : 0;
+            if (latest) {
+              const forked = await tx.forkConversation(sourceId, latest.id, {
+                ownership: { kind: 'task', taskId: task.id },
+              });
+              targetId = forked.id;
+            } else {
+              const created = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
+              targetId = created.id;
+              const srcCtx = await tx.doc(SessionCtxDoc, sourceId);
+              const dstCtx = await tx.doc(SessionCtxDoc, targetId);
+              dstCtx.sessionId = '';
+              dstCtx.cwd = srcCtx.cwd;
+              dstCtx.toolPolicy = srcCtx.toolPolicy;
+              dstCtx.compactionStrategy = srcCtx.compactionStrategy;
+              if (srcCtx.cwd) extraConfig = { cwd: srcCtx.cwd };
+            }
+          } else {
+            const child = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
+            targetId = child.id;
+          }
+
+          await tx.doc(LiveDoc, targetId);
+          const baselineUsage = sumUsageDoc(await tx.doc(UsageDoc, targetId));
+
+          await configure(tx, targetId, {
             model: { provider: node.config.provider, modelId: node.config.model },
             thinkingLevel: node.config.thinkingLevel,
-            instructions:
-              node.config.instructions + (values.context ? `\n\nКонтекст задачи:\n${values.context}` : ''),
+            instructions,
             tools: selectedTools,
+            ...extraConfig,
           });
-          return { status: 'running', checkpoint: { phase: 'agent', conversationId: child.id } };
+          return {
+            status: 'running',
+            checkpoint: {
+              phase: 'agent',
+              conversationId: targetId,
+              sessionMode: mode,
+              baselineUsage,
+              lastEntryIdBefore,
+            },
+          };
+        }, ctx);
+        return;
+      }
+      if (node.type === 'compact') {
+        const sessionConvId = task.input.sessionConversationId;
+        if (!sessionConvId) {
+          await runtime.commit(
+            (tx) =>
+              completeNode(tx, runtime.conversationId, task.id, {
+                output: values.previous,
+                context: values.context,
+                branch: 'default',
+              }),
+            ctx,
+          );
+          return;
+        }
+        const strategy = node.config.compactionStrategy ?? 'default';
+        const instructions = interpolate(node.config.text, values).trim();
+        await runtime.commit(async (tx) => {
+          const ctxDoc = await tx.doc(SessionCtxDoc, sessionConvId);
+          ctxDoc.compactionStrategy = strategy;
+          if (task.input.sessionId) {
+            const sessionDoc = await tx.doc(SessionDoc, task.input.sessionId, task.input.sessionId);
+            if (sessionDoc.conversationId) sessionDoc.compactionStrategy = strategy;
+          }
+          const compactionInput: CompactionInput = {
+            reason: 'manual',
+            ...(instructions ? { instructions } : {}),
+          };
+          const childTaskId = await tx.createTask(CompactionTask, compactionInput, {
+            ownership: { kind: 'conversation' },
+            conversationId: sessionConvId,
+          });
+          return {
+            status: 'waiting',
+            on: [childTaskId],
+            policy: 'allSettled',
+            checkpoint: {
+              phase: 'compact',
+              childTaskId,
+              sessionConversationId: sessionConvId,
+              strategy,
+              instructions,
+            },
+          };
         }, ctx);
         return;
       }
@@ -300,21 +474,16 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
             status: 'terminal',
             outcome: { status: 'failed', error: { message: 'Модель завершила шаг без текстового ответа.' } },
           };
-        const usageDoc = await tx.doc(UsageDoc, childId);
-        const usage = Object.values(usageDoc.models).reduce<StepUsage>(
-          (acc, item) => ({
-            input: acc.input + (item.input ?? 0),
-            output: acc.output + (item.output ?? 0),
-            reasoning: acc.reasoning + (item.reasoning ?? 0),
-            totalTokens: acc.totalTokens + (item.totalTokens ?? 0),
-            costTotal: Number((acc.costTotal + (item.cost?.total ?? 0)).toFixed(6)),
-          }),
-          { input: 0, output: 0, reasoning: 0, totalTokens: 0, costTotal: 0 },
+        const usage = diffUsage(
+          sumUsageDoc(await tx.doc(UsageDoc, childId)),
+          task.state.checkpoint.baselineUsage,
         );
-        const transcript = await tx.scanEntries({ conversationId: childId, order: 'ascending' }, 200);
+        const recent = await tx.scanEntries({ conversationId: childId, order: 'descending' }, 200);
+        const baselineEntryId = task.state.checkpoint.lastEntryIdBefore ?? 0;
+        const stepEntries = recent.items.filter((item) => Number(item.id) > baselineEntryId).reverse();
         const toolCalls: ToolCallTrace[] = [];
         const callIndex = new Map<string, ToolCallTrace>();
-        for (const item of transcript.items) {
+        for (const item of stepEntries) {
           if (AssistantEntry.is(item)) {
             const assistantMsg = item.model?.[0];
             if (assistantMsg?.role === 'assistant') {
@@ -363,8 +532,76 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           output,
           context: task.input.values.context,
           branch: 'default',
+          entryId: Number(settled.answer),
           ...(usage.totalTokens > 0 || usage.costTotal > 0 ? { usage } : {}),
           ...(toolCalls.length ? { toolCalls } : {}),
+        });
+      }, ctx);
+    },
+    compact: async (task, runtime, ctx) => {
+      const { childTaskId, sessionConversationId, strategy, instructions } = task.state.checkpoint;
+      const [outcome] = await runtime.outcomes([childTaskId], ctx);
+      if (outcome.status !== 'completed') {
+        const message =
+          outcome.status === 'aborted'
+            ? 'Сжатие остановлено.'
+            : 'error' in outcome
+              ? (outcome.error?.message ?? 'Ошибка сжатия контекста.')
+              : 'Сжатие остановлено.';
+        await runtime.commit(async (tx) => {
+          const run = await tx.doc(RunDoc, runtime.conversationId);
+          const step = run.steps.find((s) => s.id === String(task.id));
+          if (step && step.status !== 'completed') {
+            step.status = outcome.status === 'aborted' ? 'aborted' : 'failed';
+            step.error = outcome.status === 'aborted' ? '' : message;
+            step.finishedAt = Date.now();
+          }
+          return outcome.status === 'aborted'
+            ? { status: 'terminal', outcome: { status: 'aborted' } }
+            : { status: 'terminal', outcome: { status: 'failed', error: { message } } };
+        }, ctx);
+        return;
+      }
+
+      const result = outcome.result;
+      if (result.submissionId) {
+        const convHandle = await runtime.conversation(sessionConversationId, ctx);
+        await convHandle?.waitForIdle(ctx);
+      }
+
+      const active =
+        !result.entryId && !result.submissionId
+          ? await runtime.context(sessionConversationId, ctx)
+          : undefined;
+
+      await runtime.commit(async (tx) => {
+        let entryId = result.entryId ? Number(result.entryId) : undefined;
+        if (!entryId && result.submissionId) {
+          const latestCompaction = (
+            await tx.scanEntries({ conversationId: sessionConversationId, order: 'descending' }, 10)
+          ).items.find((entry) => CompactionEntry.is(entry));
+          if (latestCompaction) entryId = Number(latestCompaction.id);
+        }
+        if (!entryId && active && active.entries.length >= 2) {
+          const summary = buildCompactionSummary(strategy, active.messages, instructions);
+          const lastKept = [...active.entries]
+            .reverse()
+            .find((entry) => entry.model?.[0]?.role === 'user' || entry.model?.[0]?.role === 'assistant');
+          const head: EntryId | 'self' =
+            lastKept && lastKept.id !== active.entries[0].id ? lastKept.id : 'self';
+          const appended = await tx.appendEntry(sessionConversationId, {
+            kind: 'weltsicht.compaction',
+            head,
+            model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: Date.now() }],
+            data: { reason: 'manual', strategy },
+          });
+          entryId = Number(appended.id);
+        }
+        return completeNode(tx, runtime.conversationId, task.id, {
+          output: task.input.values.previous,
+          context: task.input.values.context,
+          branch: 'default',
+          ...(entryId ? { entryId } : {}),
         });
       }, ctx);
     },
@@ -503,21 +740,36 @@ export const ThinkingGraph = defineTask<GraphInput, GraphPhase, string>({
 
 export const ThinkingGraphWithPorts = createGraphEngine(RunDoc, ThinkingNode);
 
+const POPULAR_PROVIDERS = [
+  'openai',
+  'anthropic',
+  'google',
+  'github-copilot',
+  'openrouter',
+  'deepseek',
+  'groq',
+  'mistral',
+  'xai',
+  'openai-codex',
+  'google-vertex',
+  'amazon-bedrock',
+  'azure',
+];
+
 export async function openRuntime(
   database: string,
   injectedModels?: Models,
-  options?: { fetchImpl?: typeof fetch; lookupImpl?: LookupFn },
+  options?: { fetchImpl?: typeof fetch; lookupImpl?: LookupFn; compaction?: CompactionSettings },
 ) {
   const credentials = await FileCredentialStore.open(`${database}.auth`);
-  const configuredModels = createModels({ credentials });
-  if (!injectedModels) {
-    configuredModels.setProvider(openaiProvider());
-    configuredModels.setProvider(anthropicProvider());
-  }
-  const models = injectedModels ?? configuredModels;
-  const auth = new OpenAIAuth(models, credentials, await credentials.deviceId());
+  const deviceId = await credentials.deviceId();
+  const models = injectedModels ?? builtinModels({ credentials });
+  const auth = new OpenAIAuth(models, credentials, deviceId);
+  const providerAuth = new ProviderAuthManager(models, deviceId, auth);
   const knowledge = createKnowledgeStore(`${database}.knowledge`);
   const builtinTools = createBuiltinTools(knowledge, options);
+  const approvalGate = createApprovalGate();
+  const harnessRef: { current?: Harness } = {};
   const registry = createRegistry();
   registry.install(
     defineExtension({
@@ -526,11 +778,20 @@ export async function openRuntime(
       tasks: [ThinkingNode, ThinkingGraph, ThinkingGraphWithPorts],
     }),
   );
+  registry.install(createCodingExtension());
+  registry.install(createHarnessHooksExtension(harnessRef, approvalGate));
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
-    { models, registry, onReport: (_error, info) => console.error(`Pi Durable: ${info.type}`) },
+    {
+      models,
+      registry,
+      env: (target) => (target.cwd ? new NodeExecutionEnv({ cwd: target.cwd }) : undefined),
+      ...(options?.compaction ? { settings: { compaction: options.compaction } } : {}),
+      onReport: (_error, info) => console.error(`Pi Durable: ${info.type}`),
+    },
     context,
   );
+  harnessRef.current = harness;
   await harness.commit(async (tx) => {
     const state = await tx.doc(WorkspaceDoc);
     state.workflowIndex ??= [];
@@ -560,23 +821,102 @@ export async function openRuntime(
   harness.resume();
   const mcp = createMcpBridge(`${database}.mcp.json`, registry);
   await mcp.reload();
+  const sessions = createSessionManager({
+    harness,
+    models,
+    registry,
+    workspaceDoc: WorkspaceDoc,
+    approvalGate,
+    ...(options?.compaction ? { compactionSettings: options.compaction } : {}),
+    context,
+  });
   const workspace = async () => (await harness.snapshot(WorkspaceDoc, context))!;
   const getRunRef = async (runId: string) => {
     const ref = (await workspace()).runs.find((r) => r.id === runId);
     if (!ref) throw new ApiError(404, 'Запуск не найден.');
     return ref;
   };
+  const providers = async (): Promise<ProviderSummary[]> => {
+    const items = await Promise.all(
+      models.getProviders().map(async (provider): Promise<ProviderSummary> => {
+        if (provider.id === 'openai') {
+          const openai = await auth.status();
+          return {
+            id: provider.id,
+            name: provider.name,
+            configured: openai.connected,
+            method: openai.method,
+            supportsOAuth: Boolean(provider.auth.oauth),
+            ...(provider.auth.oauth?.name ? { oauthName: provider.auth.oauth.name } : {}),
+            supportsApiKey: Boolean(provider.auth.apiKey),
+            modelCount: provider.getModels().length,
+          };
+        }
+        const check = await models.checkAuth(provider.id).catch(() => undefined);
+        const method: ProviderAuthMethod =
+          check?.type === 'oauth' ? 'oauth' : check?.type === 'api_key' ? 'api_key' : 'none';
+        return {
+          id: provider.id,
+          name: provider.name,
+          configured: method !== 'none',
+          method,
+          supportsOAuth: Boolean(provider.auth.oauth),
+          ...(provider.auth.oauth?.name ? { oauthName: provider.auth.oauth.name } : {}),
+          supportsApiKey: Boolean(provider.auth.apiKey),
+          modelCount: provider.getModels().length,
+        };
+      }),
+    );
+    return items.sort((a, b) => {
+      if (a.configured !== b.configured) return Number(b.configured) - Number(a.configured);
+      const aRank = POPULAR_PROVIDERS.indexOf(a.id);
+      const bRank = POPULAR_PROVIDERS.indexOf(b.id);
+      if (aRank !== -1 || bRank !== -1) {
+        if (aRank === -1) return 1;
+        if (bRank === -1) return -1;
+        return aRank - bRank;
+      }
+      return a.name.localeCompare(b.name);
+    });
+  };
+  const providerModels = async (providerId: string): Promise<ProviderModelInfo[]> => {
+    if (!isValidProviderId(providerId) || !models.getProvider(providerId))
+      throw new ApiError(404, 'Неизвестный провайдер.');
+    const catalog = models.getModels(providerId);
+    const availableIds = new Set((await models.getAvailable(providerId).catch(() => [])).map((m) => m.id));
+    return catalog
+      .map((model) => ({
+        id: model.id,
+        name: model.name,
+        provider: model.provider,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
+        reasoning: model.reasoning,
+        available: availableIds.has(model.id),
+      }))
+      .sort((a, b) => Number(b.available) - Number(a.available));
+  };
   const health = async (): Promise<RuntimeHealth> => {
-    const openai = await auth.status();
-    const anthropic = await models.checkAuth('anthropic');
+    const all = await providers();
+    const byId = new Map(all.map((item) => [item.id, item]));
+    const summary: RuntimeHealth['providers'] = [];
+    for (const requiredId of ['openai', 'anthropic']) {
+      const item = byId.get(requiredId);
+      summary.push(
+        item
+          ? { id: item.id, configured: item.configured, method: item.method }
+          : { id: requiredId, configured: false, method: 'none' },
+      );
+    }
+    for (const item of all) {
+      if (item.id !== 'openai' && item.id !== 'anthropic' && item.configured)
+        summary.push({ id: item.id, configured: true, method: item.method });
+    }
     return {
       runtime: 'pi-durable',
       version: '1.4.0',
       storage: 'sqlite',
-      providers: [
-        { id: 'openai', configured: openai.connected, method: openai.method },
-        { id: 'anthropic', configured: Boolean(anthropic), method: anthropic ? 'api_key' : 'none' },
-      ],
+      providers: summary,
     };
   };
   const startRun = async (
@@ -585,6 +925,7 @@ export async function openRuntime(
     input: string,
     requestId: string,
     replay?: { runId: string; nodeId: string },
+    sessionLink?: { sessionId: string; sessionConversationId: ConversationId },
   ): Promise<RunState> => {
     const providerStatus = !injectedModels ? await health() : null;
     let ref!: RunRef;
@@ -597,7 +938,8 @@ export async function openRuntime(
           existing.input !== input ||
           existing.revision !== revision ||
           existing.parentRunId !== replay?.runId ||
-          existing.restartNodeId !== replay?.nodeId
+          existing.restartNodeId !== replay?.nodeId ||
+          existing.sessionId !== sessionLink?.sessionId
         )
           throw new ApiError(409, 'Этот идентификатор запуска уже использован с другими данными.');
         ref = { ...existing };
@@ -630,23 +972,36 @@ export async function openRuntime(
       if (!injectedModels)
         for (const node of graph.nodes.filter(
           (n) => n.type === 'agent' && !reused.some((step) => step.nodeId === n.id),
-        ))
+        )) {
+          if (!models.getProvider(node.config.provider))
+            throw new ApiError(422, `Неизвестный провайдер: ${node.config.provider}.`);
           if (!providerStatus?.providers.find((p) => p.id === node.config.provider)?.configured)
             throw new ApiError(
               422,
               node.config.provider === 'openai'
                 ? 'Подключите ChatGPT через настройки OpenAI или задайте OPENAI_API_KEY в серверном .env.'
-                : 'Добавьте ANTHROPIC_API_KEY в серверный .env.',
+                : node.config.provider === 'anthropic'
+                  ? 'Добавьте ANTHROPIC_API_KEY в серверный .env.'
+                  : `Настройте доступ для провайдера ${node.config.provider} (API-ключ в .env или OAuth).`,
             );
+        }
       const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
       const taskId = await tx.createTask(
         ThinkingGraphWithPorts,
-        { graph, input, reused },
+        {
+          graph,
+          input,
+          reused,
+          ...(sessionLink
+            ? { sessionId: sessionLink.sessionId, sessionConversationId: sessionLink.sessionConversationId }
+            : {}),
+        },
         { ownership: { kind: 'conversation' }, conversationId: conversation.id },
       );
       ref = {
         id: crypto.randomUUID(),
         workflowId,
+        ...(sessionLink ? { sessionId: sessionLink.sessionId } : {}),
         conversationId: conversation.id,
         taskId,
         requestId,
@@ -658,6 +1013,7 @@ export async function openRuntime(
       Object.assign(run, {
         id: ref.id,
         workflowId,
+        ...(sessionLink ? { sessionId: sessionLink.sessionId } : {}),
         title: saved.workflow.title,
         revision,
         input,
@@ -670,6 +1026,14 @@ export async function openRuntime(
         ...(replay ? { parentRunId: replay.runId, restartNodeId: replay.nodeId } : {}),
       });
       state.runs.push(ref);
+      if (sessionLink) {
+        const sessionDoc = await tx.doc(SessionDoc, sessionLink.sessionId, sessionLink.sessionId);
+        if (sessionDoc.conversationId) {
+          sessionDoc.runIds ??= [];
+          if (!sessionDoc.runIds.includes(ref.id)) sessionDoc.runIds.push(ref.id);
+          sessionDoc.updatedAt = Date.now();
+        }
+      }
       const workflowRuns = state.runs.filter((item) => item.workflowId === workflowId);
       if (workflowRuns.length > 200) {
         const drop = new Set<string>();
@@ -683,9 +1047,30 @@ export async function openRuntime(
     harness.resume();
     return (await harness.snapshot(RunDoc, ref.conversationId, context))!;
   };
+  const startSessionTurn = async (
+    sessionId: string,
+    input: { input: string; workflowId?: string; revision?: number; requestId?: string },
+  ): Promise<RunState> => {
+    const session = await sessions.get(sessionId);
+    const workflowId = input.workflowId || session.workflowId;
+    if (!workflowId) throw new ApiError(400, 'Укажите сохранённый граф для запуска хода сессии.');
+    const indexed = (await workspace()).workflowIndex?.find((item) => item.id === workflowId);
+    if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
+    const revision = input.revision ?? indexed.revision;
+    const requestId = input.requestId || crypto.randomUUID();
+    return startRun(workflowId, revision, input.input, requestId, undefined, {
+      sessionId: session.id,
+      sessionConversationId: session.conversationId as ConversationId,
+    });
+  };
   return {
     harness,
     auth,
+    providerAuth,
+    providers,
+    providerModels,
+    sessions,
+    startSessionTurn,
     health,
     getRunRef,
     mcpStatus: (): McpServerStatus[] => mcp.status(),
@@ -697,13 +1082,18 @@ export async function openRuntime(
         .map((entry) => ({
           name: entry.tool.name,
           description: entry.tool.description,
-          source: entry.extension.name === 'weltsicht-mcp' ? 'mcp' : 'builtin',
+          source:
+            entry.extension.name === 'weltsicht-mcp'
+              ? 'mcp'
+              : entry.extension.name === 'weltsicht-coding'
+                ? 'coding'
+                : 'builtin',
         })),
     listKnowledge: (): Promise<KnowledgeDocSummary[]> => knowledge.list(),
     saveKnowledge: (name: string, content: string): Promise<KnowledgeDocSummary> =>
       knowledge.save(name, content),
     deleteKnowledge: (name: string): Promise<void> => knowledge.remove(name),
-    generateDraft: (input: { prompt: string; provider?: 'openai' | 'anthropic'; model?: string }) =>
+    generateDraft: (input: { prompt: string; provider?: string; model?: string }) =>
       generateWorkflowDraft(harness, models, health, Boolean(injectedModels), input),
     fragments: async () => (await workspace()).fragments ?? [],
     saveFragment: async (graph: Diagram, nodeIds: string[], title: string) => {
@@ -968,7 +1358,8 @@ export async function openRuntime(
     watch: async (runId: string) =>
       (await harness.watchDoc(RunDoc, (await getRunRef(runId)).conversationId, context))!,
     close: async () => {
-      await auth.close();
+      approvalGate.rejectAll('Сервер исполнения завершает работу.');
+      await providerAuth.close();
       await harness.close(context);
     },
   };

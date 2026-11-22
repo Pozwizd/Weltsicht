@@ -526,6 +526,13 @@
                   <span class="node-icon"
                     ><svg class="icon"><use [attr.href]="'#i-' + definition(node.type).icon" /></svg></span
                   ><span class="thinking-node-type">{{ definition(node.type).name }}</span>
+                  @if (
+                    node.type === 'agent' && node.config.sessionMode && node.config.sessionMode !== 'isolated'
+                  ) {
+                    <span class="node-session-badge">{{
+                      node.config.sessionMode === 'shared' ? 'общая' : 'форк'
+                    }}</span>
+                  }
                   @if (nodeStep(node.id); as step) {
                     <span class="node-status" [title]="statusLabel(step.status)">{{
                       step.status === 'completed' ? '✓' : step.status === 'failed' ? '!' : '●'
@@ -808,7 +815,24 @@
               <button [class.active]="runTab() === 'compare'" (click)="runTab.set('compare'); refreshRuns()">
                 Сравнить</button
               ><button [class.active]="runTab() === 'eval'" (click)="runTab.set('eval'); refreshEvals()">
-                Проверка
+                Проверка</button
+              ><button [class.active]="runTab() === 'session'" (click)="runTab.set('session')">
+                Сессия
+                @if (activeSession()?.pendingTool) {
+                  <span class="tab-alert-dot" aria-hidden="true"></span>
+                }
+              </button>
+              <button
+                [class.active]="runTab() === 'tree'"
+                (click)="runTab.set('tree'); refreshSessionContext()"
+              >
+                Дерево
+              </button>
+              <button
+                [class.active]="runTab() === 'context'"
+                (click)="runTab.set('context'); refreshSessionContext()"
+              >
+                Контекст
               </button>
             </div>
             <div class="run-state-label" [attr.data-status]="runState()?.status">
@@ -847,11 +871,18 @@
                 (keydown.control.enter)="launch()"
               ></textarea>
               <div class="run-form-footer">
-                <small>{{
-                  running()
-                    ? 'Выполняется сохранённая версия графа'
-                    : 'Состояние шагов сохраняется в Pi Durable'
-                }}</small>
+                @if (activeSession(); as active) {
+                  <span class="session-pill" [title]="'Активная сессия: ' + active.title">
+                    <span>Сессия: {{ active.title }}</span>
+                    <button type="button" aria-label="Отвязать сессию" (click)="selectSession('')">×</button>
+                  </span>
+                } @else {
+                  <small>{{
+                    running()
+                      ? 'Выполняется сохранённая версия графа'
+                      : 'Состояние шагов сохраняется в Pi Durable'
+                  }}</small>
+                }
                 @if (running()) {
                   <button type="button" class="button stop-run" (click)="stopRun()">Остановить</button>
                 } @else {
@@ -958,6 +989,44 @@
                   [other]="comparisonRun()"
                   [history]="runHistory()"
                   (pick)="compareWith($event)"
+                />
+              } @else if (runTab() === 'session') {
+                <app-session-panel
+                  [sessions]="sessions()"
+                  [activeSession]="activeSession()"
+                  [snapshot]="sessionSnapshot()"
+                  [workflowId]="diagram().id"
+                  [busy]="sessionBusy()"
+                  [error]="sessionError()"
+                  (selectSession)="selectSession($event)"
+                  (createSession)="createSession($event)"
+                  (updateSession)="updateSession($event)"
+                  (deleteSession)="deleteSession($event)"
+                  (steer)="steerSession($event)"
+                  (abort)="abortSession()"
+                  (reset)="resetSession($event)"
+                  (compact)="compactSession($event)"
+                  (decideTool)="decideSessionTool($event)"
+                  (openRun)="showRun($event)"
+                />
+              } @else if (runTab() === 'tree') {
+                <app-session-tree
+                  [sessions]="sessions()"
+                  [activeSession]="activeSession()"
+                  [contextView]="sessionContext()"
+                  [busy]="sessionBusy()"
+                  (selectSession)="selectSession($event)"
+                  (forkAt)="forkSession($event)"
+                />
+              } @else if (runTab() === 'context') {
+                <app-context-xray
+                  [session]="activeSession()"
+                  [contextView]="sessionContext()"
+                  [busy]="sessionBusy()"
+                  (editContext)="editSessionContext($event)"
+                  (compact)="compactSession($event)"
+                  (forkAt)="forkSession($event)"
+                  (refresh)="refreshSessionContext()"
                 />
               } @else if (runTab() === 'result') {
                 @if (runState(); as run) {
@@ -1110,7 +1179,19 @@
             @for (field of definition(node.type).fields; track field.key) {
               <label class="field"
                 >{{ field.name }}
-                @if (field.editor === 'select') {
+                @if (field.key === 'provider') {
+                  <select
+                    [attr.aria-label]="field.label"
+                    [value]="node.config.provider"
+                    (change)="setProvider($event)"
+                  >
+                    @for (option of providerOptions(); track option.value) {
+                      <option [value]="option.value" [selected]="node.config.provider === option.value">
+                        {{ option.label }}
+                      </option>
+                    }
+                  </select>
+                } @else if (field.editor === 'select') {
                   <select
                     [attr.aria-label]="field.label"
                     [value]="node.config[field.key]"
@@ -1150,6 +1231,29 @@
                   />
                 }
               </label>
+              @if (field.key === 'model' && selectedProviderModels().length) {
+                <label class="field catalog-model-field"
+                  >Модель из каталога ({{ selectedProviderModels().length }})
+                  <select
+                    aria-label="Выбрать модель из каталога"
+                    [value]="hasSelectedCatalogModel() ? node.config.model : ''"
+                    (change)="selectCatalogModel($event)"
+                  >
+                    @if (!hasSelectedCatalogModel()) {
+                      <option value="" selected>
+                        — Выберите модель ({{ selectedProviderModels().length }}) —
+                      </option>
+                    }
+                    @for (item of selectedProviderModels(); track item.id) {
+                      <option [value]="item.id" [selected]="node.config.model === item.id">
+                        {{ item.name || item.id
+                        }}{{ item.contextWindow ? ' · ' + formatContextWindow(item.contextWindow) : ''
+                        }}{{ item.available ? ' ✓' : '' }}
+                      </option>
+                    }
+                  </select>
+                </label>
+              }
             }
             <p class="config-hint">{{ definition(node.type).hint }}</p>
             <div class="node-port-summary">
@@ -1215,8 +1319,28 @@
                     }}<svg class="icon small"><use href="#i-arrow" /></svg>
                   </button>
                 </div>
+              } @else if (selectedProviderInfo(); as info) {
+                @if (info.configured) {
+                  <p class="config-hint">
+                    Провайдер {{ info.name }} подключён ({{
+                      info.method === 'oauth' ? 'OAuth' : 'API-ключ'
+                    }}). Доступных моделей: {{ availableModelCount() }}.
+                  </p>
+                } @else {
+                  <p class="config-hint">
+                    {{
+                      info.id === 'anthropic'
+                        ? 'Ключ Anthropic задаётся в серверном .env.'
+                        : info.supportsOAuth
+                          ? 'Доступ для ' +
+                            info.name +
+                            ' настраивается через OAuth или API-ключ в серверном .env.'
+                          : 'API-ключ для ' + info.name + ' задаётся в серверном .env.'
+                    }}
+                  </p>
+                }
               } @else {
-                <p class="config-hint">Ключ Anthropic задаётся в серверном .env.</p>
+                <p class="config-hint">Ключ провайдера задаётся в серверном .env.</p>
               }
             }
             @if (definition(node.type).fields.length) {
