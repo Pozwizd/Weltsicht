@@ -11,6 +11,7 @@ import type {
   RuntimeHealth,
   SavedWorkflow,
   ToolCatalogItem,
+  WorkspaceExtensionStatus,
   WorkflowEvalSuite,
 } from './diagram.model';
 import type { WorkflowFragment } from '../../shared/fragments';
@@ -39,6 +40,7 @@ export class RunExecutionStore {
   readonly availableTools = signal<ToolCatalogItem[]>([]);
   readonly knowledgeDocs = signal<KnowledgeDocSummary[]>([]);
   readonly mcpServers = signal<McpServerStatus[]>([]);
+  readonly workspaceExtensions = signal<WorkspaceExtensionStatus[]>([]);
   readonly evalSuite = signal<WorkflowEvalSuite | null>(null);
   readonly evalBusy = signal(false);
   readonly evalError = signal('');
@@ -114,11 +116,12 @@ export class RunExecutionStore {
       this.health.set(await runtimeApi.health());
       this.library.set(await runtimeApi.list());
       this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
-      const [providers, tools, knowledge, mcp] = await Promise.all([
+      const [providers, tools, knowledge, mcp, extensions] = await Promise.all([
         runtimeApi.providers().catch(() => []),
         runtimeApi.tools().catch(() => []),
         runtimeApi.knowledge().catch(() => []),
         runtimeApi.mcpStatus().catch(() => []),
+        runtimeApi.extensions().catch(() => []),
       ]);
       this.providers.set(providers);
       this.modelsByProvider.set({});
@@ -126,6 +129,7 @@ export class RunExecutionStore {
       this.availableTools.set(tools);
       this.knowledgeDocs.set(knowledge);
       this.mcpServers.set(mcp);
+      this.workspaceExtensions.set(extensions);
       this.serverError.set('');
       const runId = this.runId();
       if (runId && !this.stream) {
@@ -201,6 +205,20 @@ export class RunExecutionStore {
   async reloadMcp(): Promise<McpServerStatus[]> {
     const status = await runtimeApi.reloadMcp();
     this.mcpServers.set(status);
+    this.availableTools.set(await runtimeApi.tools().catch(() => []));
+    return status;
+  }
+
+  async loadExtensions(cwd: string): Promise<WorkspaceExtensionStatus[]> {
+    const status = await runtimeApi.loadExtensions(cwd);
+    this.workspaceExtensions.set(status);
+    this.availableTools.set(await runtimeApi.tools().catch(() => []));
+    return status;
+  }
+
+  async clearExtensions(): Promise<WorkspaceExtensionStatus[]> {
+    const status = await runtimeApi.clearExtensions();
+    this.workspaceExtensions.set(status);
     this.availableTools.set(await runtimeApi.tools().catch(() => []));
     return status;
   }

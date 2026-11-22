@@ -313,3 +313,201 @@ test(
     }
   },
 );
+
+test(
+  'executes a saved Weltsicht graph as session compaction algorithm via beforeCompact and compact node, and rejects approval nodes',
+  { timeout: 25000 },
+  async (t) => {
+    const { cwd, database } = await tempEnv(t);
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    faux.setResponses([
+      () => fauxAssistantMessage('Первый ответ о модуле auth.'),
+      () => fauxAssistantMessage('Второй ответ о модуле session.'),
+      () => fauxAssistantMessage('Компрессор AI: сохранены факты о auth и session.'),
+      () => fauxAssistantMessage('Ответ перед узлом workflow-compact.'),
+      () => fauxAssistantMessage('Компрессор AI (узел): итоговая выжимка.'),
+    ]);
+
+    const models = await createTestModels(database, faux.provider);
+    const runtime = await openRuntime(database, models, {
+      compaction: { keepRecentTokens: 1, reserveTokens: 1000, backgroundTokens: 0 },
+    });
+    const api = await startApi(runtime);
+
+    try {
+      // 1. Build and save a 2-branch fan-out compressor graph (AI extractor + transform -> collect -> output)
+      const compressor = emptyDiagram();
+      compressor.title = 'Мульти-агентный компрессор';
+      const cIn = makeNode('input', 80, 240, 'Срез');
+      const cAgent = makeNode('agent', 360, 140, 'Решения');
+      cAgent.config.prompt = 'Сожми ключевые решения:\n{{input}}';
+      const cFiles = makeNode('transform', 360, 340, 'Маркеры');
+      cFiles.config.text = 'Маркер компрессора: VERIFIED';
+      const cCollect = makeNode('collect', 640, 240, 'Сбор');
+      const cOut = makeNode('output', 920, 240, 'Резюме');
+      cOut.config.text = '## GRAPH COMPACT SUMMARY\n\n{{previous}}';
+      compressor.nodes = [cIn, cAgent, cFiles, cCollect, cOut];
+      compressor.links = [
+        makeLink(cIn.id, cAgent.id),
+        makeLink(cIn.id, cFiles.id),
+        makeLink(cAgent.id, cCollect.id, 'default', 'items'),
+        makeLink(cFiles.id, cCollect.id, 'default', 'items'),
+        makeLink(cCollect.id, cOut.id),
+      ];
+      await fetch(`${api.base}/workflows/${compressor.id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workflow: compressor, revision: 0 }),
+      });
+
+      // 2. Save a graph with human approval (invalid as compressor)
+      const invalidCompressor = emptyDiagram();
+      invalidCompressor.title = 'Компрессор с одобрением';
+      const iIn = makeNode('input', 80, 220);
+      const iApp = makeNode('approval', 360, 220);
+      const iYes = makeNode('output', 680, 120);
+      const iNo = makeNode('output', 680, 320);
+      invalidCompressor.nodes = [iIn, iApp, iYes, iNo];
+      invalidCompressor.links = [
+        makeLink(iIn.id, iApp.id),
+        makeLink(iApp.id, iYes.id, 'true'),
+        makeLink(iApp.id, iNo.id, 'false'),
+      ];
+      await fetch(`${api.base}/workflows/${invalidCompressor.id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workflow: invalidCompressor, revision: 0 }),
+      });
+
+      // 3. Create session configured to use compressor workflow, seed 2 turns, trigger compact via beforeCompact
+      const session = (await (
+        await api.post('/sessions', {
+          title: 'Workflow compact session',
+          cwd,
+          compactionStrategy: 'workflow',
+          compactionWorkflowId: compressor.id,
+        })
+      ).json()) as SessionState;
+      assert.equal(session.compactionStrategy, 'workflow');
+      assert.equal(session.compactionWorkflowId, compressor.id);
+
+      await api.post(`/sessions/${session.id}/messages`, {
+        content: 'Разбери auth.ts для начала.',
+        mode: 'steer',
+      });
+      await waitAssistants(api.base, session.id, 1);
+      await api.post(`/sessions/${session.id}/messages`, {
+        content: 'Теперь проверь session.ts.',
+        mode: 'steer',
+      });
+      await waitAssistants(api.base, session.id, 2);
+
+      const compactRes = await api.post(`/sessions/${session.id}/compact`, {
+        instructions: 'Сохрани auth и session',
+      });
+      assert.equal(compactRes.status, 200);
+      const compactBody = (await compactRes.json()) as {
+        compacted: boolean;
+        strategy: string;
+        context: SessionContextView;
+      };
+      assert.equal(compactBody.compacted, true);
+      assert.equal(compactBody.strategy, 'workflow');
+      const compEntry = compactBody.context.entries.filter((e) => e.role === 'compaction').at(-1);
+      assert.ok(compEntry, 'Expected CompactionEntry from workflow compressor');
+      assert.ok(compEntry.text.includes('## GRAPH COMPACT SUMMARY'));
+      assert.ok(compEntry.text.includes('Компрессор AI: сохранены факты о auth и session.'));
+      assert.ok(compEntry.text.includes('Маркер компрессора: VERIFIED'));
+
+      // Compressor workflow run is persisted in workflow run history
+      const compRuns = (await (await fetch(`${api.base}/workflows/${compressor.id}/runs`)).json()) as Array<{
+        id: string;
+        status: string;
+      }>;
+      assert.equal(compRuns.length, 1);
+      assert.equal(compRuns[0].status, 'completed');
+
+      // 4. Reject approval-containing workflow cleanly with 422
+      const badCompact = await api.post(`/sessions/${session.id}/compact`, {
+        strategy: 'workflow',
+        compactionWorkflowId: invalidCompressor.id,
+      });
+      assert.equal(badCompact.status, 422);
+      const badErr = (await badCompact.json()) as { error: string };
+      assert.match(badErr.error, /подтверждения/i);
+
+      // 5. Fork inherits compactionStrategy='workflow' & compactionWorkflowId
+      const lastEntry = compactBody.context.entries.at(-1)!;
+      const forked = (await (
+        await api.post(`/sessions/${session.id}/fork`, {
+          at: lastEntry.id,
+          compactionWorkflowId: compressor.id,
+        })
+      ).json()) as SessionState;
+      assert.equal(forked.compactionStrategy, 'workflow');
+      assert.equal(forked.compactionWorkflowId, compressor.id);
+
+      // 6. Session graph containing compact node configured with strategy='workflow'
+      const driver = emptyDiagram();
+      driver.title = 'Граф с узлом workflow compaction';
+      const dIn = makeNode('input', 80, 220);
+      const dAgent = makeNode('agent', 340, 220, 'Исполнитель');
+      dAgent.config.sessionMode = 'shared';
+      const dCompact = makeNode('compact', 620, 220, 'Сжать графом');
+      dCompact.config.compactionStrategy = 'workflow';
+      dCompact.config.compactionWorkflowId = compressor.id;
+      const dOut = makeNode('output', 900, 220);
+      dOut.config.text = '{{previous}}';
+      driver.nodes = [dIn, dAgent, dCompact, dOut];
+      driver.links = [
+        makeLink(dIn.id, dAgent.id),
+        makeLink(dAgent.id, dCompact.id),
+        makeLink(dCompact.id, dOut.id),
+      ];
+      await fetch(`${api.base}/workflows/${driver.id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workflow: driver, revision: 0 }),
+      });
+
+      const turnRun = await waitRun(
+        api.base,
+        (
+          (await (
+            await api.post(`/sessions/${session.id}/turns`, {
+              input: 'Сделай финал и сожми графом',
+              workflowId: driver.id,
+              revision: 1,
+            })
+          ).json()) as RunState
+        ).id,
+      );
+      assert.equal(turnRun.status, 'completed');
+      assert.equal(turnRun.output, 'Ответ перед узлом workflow-compact.');
+
+      const compRunsAfterNode = (await (
+        await fetch(`${api.base}/workflows/${compressor.id}/runs`)
+      ).json()) as Array<{ id: string; status: string }>;
+      assert.equal(compRunsAfterNode.length, 2);
+      assert.equal(
+        compRunsAfterNode.every((r) => r.status === 'completed'),
+        true,
+      );
+    } finally {
+      await api.close();
+    }
+  },
+);
+
+async function waitAssistants(base: string, sessionId: string, expectedCount: number): Promise<void> {
+  for (let i = 0; i < 150; i++) {
+    const res = await fetch(`${base}/sessions/${sessionId}/context`);
+    const body = (await res.json()) as SessionContextView;
+    if (body.entries.filter((e) => e.role === 'assistant').length >= expectedCount) {
+      const s = (await (await fetch(`${base}/sessions/${sessionId}`)).json()) as SessionState;
+      if (!s.pendingTool) return;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Expected ${expectedCount} assistant entries in session ${sessionId}`);
+}

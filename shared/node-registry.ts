@@ -273,7 +273,16 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { value: 'default', label: 'Стандартная (модель)' },
           { value: 'prune_tools', label: 'Свернуть выводы инструментов' },
           { value: 'structured_memory', label: 'Структурированная память' },
+          { value: 'workflow', label: 'Граф-компрессор' },
         ],
+      },
+      {
+        key: 'compactionWorkflowId',
+        name: 'ID графа-компрессора',
+        label: 'ID графа-компрессора',
+        editor: 'text',
+        required: false,
+        max: 100,
       },
       {
         key: 'text',

@@ -1,4 +1,6 @@
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, withoutAbortSignal } from '@earendil-works/chord/context';
+import type { Context } from '@earendil-works/chord/context';
+import type { Message } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import {
@@ -30,7 +32,14 @@ import type {
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { CompactionStrategy } from '../shared/session.js';
-import { interpolate, isValidProviderId, validateWorkflow, parseDiagram } from '../shared/workflow.js';
+import { buildHarnessBundle, generatePiExtensionTs } from '../shared/pi-export.js';
+import {
+  interpolate,
+  isValidProviderId,
+  parseDiagram,
+  templateDiagram,
+  validateWorkflow,
+} from '../shared/workflow.js';
 import type {
   CanvasNode,
   Diagram,
@@ -49,6 +58,7 @@ import type {
   StepUsage,
   ToolCallTrace,
   ToolCatalogItem,
+  WorkspaceExtensionStatus,
   WorkflowEvalSuite,
 } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
@@ -59,12 +69,15 @@ import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
 import { createBuiltinTools, createKnowledgeStore, type LookupFn } from './tools.js';
 import { createMcpBridge } from './mcp-bridge.js';
+import { createExtensionLoader } from './extensions.js';
 import {
   buildCompactionSummary,
+  type CompactionWorkflowRunner,
   createApprovalGate,
   createCodingExtension,
   createHarnessHooksExtension,
   createSessionManager,
+  formatCompressorInput,
   SessionCtxDoc,
   SessionDoc,
 } from './sessions.js';
@@ -179,7 +192,16 @@ type NodePhase =
       childTaskId: TaskId<CompactionResult>;
       sessionConversationId: ConversationId;
       strategy: CompactionStrategy;
+      compactionWorkflowId: string;
       instructions: string;
+    }
+  | {
+      phase: 'compactWorkflow';
+      graphTaskId: TaskId<unknown>;
+      graphConversationId: ConversationId;
+      sessionConversationId: ConversationId;
+      strategy: CompactionStrategy;
+      compactionWorkflowId: string;
     };
 
 function sumUsageDoc(usageDoc: Readonly<UsageState> | undefined): StepUsage {
@@ -222,6 +244,17 @@ async function completeNode(tx: Tx, conversationId: ConversationId, taskId: Task
     step.finishedAt = Date.now();
   }
   return { status: 'terminal' as const, outcome: { status: 'completed' as const, result } };
+}
+
+async function failNode(tx: Tx, conversationId: ConversationId, taskId: TaskId, message: string) {
+  const run = await tx.doc(RunDoc, conversationId);
+  const step = run.steps.find((s) => s.id === String(taskId));
+  if (step && step.status !== 'completed') {
+    step.status = 'failed';
+    step.error = message;
+    step.finishedAt = Date.now();
+  }
+  return { status: 'terminal' as const, outcome: { status: 'failed' as const, error: { message } } };
 }
 
 export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
@@ -320,13 +353,34 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           return;
         }
         const strategy = node.config.compactionStrategy ?? 'default';
+        const configuredWorkflowId = node.config.compactionWorkflowId?.trim() ?? '';
         const instructions = interpolate(node.config.text, values).trim();
         await runtime.commit(async (tx) => {
           const ctxDoc = await tx.doc(SessionCtxDoc, sessionConvId);
+          const sessionDoc = task.input.sessionId
+            ? await tx.doc(SessionDoc, task.input.sessionId, task.input.sessionId)
+            : undefined;
+          const activeSession = sessionDoc?.conversationId ? sessionDoc : undefined;
+          const compactionWorkflowId =
+            strategy === 'workflow'
+              ? configuredWorkflowId ||
+                activeSession?.compactionWorkflowId ||
+                ctxDoc.compactionWorkflowId ||
+                ''
+              : (ctxDoc.compactionWorkflowId ?? '');
+          if (strategy === 'workflow' && !compactionWorkflowId) {
+            return failNode(
+              tx,
+              runtime.conversationId,
+              task.id,
+              'Для стратегии «Граф-компрессор» укажите ID сохранённого графа.',
+            );
+          }
           ctxDoc.compactionStrategy = strategy;
-          if (task.input.sessionId) {
-            const sessionDoc = await tx.doc(SessionDoc, task.input.sessionId, task.input.sessionId);
-            if (sessionDoc.conversationId) sessionDoc.compactionStrategy = strategy;
+          ctxDoc.compactionWorkflowId = compactionWorkflowId;
+          if (activeSession) {
+            activeSession.compactionStrategy = strategy;
+            if (strategy === 'workflow') activeSession.compactionWorkflowId = compactionWorkflowId;
           }
           const compactionInput: CompactionInput = {
             reason: 'manual',
@@ -345,6 +399,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
               childTaskId,
               sessionConversationId: sessionConvId,
               strategy,
+              compactionWorkflowId,
               instructions,
             },
           };
@@ -539,7 +594,8 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
       }, ctx);
     },
     compact: async (task, runtime, ctx) => {
-      const { childTaskId, sessionConversationId, strategy, instructions } = task.state.checkpoint;
+      const { childTaskId, sessionConversationId, strategy, compactionWorkflowId, instructions } =
+        task.state.checkpoint;
       const [outcome] = await runtime.outcomes([childTaskId], ctx);
       if (outcome.status !== 'completed') {
         const message =
@@ -549,16 +605,17 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
               ? (outcome.error?.message ?? 'Ошибка сжатия контекста.')
               : 'Сжатие остановлено.';
         await runtime.commit(async (tx) => {
-          const run = await tx.doc(RunDoc, runtime.conversationId);
-          const step = run.steps.find((s) => s.id === String(task.id));
-          if (step && step.status !== 'completed') {
-            step.status = outcome.status === 'aborted' ? 'aborted' : 'failed';
-            step.error = outcome.status === 'aborted' ? '' : message;
-            step.finishedAt = Date.now();
+          if (outcome.status === 'aborted') {
+            const run = await tx.doc(RunDoc, runtime.conversationId);
+            const step = run.steps.find((s) => s.id === String(task.id));
+            if (step && step.status !== 'completed') {
+              step.status = 'aborted';
+              step.error = '';
+              step.finishedAt = Date.now();
+            }
+            return { status: 'terminal', outcome: { status: 'aborted' } };
           }
-          return outcome.status === 'aborted'
-            ? { status: 'terminal', outcome: { status: 'aborted' } }
-            : { status: 'terminal', outcome: { status: 'failed', error: { message } } };
+          return failNode(tx, runtime.conversationId, task.id, message);
         }, ctx);
         return;
       }
@@ -573,6 +630,124 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
         !result.entryId && !result.submissionId
           ? await runtime.context(sessionConversationId, ctx)
           : undefined;
+
+      if (
+        !result.entryId &&
+        !result.submissionId &&
+        active &&
+        active.entries.length >= 2 &&
+        strategy === 'workflow'
+      ) {
+        const saved = await runtime.snapshot(WorkflowDoc, compactionWorkflowId, ctx);
+        if (!saved?.revision) {
+          await runtime.commit(
+            (tx) =>
+              failNode(
+                tx,
+                runtime.conversationId,
+                task.id,
+                'Граф-компрессор не найден. Сохраните его в библиотеке.',
+              ),
+            ctx,
+          );
+          return;
+        }
+        let graph: Diagram;
+        try {
+          graph = parseDiagram(saved.workflow);
+        } catch (error) {
+          await runtime.commit(
+            (tx) =>
+              failNode(
+                tx,
+                runtime.conversationId,
+                task.id,
+                error instanceof Error ? error.message : 'Некорректный граф-компрессор.',
+              ),
+            ctx,
+          );
+          return;
+        }
+        const issues = validateWorkflow(graph);
+        if (issues.length) {
+          await runtime.commit(
+            (tx) => failNode(tx, runtime.conversationId, task.id, issues.map((i) => i.message).join('\n')),
+            ctx,
+          );
+          return;
+        }
+        if (graph.nodes.some((n) => n.type === 'approval')) {
+          await runtime.commit(
+            (tx) =>
+              failNode(
+                tx,
+                runtime.conversationId,
+                task.id,
+                'Граф-компрессор не может содержать узлы подтверждения человеком.',
+              ),
+            ctx,
+          );
+          return;
+        }
+        const compressorInput = formatCompressorInput(active.messages, instructions);
+        await runtime.commit(async (tx) => {
+          const state = await tx.doc(WorkspaceDoc);
+          state.workflowIndex ??= [];
+          if (!state.workflowIndex.some((w) => w.id === compactionWorkflowId)) {
+            return failNode(
+              tx,
+              runtime.conversationId,
+              task.id,
+              'Граф-компрессор не найден. Сохраните его в библиотеке.',
+            );
+          }
+          const conv = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+          const graphTaskId = await tx.createTask(
+            ThinkingGraphWithPorts,
+            { graph, input: compressorInput, reused: [] },
+            { ownership: { kind: 'conversation' }, conversationId: conv.id },
+          );
+          const runId = crypto.randomUUID();
+          const ref: RunRef = {
+            id: runId,
+            workflowId: compactionWorkflowId,
+            conversationId: conv.id,
+            taskId: graphTaskId,
+            requestId: `compact-node-${task.id}`,
+            revision: saved.revision,
+            input: compressorInput,
+          };
+          const run = await tx.doc(RunDoc, conv.id);
+          Object.assign(run, {
+            id: ref.id,
+            workflowId: compactionWorkflowId,
+            title: saved.workflow.title,
+            revision: saved.revision,
+            input: compressorInput,
+            startedAt: Date.now(),
+            taskId: String(graphTaskId),
+            graph,
+            steps: [],
+            decisions: [],
+            pending: null,
+          });
+          state.runs.push(ref);
+          return {
+            status: 'waiting',
+            on: [graphTaskId],
+            policy: 'allSettled',
+            checkpoint: {
+              phase: 'compactWorkflow',
+              graphTaskId,
+              graphConversationId: conv.id,
+              sessionConversationId,
+              strategy,
+              compactionWorkflowId,
+            },
+          };
+        }, ctx);
+        return;
+      }
 
       await runtime.commit(async (tx) => {
         let entryId = result.entryId ? Number(result.entryId) : undefined;
@@ -602,6 +777,41 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           context: task.input.values.context,
           branch: 'default',
           ...(entryId ? { entryId } : {}),
+        });
+      }, ctx);
+    },
+    compactWorkflow: async (task, runtime, ctx) => {
+      const { graphTaskId, graphConversationId, sessionConversationId, strategy, compactionWorkflowId } =
+        task.state.checkpoint;
+      const [outcome] = await runtime.outcomes([graphTaskId], ctx);
+      const finalRun = await runtime.snapshot(RunDoc, graphConversationId, ctx);
+      if (outcome.status !== 'completed' || finalRun?.status !== 'completed' || !finalRun.output.trim()) {
+        const message =
+          outcome.status === 'aborted'
+            ? 'Граф-компрессор остановлен.'
+            : finalRun?.error || 'Граф-компрессор завершился без текстового резюме.';
+        await runtime.commit((tx) => failNode(tx, runtime.conversationId, task.id, message), ctx);
+        return;
+      }
+      const summary = finalRun.output.trim();
+      const active = await runtime.context(sessionConversationId, ctx);
+      await runtime.commit(async (tx) => {
+        const lastKept = [...active.entries]
+          .reverse()
+          .find((entry) => entry.model?.[0]?.role === 'user' || entry.model?.[0]?.role === 'assistant');
+        const head: EntryId | 'self' =
+          active.entries.length && lastKept && lastKept.id !== active.entries[0].id ? lastKept.id : 'self';
+        const appended = await tx.appendEntry(sessionConversationId, {
+          kind: 'weltsicht.compaction',
+          head,
+          model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: Date.now() }],
+          data: { reason: 'manual', strategy, workflowId: compactionWorkflowId },
+        });
+        return completeNode(tx, runtime.conversationId, task.id, {
+          output: task.input.values.previous,
+          context: task.input.values.context,
+          branch: 'default',
+          entryId: Number(appended.id),
         });
       }, ctx);
     },
@@ -765,11 +975,12 @@ export async function openRuntime(
   const deviceId = await credentials.deviceId();
   const models = injectedModels ?? builtinModels({ credentials });
   const auth = new OpenAIAuth(models, credentials, deviceId);
-  const providerAuth = new ProviderAuthManager(models, deviceId, auth);
+  const providerAuth = new ProviderAuthManager(models, credentials, deviceId, auth);
   const knowledge = createKnowledgeStore(`${database}.knowledge`);
   const builtinTools = createBuiltinTools(knowledge, options);
   const approvalGate = createApprovalGate();
   const harnessRef: { current?: Harness } = {};
+  const compactionRunnerRef: { current?: CompactionWorkflowRunner } = {};
   const registry = createRegistry();
   registry.install(
     defineExtension({
@@ -779,7 +990,7 @@ export async function openRuntime(
     }),
   );
   registry.install(createCodingExtension());
-  registry.install(createHarnessHooksExtension(harnessRef, approvalGate));
+  registry.install(createHarnessHooksExtension(harnessRef, approvalGate, compactionRunnerRef));
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
     {
@@ -818,18 +1029,9 @@ export async function openRuntime(
       state.workflows = [];
     }
   }, context);
-  harness.resume();
   const mcp = createMcpBridge(`${database}.mcp.json`, registry);
   await mcp.reload();
-  const sessions = createSessionManager({
-    harness,
-    models,
-    registry,
-    workspaceDoc: WorkspaceDoc,
-    approvalGate,
-    ...(options?.compaction ? { compactionSettings: options.compaction } : {}),
-    context,
-  });
+  const extensions = createExtensionLoader(registry);
   const workspace = async () => (await harness.snapshot(WorkspaceDoc, context))!;
   const getRunRef = async (runId: string) => {
     const ref = (await workspace()).runs.find((r) => r.id === runId);
@@ -837,8 +1039,10 @@ export async function openRuntime(
     return ref;
   };
   const providers = async (): Promise<ProviderSummary[]> => {
+    const stored = new Map((await credentials.list()).map((item) => [item.providerId, item.type]));
     const items = await Promise.all(
       models.getProviders().map(async (provider): Promise<ProviderSummary> => {
+        const storedCredential = stored.get(provider.id) ?? null;
         if (provider.id === 'openai') {
           const openai = await auth.status();
           return {
@@ -846,6 +1050,7 @@ export async function openRuntime(
             name: provider.name,
             configured: openai.connected,
             method: openai.method,
+            storedCredential: openai.storedCredential ?? storedCredential,
             supportsOAuth: Boolean(provider.auth.oauth),
             ...(provider.auth.oauth?.name ? { oauthName: provider.auth.oauth.name } : {}),
             supportsApiKey: Boolean(provider.auth.apiKey),
@@ -860,6 +1065,7 @@ export async function openRuntime(
           name: provider.name,
           configured: method !== 'none',
           method,
+          storedCredential,
           supportsOAuth: Boolean(provider.auth.oauth),
           ...(provider.auth.oauth?.name ? { oauthName: provider.auth.oauth.name } : {}),
           supportsApiKey: Boolean(provider.auth.apiKey),
@@ -1047,6 +1253,54 @@ export async function openRuntime(
     harness.resume();
     return (await harness.snapshot(RunDoc, ref.conversationId, context))!;
   };
+  const runCompactionWorkflow: CompactionWorkflowRunner = async (
+    workflowId: string,
+    messages: readonly Message[],
+    instructions: string | undefined,
+    runCtx: Context,
+  ): Promise<string> => {
+    const indexed = (await workspace()).workflowIndex?.find((item) => item.id === workflowId);
+    const saved = indexed ? await harness.snapshot(WorkflowDoc, workflowId, runCtx) : undefined;
+    if (!indexed || !saved || saved.revision < 1) {
+      throw new ApiError(404, 'Граф-компрессор не найден. Сохраните его в библиотеке.');
+    }
+    const graph = parseDiagram(saved.workflow);
+    const issues = validateWorkflow(graph);
+    if (issues.length) throw new ApiError(422, issues.map((i) => i.message).join('\n'));
+    if (graph.nodes.some((n) => n.type === 'approval')) {
+      throw new ApiError(422, 'Граф-компрессор не может содержать узлы подтверждения человеком.');
+    }
+    const input = formatCompressorInput(messages, instructions);
+    const started = await startRun(workflowId, saved.revision, input, `compact-${crypto.randomUUID()}`);
+    const ref = await getRunRef(started.id);
+    const onAbort = () => {
+      void harness.abortTask(ref.taskId, withoutAbortSignal(runCtx)).catch(() => undefined);
+    };
+    if (runCtx.abortSignal?.aborted) onAbort();
+    else runCtx.abortSignal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      await harness.waitForTask(ref.taskId, runCtx);
+    } finally {
+      runCtx.abortSignal?.removeEventListener('abort', onAbort);
+    }
+    const finalRun = await harness.snapshot(RunDoc, ref.conversationId, withoutAbortSignal(runCtx));
+    if (!finalRun || finalRun.status !== 'completed' || !finalRun.output.trim()) {
+      throw new Error(finalRun?.error || 'Граф-компрессор завершился без текстового резюме.');
+    }
+    return finalRun.output.trim();
+  };
+  compactionRunnerRef.current = runCompactionWorkflow;
+  const sessions = createSessionManager({
+    harness,
+    models,
+    registry,
+    workspaceDoc: WorkspaceDoc,
+    approvalGate,
+    runCompactionWorkflow,
+    ...(options?.compaction ? { compactionSettings: options.compaction } : {}),
+    context,
+  });
+  harness.resume();
   const startSessionTurn = async (
     sessionId: string,
     input: { input: string; workflowId?: string; revision?: number; requestId?: string },
@@ -1075,6 +1329,39 @@ export async function openRuntime(
     getRunRef,
     mcpStatus: (): McpServerStatus[] => mcp.status(),
     reloadMcp: (): Promise<McpServerStatus[]> => mcp.reload(),
+    extensionsStatus: (): WorkspaceExtensionStatus[] => extensions.status(),
+    loadExtensions: (cwd: string): Promise<WorkspaceExtensionStatus[]> => extensions.load(cwd),
+    clearExtensions: (): WorkspaceExtensionStatus[] => extensions.clear(),
+    exportSessionExtension: async (sessionId: string) => {
+      const session = await sessions.get(sessionId);
+      const indexed = (await workspace()).workflowIndex ?? [];
+      let workflow: Diagram;
+      if (session.workflowId) {
+        const saved = indexed.some((item) => item.id === session.workflowId)
+          ? await harness.snapshot(WorkflowDoc, session.workflowId, context)
+          : undefined;
+        if (!saved?.workflow) throw new ApiError(404, 'Связанный граф сессии не найден.');
+        workflow = parseDiagram(saved.workflow);
+      } else {
+        const starter = templateDiagram('starter');
+        starter.title = session.title;
+        workflow = starter;
+      }
+      let compactionWorkflow: Diagram | undefined;
+      if (session.compactionWorkflowId && indexed.some((item) => item.id === session.compactionWorkflowId)) {
+        const savedComp = await harness.snapshot(WorkflowDoc, session.compactionWorkflowId, context);
+        if (savedComp?.workflow) compactionWorkflow = parseDiagram(savedComp.workflow);
+      }
+      const bundle = buildHarnessBundle({ workflow, session, compactionWorkflow });
+      const content = generatePiExtensionTs(bundle);
+      const slug =
+        (session.title || workflow.title)
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 48) || 'weltsicht-session';
+      return { filename: `${slug}.pi-extension.ts`, content, bundle };
+    },
     tools: (): ToolCatalogItem[] =>
       registry
         .snapshot()
@@ -1087,7 +1374,9 @@ export async function openRuntime(
               ? 'mcp'
               : entry.extension.name === 'weltsicht-coding'
                 ? 'coding'
-                : 'builtin',
+                : extensions.isWorkspaceExtension(entry.extension.name)
+                  ? 'extension'
+                  : 'builtin',
         })),
     listKnowledge: (): Promise<KnowledgeDocSummary[]> => knowledge.list(),
     saveKnowledge: (name: string, content: string): Promise<KnowledgeDocSummary> =>

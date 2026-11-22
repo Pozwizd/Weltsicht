@@ -12,6 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import {
+  buildHarnessBundle,
   CanvasLink,
   CanvasNode,
   COLORS,
@@ -21,6 +22,7 @@ import {
   edge,
   emptyDiagram,
   EvalCase,
+  generatePiExtensionTs,
   layoutDiagram,
   makeLink,
   makeNode,
@@ -32,12 +34,14 @@ import {
   NODE_W,
   NodeColor,
   parseDiagram,
+  parseHarnessBundle,
   NodeType,
   NodeConfig,
   NODE_TYPES,
   SessionJson,
   TemplateKind,
   ToolPolicy,
+  ToolPolicyRule,
   SavedWorkflow,
   templateDiagram,
   WORLD_H,
@@ -45,6 +49,7 @@ import {
 } from './diagram.model';
 import { IconsComponent } from './icons.component';
 import { OpenAIAuthComponent } from './openai-auth.component';
+import { ProvidersAuthComponent } from './providers-auth.component';
 import { CanvasMenuComponent, CanvasMenu } from './canvas-menu.component';
 import { RunStepComponent } from './run-step.component';
 import { RunComparisonComponent } from './run-comparison.component';
@@ -71,6 +76,7 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
   imports: [
     IconsComponent,
     OpenAIAuthComponent,
+    ProvidersAuthComponent,
     CanvasMenuComponent,
     RunStepComponent,
     RunComparisonComponent,
@@ -89,6 +95,7 @@ export class AppComponent {
   private readonly sessionStore = inject(SessionStore);
   private readonly canvas = viewChild.required<ElementRef<HTMLElement>>('canvas');
   private readonly openaiAuth = viewChild.required(OpenAIAuthComponent);
+  private readonly providersAuth = viewChild.required(ProvidersAuthComponent);
   private drag: {
     id: string;
     x: number;
@@ -142,6 +149,7 @@ export class AppComponent {
   readonly availableTools = this.runStore.availableTools;
   readonly knowledgeDocs = this.runStore.knowledgeDocs;
   readonly mcpServers = this.runStore.mcpServers;
+  readonly workspaceExtensions = this.runStore.workspaceExtensions;
   readonly connectedMcpCount = computed(() => this.mcpServers().filter((s) => s.connected).length);
   readonly evalSuite = this.runStore.evalSuite;
   readonly evalBusy = this.runStore.evalBusy;
@@ -1190,11 +1198,27 @@ export class AppComponent {
     if (!file) return;
     try {
       if (file.size > 5_000_000) throw new Error('Файл слишком большой. Максимум — 5 МБ.');
-      const diagram = parseDiagram(JSON.parse(await file.text()));
-      this.docStore.commit(diagram);
-      this.resetSelection();
-      this.fit();
-      this.notify('Граф импортирован. Предыдущий черновик можно вернуть через отмену.');
+      const raw: unknown = JSON.parse(await file.text());
+      if (raw && typeof raw === 'object' && (raw as { kind?: unknown }).kind === 'weltsicht.harness-bundle') {
+        const bundle = parseHarnessBundle(raw);
+        this.docStore.commit(bundle.workflow);
+        this.resetSelection();
+        this.fit();
+        if (bundle.session && this.activeSession()) {
+          await this.sessionStore.updateActiveSession({
+            toolPolicy: bundle.session.toolPolicy,
+            toolRules: bundle.session.toolRules,
+            compactionStrategy: bundle.session.compactionStrategy,
+          });
+        }
+        this.notify('Пакет харнеса импортирован.');
+      } else {
+        const diagram = parseDiagram(raw);
+        this.docStore.commit(diagram);
+        this.resetSelection();
+        this.fit();
+        this.notify('Граф импортирован. Предыдущий черновик можно вернуть через отмену.');
+      }
     } catch (error) {
       this.notify(
         error instanceof SyntaxError
@@ -1208,23 +1232,49 @@ export class AppComponent {
     }
   }
 
-  exportFile(format: 'json' | 'svg'): void {
-    const content = format === 'json' ? JSON.stringify(this.diagram(), null, 2) : diagramSvg(this.diagram());
-    const blob = new Blob([content], {
-      type: format === 'json' ? 'application/json' : 'image/svg+xml;charset=utf-8',
-    });
+  exportFile(format: 'json' | 'svg' | 'ts' | 'bundle'): void {
+    const slug =
+      this.diagram()
+        .title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+        .trim() || 'diagram';
+    let content: string;
+    let mime: string;
+    let filename: string;
+    let message: string;
+    if (format === 'ts' || format === 'bundle') {
+      const compId = this.activeSession()?.compactionWorkflowId;
+      const compWf = compId ? this.library().find((w) => w.workflow.id === compId)?.workflow : undefined;
+      const bundle = buildHarnessBundle({
+        workflow: this.diagram(),
+        session: this.activeSession(),
+        compactionWorkflow: compWf,
+      });
+      if (format === 'ts') {
+        content = generatePiExtensionTs(bundle);
+        mime = 'text/typescript;charset=utf-8';
+        filename = `${slug}.pi-extension.ts`;
+        message = 'TypeScript-расширение pi.dev готово к скачиванию';
+      } else {
+        content = JSON.stringify(bundle, null, 2);
+        mime = 'application/json';
+        filename = `${slug}.harness.json`;
+        message = 'Пакет харнеса готов к скачиванию';
+      }
+    } else {
+      content = format === 'json' ? JSON.stringify(this.diagram(), null, 2) : diagramSvg(this.diagram());
+      mime = format === 'json' ? 'application/json' : 'image/svg+xml;charset=utf-8';
+      filename = `${slug}.${format}`;
+      message = format === 'svg' ? 'SVG готов к скачиванию' : 'JSON готов к скачиванию';
+    }
+    const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${
-      this.diagram()
-        .title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
-        .trim() || 'diagram'
-    }.${format}`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     this.exportOpen.set(false);
-    this.notify(format === 'svg' ? 'SVG готов к скачиванию' : 'JSON готов к скачиванию');
+    this.notify(message);
   }
 
   definition(type: NodeType) {
@@ -1418,6 +1468,10 @@ export class AppComponent {
     void this.openaiAuth().open();
   }
 
+  openProvidersAuth(providerId?: string): void {
+    void this.providersAuth().open(providerId);
+  }
+
   nodeSummary(node: CanvasNode): string {
     if (node.type === 'agent') return `${node.config.provider} / ${node.config.model}`;
     if (node.type === 'context') return node.config.text ? 'Контекст настроен' : 'Добавьте контекст';
@@ -1430,6 +1484,7 @@ export class AppComponent {
       const strategy = node.config.compactionStrategy ?? 'default';
       if (strategy === 'prune_tools') return 'Свернуть инструменты';
       if (strategy === 'structured_memory') return 'Структурированная память';
+      if (strategy === 'workflow') return 'Граф-компрессор';
       return 'Стандартное сжатие';
     }
     return this.definition(node.type).description;
@@ -1697,7 +1752,12 @@ export class AppComponent {
   }
 
   async updateSession(
-    patch: Partial<{ toolPolicy: ToolPolicy; compactionStrategy: CompactionStrategy }>,
+    patch: Partial<{
+      toolPolicy: ToolPolicy;
+      toolRules: ToolPolicyRule[];
+      compactionStrategy: CompactionStrategy;
+      compactionWorkflowId: string;
+    }>,
   ): Promise<void> {
     try {
       await this.sessionStore.updateActiveSession(patch);
@@ -1750,9 +1810,17 @@ export class AppComponent {
     }
   }
 
-  async compactSession(event: { strategy: CompactionStrategy; instructions?: string }): Promise<void> {
+  async compactSession(event: {
+    strategy: CompactionStrategy;
+    instructions?: string;
+    compactionWorkflowId?: string;
+  }): Promise<void> {
     try {
-      const res = await this.sessionStore.compact(event.strategy, event.instructions);
+      const res = await this.sessionStore.compact(
+        event.strategy,
+        event.instructions,
+        event.compactionWorkflowId,
+      );
       if (res) {
         this.notify(res.compacted ? 'Контекст сжат.' : 'Нечего сжимать: записей недостаточно.');
       }
@@ -1789,6 +1857,29 @@ export class AppComponent {
 
   async refreshSessionContext(): Promise<void> {
     await this.sessionStore.refreshContext();
+  }
+
+  async loadWorkspaceExtensions(cwd: string): Promise<void> {
+    try {
+      const list = await this.runStore.loadExtensions(cwd);
+      const loaded = list.filter((item) => item.loaded).length;
+      this.notify(
+        list.length
+          ? `Расширения загружены: ${loaded} из ${list.length}.`
+          : 'В .weltsicht/extensions не найдено файлов расширений.',
+      );
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось загрузить расширения.');
+    }
+  }
+
+  async clearWorkspaceExtensions(): Promise<void> {
+    try {
+      await this.runStore.clearExtensions();
+      this.notify('Расширения рабочего пространства выгружены.');
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось выгрузить расширения.');
+    }
   }
 
   @HostListener('document:keydown', ['$event'])

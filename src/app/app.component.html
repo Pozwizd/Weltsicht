@@ -32,6 +32,7 @@
     </button>
     <div class="header-actions">
       <app-openai-auth [method]="openaiMethod()" (changed)="refreshRuntime()" />
+      <app-providers-auth [providers]="providers()" (changed)="refreshRuntime()" />
       <input
         #importInput
         hidden
@@ -66,7 +67,15 @@
               ><span><strong>Исходный граф</strong><small>Узлы, инструкции и связи</small></span></button
             ><button (click)="exportFile('svg')">
               <span class="file-type">SVG</span
-              ><span><strong>Изображение</strong><small>Для документов и обсуждения</small></span>
+              ><span><strong>Изображение</strong><small>Для документов и обсуждения</small></span></button
+            ><button (click)="exportFile('ts')">
+              <span class="file-type">TS</span
+              ><span
+                ><strong>Расширение pi.dev</strong><small>defineExtension(...) для headless</small></span
+              ></button
+            ><button (click)="exportFile('bundle')">
+              <span class="file-type">PKG</span
+              ><span><strong>Пакет харнеса</strong><small>Граф, политики и сжатие</small></span>
             </button>
           </div>
         }
@@ -170,11 +179,15 @@
           </div>
           <p class="library-hint">Добавляйте узлы и связывайте их выходы со следующим шагом.</p>
         } @else if (tab() === 'templates') {
-          <div class="section-label">ГОТОВЫЕ СТРУКТУРЫ<span>04</span></div>
+          <div class="section-label">ГОТОВЫЕ СТРУКТУРЫ<span>05</span></div>
           <button class="template-card" (click)="requestDiagram('perspectives')">
             <span class="template-tag">5 узлов · без модели</span
             ><strong>Две точки зрения → общий вывод</strong
             ><small>Возможности и риски собираются в один результат</small>
+          </button>
+          <button class="template-card" (click)="requestDiagram('compaction')">
+            <span class="template-tag">5 узлов · без API-ключа</span><strong>Граф-компрессор контекста</strong
+            ><small>Извлекает цели, решения и файлы из истории сессии в сжатое резюме</small>
           </button>
           <button class="template-card" (click)="requestDiagram('research')">
             <span class="template-art flow-art"><i></i><b></b><i></i><b></b><i></i></span
@@ -995,6 +1008,8 @@
                   [sessions]="sessions()"
                   [activeSession]="activeSession()"
                   [snapshot]="sessionSnapshot()"
+                  [workflows]="library()"
+                  [extensions]="workspaceExtensions()"
                   [workflowId]="diagram().id"
                   [busy]="sessionBusy()"
                   [error]="sessionError()"
@@ -1008,6 +1023,8 @@
                   (compact)="compactSession($event)"
                   (decideTool)="decideSessionTool($event)"
                   (openRun)="showRun($event)"
+                  (loadExtensions)="loadWorkspaceExtensions($event)"
+                  (clearExtensions)="clearWorkspaceExtensions()"
                 />
               } @else if (runTab() === 'tree') {
                 <app-session-tree
@@ -1022,6 +1039,7 @@
                 <app-context-xray
                   [session]="activeSession()"
                   [contextView]="sessionContext()"
+                  [workflows]="library()"
                   [busy]="sessionBusy()"
                   (editContext)="editSessionContext($event)"
                   (compact)="compactSession($event)"
@@ -1288,6 +1306,10 @@
                           >{{ tool.name }}
                           @if (tool.source === 'mcp') {
                             <span class="tool-badge">MCP</span>
+                          } @else if (tool.source === 'extension') {
+                            <span class="tool-badge">EXT</span>
+                          } @else if (tool.source === 'coding') {
+                            <span class="tool-badge">CODE</span>
                           }
                         </strong>
                         <small>{{ tool.description }}</small>
@@ -1320,27 +1342,29 @@
                   </button>
                 </div>
               } @else if (selectedProviderInfo(); as info) {
-                @if (info.configured) {
-                  <p class="config-hint">
-                    Провайдер {{ info.name }} подключён ({{
-                      info.method === 'oauth' ? 'OAuth' : 'API-ключ'
-                    }}). Доступных моделей: {{ availableModelCount() }}.
-                  </p>
-                } @else {
-                  <p class="config-hint">
-                    {{
-                      info.id === 'anthropic'
-                        ? 'Ключ Anthropic задаётся в серверном .env.'
-                        : info.supportsOAuth
-                          ? 'Доступ для ' +
-                            info.name +
-                            ' настраивается через OAuth или API-ключ в серверном .env.'
-                          : 'API-ключ для ' + info.name + ' задаётся в серверном .env.'
-                    }}
-                  </p>
-                }
+                <div class="node-auth-card">
+                  <span>{{
+                    info.configured
+                      ? info.name +
+                        ' · ' +
+                        (info.method === 'oauth' ? 'подписка OAuth' : 'API-ключ') +
+                        ' (' +
+                        availableModelCount() +
+                        ' мод.)'
+                      : info.name + ' не подключён'
+                  }}</span
+                  ><button (click)="openProvidersAuth(info.id)">
+                    {{ info.configured ? 'Управление подключением' : 'Подключить провайдера'
+                    }}<svg class="icon small"><use href="#i-arrow" /></svg>
+                  </button>
+                </div>
               } @else {
-                <p class="config-hint">Ключ провайдера задаётся в серверном .env.</p>
+                <div class="node-auth-card">
+                  <span>Провайдер {{ node.config.provider }}</span
+                  ><button (click)="openProvidersAuth(node.config.provider)">
+                    Открыть настройки<svg class="icon small"><use href="#i-arrow" /></svg>
+                  </button>
+                </div>
               }
             }
             @if (definition(node.type).fields.length) {

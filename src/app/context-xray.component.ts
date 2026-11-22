@@ -1,5 +1,11 @@
 import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
-import type { CompactionStrategy, SessionContextView, SessionEntryView, SessionState } from './diagram.model';
+import type {
+  CompactionStrategy,
+  SavedWorkflow,
+  SessionContextView,
+  SessionEntryView,
+  SessionState,
+} from './diagram.model';
 
 @Component({
   selector: 'app-context-xray',
@@ -49,11 +55,12 @@ import type { CompactionStrategy, SessionContextView, SessionEntryView, SessionS
             aria-label="Стратегия сжатия X-Ray"
             [value]="strategy()"
             [disabled]="busy()"
-            (change)="strategy.set(strategyValue($event))"
+            (change)="onStrategyChange($event)"
           >
             <option value="default">Стандартная (модель)</option>
             <option value="prune_tools">Свернуть выводы инструментов</option>
             <option value="structured_memory">Структурированная память</option>
+            <option value="workflow">Граф-компрессор</option>
           </select>
           <input
             aria-label="Фокус сжатия"
@@ -62,7 +69,27 @@ import type { CompactionStrategy, SessionContextView, SessionEntryView, SessionS
             [value]="instructions()"
             (input)="instructions.set(textValue($event))"
           />
-          <button type="submit" class="button secondary" [disabled]="busy()">Сжать сейчас</button>
+          <button
+            type="submit"
+            class="button secondary"
+            [disabled]="busy() || (strategy() === 'workflow' && !compactionWorkflowId())"
+          >
+            Сжать сейчас
+          </button>
+          @if (strategy() === 'workflow') {
+            <select
+              aria-label="Граф-компрессор X-Ray"
+              style="grid-column: 1 / -1"
+              [value]="compactionWorkflowId()"
+              [disabled]="busy()"
+              (change)="compactionWorkflowId.set(textValue($event))"
+            >
+              <option value="">— Выберите сохранённый граф —</option>
+              @for (wf of workflows(); track wf.workflow.id) {
+                <option [value]="wf.workflow.id">{{ wf.workflow.title }} (v{{ wf.revision }})</option>
+              }
+            </select>
+          }
         </form>
 
         <section class="context-entries" aria-label="Записи контекста">
@@ -155,14 +182,20 @@ import type { CompactionStrategy, SessionContextView, SessionEntryView, SessionS
 export class ContextXrayComponent {
   readonly session = input<SessionState | null>(null);
   readonly contextView = input<SessionContextView | null>(null);
+  readonly workflows = input<SavedWorkflow[]>([]);
   readonly busy = input(false);
 
   readonly editContext = output<{ target: number; action: 'omit' | 'replace'; text?: string }>();
-  readonly compact = output<{ strategy: CompactionStrategy; instructions?: string }>();
+  readonly compact = output<{
+    strategy: CompactionStrategy;
+    instructions?: string;
+    compactionWorkflowId?: string;
+  }>();
   readonly forkAt = output<{ at: number }>();
   readonly refresh = output<void>();
 
   readonly strategy = signal<CompactionStrategy>('default');
+  readonly compactionWorkflowId = signal('');
   readonly instructions = signal('');
   readonly editingId = signal<number | null>(null);
   readonly editDraft = signal('');
@@ -180,12 +213,23 @@ export class ContextXrayComponent {
       if (current && current.id !== this.lastSessionId) {
         this.lastSessionId = current.id;
         this.strategy.set(current.compactionStrategy);
+        this.compactionWorkflowId.set(current.compactionWorkflowId ?? '');
         this.editingId.set(null);
       } else if (!current) {
         this.lastSessionId = '';
+        this.compactionWorkflowId.set('');
         this.editingId.set(null);
       }
     });
+  }
+
+  onStrategyChange(event: Event): void {
+    const next = this.strategyValue(event);
+    this.strategy.set(next);
+    if (next === 'workflow' && !this.compactionWorkflowId()) {
+      const firstId = this.workflows()[0]?.workflow.id ?? '';
+      if (firstId) this.compactionWorkflowId.set(firstId);
+    }
   }
 
   startEdit(entry: SessionEntryView): void {
@@ -200,9 +244,13 @@ export class ContextXrayComponent {
 
   triggerCompact(): void {
     const focus = this.instructions().trim();
+    const strategy = this.strategy();
+    const workflowId = this.compactionWorkflowId().trim();
+    if (strategy === 'workflow' && !workflowId) return;
     this.compact.emit({
-      strategy: this.strategy(),
+      strategy,
       ...(focus ? { instructions: focus } : {}),
+      ...(strategy === 'workflow' && workflowId ? { compactionWorkflowId: workflowId } : {}),
     });
     this.instructions.set('');
   }
@@ -217,7 +265,7 @@ export class ContextXrayComponent {
 
   strategyValue(event: Event): CompactionStrategy {
     const val = (event.target as HTMLSelectElement).value;
-    if (val === 'prune_tools' || val === 'structured_memory') return val;
+    if (val === 'prune_tools' || val === 'structured_memory' || val === 'workflow') return val;
     return 'default';
   }
 }

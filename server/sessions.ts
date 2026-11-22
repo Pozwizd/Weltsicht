@@ -1,4 +1,4 @@
-import { realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { awaitWithContext, BACKGROUND_CONTEXT, withoutAbortSignal } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
@@ -50,8 +50,12 @@ import type {
   SessionEventSnapshot,
   SessionJson,
   SessionState,
+  ToolApprovalPreview,
   ToolPolicy,
+  ToolPolicyRule,
+  ToolRuleEffect,
 } from '../shared/session.js';
+import { evaluateToolPolicy } from '../shared/tool-policy.js';
 import { isValidProviderId } from '../shared/workflow.js';
 import type { NodeConfig, StepUsage } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
@@ -64,7 +68,9 @@ export type SessionCtxState = {
   sessionId: string;
   cwd: string;
   toolPolicy: ToolPolicy;
+  toolRules: ToolPolicyRule[];
   compactionStrategy: CompactionStrategy;
+  compactionWorkflowId: string;
 };
 
 export const SessionDoc = defineDocFamily<SessionState, string>({
@@ -84,7 +90,9 @@ export const SessionDoc = defineDocFamily<SessionState, string>({
     instructions: '',
     tools: [],
     toolPolicy: 'confirm',
+    toolRules: [],
     compactionStrategy: 'default',
+    compactionWorkflowId: '',
     runIds: [],
     pendingTool: null,
     createdAt: 0,
@@ -103,7 +111,9 @@ export const SessionCtxDoc = defineDoc<SessionCtxState>({
     sessionId: '',
     cwd: '',
     toolPolicy: 'confirm',
+    toolRules: [],
     compactionStrategy: 'default',
+    compactionWorkflowId: '',
   }),
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
 });
@@ -290,6 +300,31 @@ export function buildCompactionSummary(
   return lines.join('\n');
 }
 
+export type CompactionWorkflowRunner = (
+  workflowId: string,
+  messages: readonly Message[],
+  instructions: string | undefined,
+  context: Context,
+) => Promise<string>;
+
+export function formatCompressorInput(messages: readonly Message[], instructions?: string): string {
+  const parts: string[] = [];
+  if (instructions?.trim()) parts.push(`[Фокус сжатия]: ${instructions.trim()}`);
+  for (const msg of messages) {
+    if (msg.role === 'system') continue;
+    const text = messageText(msg).trim();
+    if (!text) continue;
+    if (msg.role === 'user') parts.push(`[User]: ${text.slice(0, 2000)}`);
+    else if (msg.role === 'assistant') parts.push(`[Assistant]: ${text.slice(0, 2000)}`);
+    else if (msg.role === 'toolResult') {
+      const clipped = text.length > 2000 ? `${text.slice(0, 2000)}\n[... truncated]` : text;
+      parts.push(`[Tool result (${msg.toolName})]: ${clipped}`);
+    }
+  }
+  const combined = parts.join('\n\n') || '[Пустой срез истории]';
+  return combined.length > 19000 ? combined.slice(0, 19000) : combined;
+}
+
 export function createCodingExtension() {
   const coding = createCodingTools();
   const extraTools: ToolRegistration[] =
@@ -300,7 +335,74 @@ export function createCodingExtension() {
   });
 }
 
-export function createHarnessHooksExtension(harnessRef: { current?: Harness }, gate: ApprovalGate) {
+const MAX_PREVIEW_CHARS = 8000;
+
+async function buildToolApprovalPreview(
+  toolName: string,
+  args: Record<string, unknown>,
+  cwd: string,
+  resolvedPath?: string,
+  relPath?: string,
+): Promise<ToolApprovalPreview | undefined> {
+  if (toolName === 'bash' || toolName === 'powershell') {
+    const command = typeof args['command'] === 'string' ? args['command'] : '';
+    if (!command) return undefined;
+    return {
+      kind: 'command',
+      shell: toolName,
+      command: command.slice(0, MAX_PREVIEW_CHARS),
+      cwd,
+    };
+  }
+  if (toolName === 'write' && resolvedPath) {
+    let oldText = '';
+    let isNewFile = false;
+    try {
+      const existing = await readFile(resolvedPath, 'utf8');
+      oldText = existing.slice(0, MAX_PREVIEW_CHARS);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') isNewFile = true;
+    }
+    const newText = typeof args['content'] === 'string' ? args['content'].slice(0, MAX_PREVIEW_CHARS) : '';
+    return {
+      kind: 'diff',
+      path: relPath || String(args['path'] ?? ''),
+      ...(isNewFile ? { isNewFile: true } : {}),
+      hunks: [{ oldText, newText }],
+    };
+  }
+  if (toolName === 'edit') {
+    const hunks: { oldText: string; newText: string }[] = [];
+    if (Array.isArray(args['edits'])) {
+      for (const item of args['edits'].slice(0, 10)) {
+        if (!item || typeof item !== 'object') continue;
+        const entry = item as Record<string, unknown>;
+        hunks.push({
+          oldText: typeof entry['oldText'] === 'string' ? entry['oldText'].slice(0, MAX_PREVIEW_CHARS) : '',
+          newText: typeof entry['newText'] === 'string' ? entry['newText'].slice(0, MAX_PREVIEW_CHARS) : '',
+        });
+      }
+    } else if (typeof args['oldText'] === 'string' || typeof args['newText'] === 'string') {
+      hunks.push({
+        oldText: typeof args['oldText'] === 'string' ? args['oldText'].slice(0, MAX_PREVIEW_CHARS) : '',
+        newText: typeof args['newText'] === 'string' ? args['newText'].slice(0, MAX_PREVIEW_CHARS) : '',
+      });
+    }
+    if (!hunks.length) return undefined;
+    return {
+      kind: 'diff',
+      path: relPath || String(args['path'] ?? ''),
+      hunks,
+    };
+  }
+  return undefined;
+}
+
+export function createHarnessHooksExtension(
+  harnessRef: { current?: Harness },
+  gate: ApprovalGate,
+  compactionRunnerRef?: { current?: CompactionWorkflowRunner },
+) {
   return defineExtension({
     name: 'weltsicht-harness-hooks',
     hooks: [
@@ -310,32 +412,61 @@ export function createHarnessHooksExtension(harnessRef: { current?: Harness }, g
           const ctxDoc = await api.snapshot(SessionCtxDoc, api.conversationId, context);
           if (!ctxDoc?.cwd) return { block: 'Рабочий каталог (cwd) сессии не задан.' };
 
+          let resolvedPath: string | undefined;
+          let target = '';
           if (PATH_TOOLS.has(call.name)) {
             const rawPath = call.arguments['path'];
-            if (typeof rawPath !== 'string' || !(await assertInsideCwd(ctxDoc.cwd, rawPath)))
+            const checked = typeof rawPath === 'string' ? await assertInsideCwd(ctxDoc.cwd, rawPath) : null;
+            if (!checked) {
               return { block: `Путь выходит за пределы рабочего каталога сессии (${ctxDoc.cwd}).` };
+            }
+            resolvedPath = checked;
+            const root = await realpath(resolve(ctxDoc.cwd)).catch(() => resolve(ctxDoc.cwd));
+            target = relative(root, resolvedPath).replace(/\\/g, '/');
+          } else if (call.name === 'bash' || call.name === 'powershell') {
+            target = typeof call.arguments['command'] === 'string' ? call.arguments['command'] : '';
           }
 
           const sessionDoc = ctxDoc.sessionId
             ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
             : undefined;
-          const policy: ToolPolicy =
-            sessionDoc && sessionDoc.conversationId === Number(api.conversationId)
-              ? sessionDoc.toolPolicy
-              : ctxDoc.toolPolicy;
+          const ownSession = sessionDoc && sessionDoc.conversationId === Number(api.conversationId);
+          const policy: ToolPolicy = ownSession ? sessionDoc.toolPolicy : ctxDoc.toolPolicy;
+          const rules: ToolPolicyRule[] = ownSession
+            ? (sessionDoc.toolRules ?? [])
+            : (ctxDoc.toolRules ?? []);
 
-          if (!MUTATING_TOOLS.has(call.name) || policy !== 'confirm') return undefined;
+          const evaluation = evaluateToolPolicy({
+            toolName: call.name,
+            target,
+            defaultPolicy: policy,
+            rules,
+          });
+          if (evaluation.effect === 'deny') {
+            const patternNote = evaluation.matchedRule?.pattern ? ` (${evaluation.matchedRule.pattern})` : '';
+            return { block: `Вызов ${call.name} запрещён правилом политики${patternNote}.` };
+          }
+          if (evaluation.effect === 'allow') return undefined;
+
           const harness = harnessRef.current;
-          if (!harness || !ctxDoc.sessionId || sessionDoc?.conversationId !== Number(api.conversationId)) {
+          if (!harness || !ctxDoc.sessionId || !ownSession) {
             return { block: 'Ожидает подтверждения пользователя (активная сессия недоступна).' };
           }
 
+          const preview = await buildToolApprovalPreview(
+            call.name,
+            call.arguments,
+            ctxDoc.cwd,
+            resolvedPath,
+            target,
+          );
           const approvalId = crypto.randomUUID();
           const pending: PendingToolApproval = {
             id: approvalId,
             callId: call.id,
             toolName: call.name,
             args: structuredClone(call.arguments) as Record<string, SessionJson>,
+            ...(preview ? { preview } : {}),
             createdAt: Date.now(),
           };
           await harness.commit(async (tx) => {
@@ -380,11 +511,26 @@ export function createHarnessHooksExtension(harnessRef: { current?: Harness }, g
           const sessionDoc = ctxDoc?.sessionId
             ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
             : undefined;
-          const strategy =
-            sessionDoc && sessionDoc.conversationId === Number(api.conversationId)
-              ? sessionDoc.compactionStrategy
-              : (ctxDoc?.compactionStrategy ?? 'default');
+          const ownSession = sessionDoc && sessionDoc.conversationId === Number(api.conversationId);
+          const strategy = ownSession
+            ? sessionDoc.compactionStrategy
+            : (ctxDoc?.compactionStrategy ?? 'default');
           if (strategy === 'default') return undefined;
+          if (strategy === 'workflow') {
+            const compactionWorkflowId = ownSession
+              ? (sessionDoc.compactionWorkflowId ?? '')
+              : (ctxDoc?.compactionWorkflowId ?? '');
+            if (!compactionWorkflowId) throw new Error('Не выбран граф-компрессор для сжатия контекста.');
+            const runner = compactionRunnerRef?.current;
+            if (!runner) throw new Error('Исполнитель графа-компрессора недоступен.');
+            const summary = await runner(
+              compactionWorkflowId,
+              compaction.messages,
+              compaction.instructions,
+              context,
+            );
+            return { summary };
+          }
           return { summary: buildCompactionSummary(strategy, compaction.messages, compaction.instructions) };
         },
       }),
@@ -571,6 +717,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
   registry: Registry;
   workspaceDoc: SessionDocToken<TWorkspace>;
   approvalGate: ApprovalGate;
+  runCompactionWorkflow: CompactionWorkflowRunner;
   compactionSettings?: CompactionSettings;
   context?: Context;
 }) {
@@ -607,10 +754,62 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     throw new ApiError(400, 'Некорректная политика инструментов (ожидалось confirm или auto).');
   };
 
+  const validateToolRules = (raw: unknown, fallback: ToolPolicyRule[] = []): ToolPolicyRule[] => {
+    if (raw === undefined) return fallback;
+    if (!Array.isArray(raw) || raw.length > 50)
+      throw new ApiError(400, 'Список правил инструментов должен содержать до 50 записей.');
+    const rules: ToolPolicyRule[] = [];
+    const seenIds = new Set<string>();
+    for (const item of raw) {
+      if (!item || typeof item !== 'object' || Array.isArray(item))
+        throw new ApiError(400, 'Некорректное правило политики инструментов.');
+      const entry = item as Record<string, unknown>;
+      const tool = typeof entry['tool'] === 'string' ? entry['tool'].trim() : '';
+      if (tool !== '*' && !/^[a-zA-Z0-9_.:-]{1,120}$/.test(tool))
+        throw new ApiError(400, 'Некорректное имя инструмента в правиле.');
+      const effect = entry['effect'];
+      if (effect !== 'allow' && effect !== 'confirm' && effect !== 'deny')
+        throw new ApiError(400, 'Действие правила должно быть allow, confirm или deny.');
+      let pattern = '';
+      if (entry['pattern'] !== undefined) {
+        if (typeof entry['pattern'] !== 'string' || entry['pattern'].length > 300)
+          throw new ApiError(400, 'Некорректный паттерн правила (до 300 символов).');
+        pattern = entry['pattern'].trim();
+      }
+      let id = typeof entry['id'] === 'string' ? entry['id'].trim() : '';
+      if (!id) id = crypto.randomUUID();
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id) || seenIds.has(id))
+        throw new ApiError(400, 'Некорректный или дублирующийся идентификатор правила.');
+      seenIds.add(id);
+      rules.push({
+        id,
+        tool,
+        ...(pattern ? { pattern } : {}),
+        effect: effect as ToolRuleEffect,
+      });
+    }
+    return rules;
+  };
+
   const validateStrategy = (value: unknown, fallback: CompactionStrategy): CompactionStrategy => {
     if (value === undefined) return fallback;
-    if (value === 'default' || value === 'prune_tools' || value === 'structured_memory') return value;
+    if (
+      value === 'default' ||
+      value === 'prune_tools' ||
+      value === 'structured_memory' ||
+      value === 'workflow'
+    )
+      return value;
     throw new ApiError(400, 'Некорректная стратегия сжатия.');
+  };
+
+  const validateOptionalWorkflowId = (value: unknown, fallback = ''): string => {
+    if (value === undefined) return fallback;
+    if (typeof value !== 'string') throw new ApiError(400, 'Некорректный идентификатор графа-компрессора.');
+    const trimmed = value.trim();
+    if (trimmed && !/^[a-zA-Z0-9_-]{1,100}$/.test(trimmed))
+      throw new ApiError(400, 'Некорректный идентификатор графа-компрессора.');
+    return trimmed;
   };
 
   const validateThinking = (
@@ -675,7 +874,9 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       typeof input['instructions'] === 'string' ? input['instructions'].slice(0, 20000) : '';
     const tools = validateTools(input['tools']);
     const toolPolicy = validatePolicy(input['toolPolicy'], 'confirm');
+    const toolRules = validateToolRules(input['toolRules'], []);
     const compactionStrategy = validateStrategy(input['compactionStrategy'], 'default');
+    const compactionWorkflowId = validateOptionalWorkflowId(input['compactionWorkflowId'], '');
 
     const id = crypto.randomUUID();
     const now = Date.now();
@@ -692,7 +893,9 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctxDoc.sessionId = id;
       ctxDoc.cwd = cwd;
       ctxDoc.toolPolicy = toolPolicy;
+      ctxDoc.toolRules = toolRules;
       ctxDoc.compactionStrategy = compactionStrategy;
+      ctxDoc.compactionWorkflowId = compactionWorkflowId;
       const doc = await tx.doc(SessionDoc, id, id);
       Object.assign(doc, {
         id,
@@ -706,7 +909,9 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         instructions,
         tools,
         toolPolicy,
+        toolRules,
         compactionStrategy,
+        compactionWorkflowId,
         runIds: [],
         pendingTool: null,
         createdAt: now,
@@ -760,7 +965,12 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         : current.instructions;
     const tools = patch['tools'] !== undefined ? validateTools(patch['tools']) : current.tools;
     const toolPolicy = validatePolicy(patch['toolPolicy'], current.toolPolicy);
+    const toolRules = validateToolRules(patch['toolRules'], current.toolRules ?? []);
     const compactionStrategy = validateStrategy(patch['compactionStrategy'], current.compactionStrategy);
+    const compactionWorkflowId = validateOptionalWorkflowId(
+      patch['compactionWorkflowId'],
+      current.compactionWorkflowId ?? '',
+    );
 
     await deps.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionDoc, id, id);
@@ -774,14 +984,18 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         instructions,
         tools,
         toolPolicy,
+        toolRules,
         compactionStrategy,
+        compactionWorkflowId,
         updatedAt: Date.now(),
       });
       const ctxDoc = await tx.doc(SessionCtxDoc, current.conversationId as ConversationId);
       ctxDoc.sessionId = id;
       ctxDoc.cwd = cwd;
       ctxDoc.toolPolicy = toolPolicy;
+      ctxDoc.toolRules = toolRules;
       ctxDoc.compactionStrategy = compactionStrategy;
+      ctxDoc.compactionWorkflowId = compactionWorkflowId;
     }, ctx);
 
     const conversation = await requireConversation(current);
@@ -874,7 +1088,14 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
 
   const fork = async (
     id: string,
-    input: { at: number; title?: string; workflowId?: string; compactionStrategy?: CompactionStrategy },
+    input: {
+      at: number;
+      title?: string;
+      workflowId?: string;
+      compactionStrategy?: CompactionStrategy;
+      compactionWorkflowId?: string;
+      toolRules?: ToolPolicyRule[];
+    },
   ): Promise<SessionState> => {
     if (!Number.isSafeInteger(input.at) || input.at <= 0)
       throw new ApiError(400, 'Укажите корректный идентификатор записи (at) для ветвления.');
@@ -886,6 +1107,11 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctx,
     );
     const strategy = validateStrategy(input.compactionStrategy, parent.compactionStrategy);
+    const compactionWorkflowId = validateOptionalWorkflowId(
+      input.compactionWorkflowId,
+      parent.compactionWorkflowId ?? '',
+    );
+    const toolRules = validateToolRules(input.toolRules, structuredClone(parent.toolRules ?? []));
     const childId = crypto.randomUUID();
     const now = Date.now();
     const title =
@@ -902,7 +1128,9 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctxDoc.sessionId = childId;
       ctxDoc.cwd = parent.cwd;
       ctxDoc.toolPolicy = parent.toolPolicy;
+      ctxDoc.toolRules = toolRules;
       ctxDoc.compactionStrategy = strategy;
+      ctxDoc.compactionWorkflowId = compactionWorkflowId;
       const doc = await tx.doc(SessionDoc, childId, childId);
       Object.assign(doc, {
         ...parent,
@@ -910,7 +1138,9 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         conversationId: Number(childConversation.id),
         title,
         workflowId,
+        toolRules,
         compactionStrategy: strategy,
+        compactionWorkflowId,
         parentSessionId: parent.id,
         forkedAtEntryId: input.at,
         runIds: [],
@@ -1046,12 +1276,21 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
 
   const compact = async (
     id: string,
-    input: { instructions?: string; strategy?: CompactionStrategy },
+    input: { instructions?: string; strategy?: CompactionStrategy; compactionWorkflowId?: string },
   ): Promise<{ compacted: boolean; strategy: CompactionStrategy; context: SessionContextView }> => {
     let session = await get(id);
     const strategy = validateStrategy(input.strategy, session.compactionStrategy);
-    if (strategy !== session.compactionStrategy) {
-      session = await update(id, { compactionStrategy: strategy });
+    const compactionWorkflowId =
+      input.compactionWorkflowId !== undefined
+        ? validateOptionalWorkflowId(input.compactionWorkflowId)
+        : (session.compactionWorkflowId ?? '');
+    if (strategy === 'workflow' && !compactionWorkflowId)
+      throw new ApiError(400, 'Выберите сохранённый граф-компрессор для сжатия контекста.');
+    if (
+      strategy !== session.compactionStrategy ||
+      compactionWorkflowId !== (session.compactionWorkflowId ?? '')
+    ) {
+      session = await update(id, { compactionStrategy: strategy, compactionWorkflowId });
     }
     const conversation = await requireConversation(session);
     const taskId = await conversation.compact(input.instructions?.trim() || undefined, ctx);
@@ -1061,7 +1300,9 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctx,
     );
     if (settled.state.outcome.status === 'failed') {
-      throw new ApiError(502, settled.state.outcome.error.message || 'Ошибка сжатия контекста.');
+      const message = settled.state.outcome.error.message || 'Ошибка сжатия контекста.';
+      const statusCode = message.includes('подтверждения') ? 422 : message.includes('не найден') ? 404 : 502;
+      throw new ApiError(statusCode, message);
     }
 
     let compacted = false;
@@ -1079,7 +1320,10 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     if (!compacted) {
       const active = await conversation.context(ctx);
       if (active.entries.length >= 2) {
-        const summary = buildCompactionSummary(strategy, active.messages, input.instructions);
+        const summary =
+          strategy === 'workflow'
+            ? await deps.runCompactionWorkflow(compactionWorkflowId, active.messages, input.instructions, ctx)
+            : buildCompactionSummary(strategy, active.messages, input.instructions);
         const lastKept = [...active.entries]
           .reverse()
           .find((entry) => entry.model?.[0]?.role === 'user' || entry.model?.[0]?.role === 'assistant');
@@ -1089,7 +1333,11 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
           kind: 'weltsicht.compaction',
           head,
           model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: Date.now() }],
-          data: { reason: 'manual', strategy },
+          data: {
+            reason: 'manual',
+            strategy,
+            ...(strategy === 'workflow' ? { workflowId: compactionWorkflowId } : {}),
+          },
         };
         const sub = await conversation.submit({ type: 'write', entry: draft }, ctx);
         await sub.wait(ctx);

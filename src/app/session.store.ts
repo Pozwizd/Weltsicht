@@ -8,6 +8,7 @@ import type {
   SessionJson,
   SessionState,
   ToolPolicy,
+  ToolPolicyRule,
 } from './diagram.model';
 import { runtimeApi } from './runtime-client';
 
@@ -40,7 +41,9 @@ export type CreateSessionPayload = {
   instructions?: string;
   tools?: string[];
   toolPolicy?: ToolPolicy;
+  toolRules?: ToolPolicyRule[];
   compactionStrategy?: CompactionStrategy;
+  compactionWorkflowId?: string;
 };
 
 @Injectable()
@@ -126,7 +129,9 @@ export class SessionStore {
       instructions: string;
       tools: string[];
       toolPolicy: ToolPolicy;
+      toolRules: ToolPolicyRule[];
       compactionStrategy: CompactionStrategy;
+      compactionWorkflowId: string;
     }>,
   ): Promise<SessionState | null> {
     const active = this.activeSession();
@@ -248,6 +253,7 @@ export class SessionStore {
   async compact(
     strategy?: CompactionStrategy,
     instructions?: string,
+    compactionWorkflowId?: string,
   ): Promise<{ compacted: boolean } | null> {
     const active = this.activeSession();
     if (!active) return null;
@@ -257,6 +263,7 @@ export class SessionStore {
       const res = await runtimeApi.compactSession(active.id, {
         ...(strategy ? { strategy } : {}),
         ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
+        ...(compactionWorkflowId !== undefined ? { compactionWorkflowId } : {}),
       });
       this.contextView.set(res.context);
       const updated = await runtimeApi.getSession(active.id).catch(() => null);

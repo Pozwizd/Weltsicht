@@ -4,13 +4,34 @@ export type JsonScalar = string | number | boolean | null;
 export type SessionJson = JsonScalar | SessionJson[] | { [key: string]: SessionJson };
 
 export type ToolPolicy = 'confirm' | 'auto';
-export type CompactionStrategy = 'default' | 'prune_tools' | 'structured_memory';
+export type ToolRuleEffect = 'allow' | 'confirm' | 'deny';
+export type ToolPolicyRule = {
+  id: string;
+  tool: string;
+  pattern?: string;
+  effect: ToolRuleEffect;
+};
+export type ToolApprovalPreview =
+  | {
+      kind: 'diff';
+      path: string;
+      isNewFile?: boolean;
+      hunks: { oldText: string; newText: string }[];
+    }
+  | {
+      kind: 'command';
+      shell: 'bash' | 'powershell';
+      command: string;
+      cwd: string;
+    };
+export type CompactionStrategy = 'default' | 'prune_tools' | 'structured_memory' | 'workflow';
 
 export type PendingToolApproval = {
   id: string;
   callId: string;
   toolName: string;
   args: Record<string, SessionJson>;
+  preview?: ToolApprovalPreview;
   createdAt: number;
 };
 
@@ -26,7 +47,9 @@ export type SessionState = {
   instructions: string;
   tools: string[];
   toolPolicy: ToolPolicy;
+  toolRules?: ToolPolicyRule[];
   compactionStrategy: CompactionStrategy;
+  compactionWorkflowId?: string;
   parentSessionId?: string;
   forkedAtEntryId?: number;
   runIds: string[];

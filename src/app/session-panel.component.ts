@@ -1,10 +1,14 @@
 import { ChangeDetectionStrategy, Component, effect, input, output, signal } from '@angular/core';
 import type {
   CompactionStrategy,
+  SavedWorkflow,
   SessionEventSnapshot,
   SessionJson,
   SessionState,
   ToolPolicy,
+  ToolPolicyRule,
+  ToolRuleEffect,
+  WorkspaceExtensionStatus,
 } from './diagram.model';
 
 @Component({
@@ -85,9 +89,25 @@ import type {
                 <option value="default">Стандартная (модель)</option>
                 <option value="prune_tools">Свернуть выводы инструментов</option>
                 <option value="structured_memory">Структурированная память</option>
+                <option value="workflow">Граф-компрессор</option>
               </select>
             </label>
           </div>
+          @if (newStrategy() === 'workflow') {
+            <label>
+              Граф-компрессор
+              <select
+                aria-label="Граф-компрессор при создании"
+                [value]="newCompactionWorkflowId()"
+                (change)="newCompactionWorkflowId.set(textValue($event))"
+              >
+                <option value="">— Выберите сохранённый граф —</option>
+                @for (wf of workflows(); track wf.workflow.id) {
+                  <option [value]="wf.workflow.id">{{ wf.workflow.title }} (v{{ wf.revision }})</option>
+                }
+              </select>
+            </label>
+          }
           <div class="session-create-actions">
             <button type="submit" class="button primary" [disabled]="busy()">Создать сессию</button>
           </div>
@@ -125,14 +145,34 @@ import type {
                 aria-label="Стратегия сжатия"
                 [value]="session.compactionStrategy"
                 [disabled]="busy()"
-                (change)="updateSession.emit({ compactionStrategy: strategyValue($event) })"
+                (change)="onStrategyChange(session, $event)"
               >
                 <option value="default">Стандартная</option>
                 <option value="prune_tools">Свернуть инструменты</option>
                 <option value="structured_memory">Структурированная память</option>
+                <option value="workflow">Граф-компрессор</option>
               </select>
             </label>
           </div>
+
+          @if (session.compactionStrategy === 'workflow') {
+            <div class="session-settings-grid">
+              <label style="grid-column: 1 / -1">
+                <span>Граф-компрессор</span>
+                <select
+                  aria-label="Граф-компрессор"
+                  [value]="session.compactionWorkflowId ?? ''"
+                  [disabled]="busy()"
+                  (change)="updateSession.emit({ compactionWorkflowId: textValue($event) })"
+                >
+                  <option value="">— Выберите сохранённый граф —</option>
+                  @for (wf of workflows(); track wf.workflow.id) {
+                    <option [value]="wf.workflow.id">{{ wf.workflow.title }} (v{{ wf.revision }})</option>
+                  }
+                </select>
+              </label>
+            </div>
+          }
 
           @if (snapshot()?.usage; as usage) {
             @if (usage.totalTokens > 0) {
@@ -150,8 +190,15 @@ import type {
             <button
               type="button"
               class="button secondary"
-              [disabled]="busy()"
-              (click)="compact.emit({ strategy: session.compactionStrategy })"
+              [disabled]="
+                busy() || (session.compactionStrategy === 'workflow' && !(session.compactionWorkflowId ?? ''))
+              "
+              (click)="
+                compact.emit({
+                  strategy: session.compactionStrategy,
+                  ...(session.compactionWorkflowId ? { compactionWorkflowId: session.compactionWorkflowId } : {}),
+                })
+              "
             >
               Сжать
             </button>
@@ -190,6 +237,119 @@ import type {
               </div>
             </div>
           }
+
+          <details class="tool-rules-box">
+            <summary>Правила инструментов ({{ (session.toolRules ?? []).length }})</summary>
+            <div class="tool-rule-list">
+              @for (rule of session.toolRules ?? []; track rule.id) {
+                <div class="tool-rule-row">
+                  <code>{{ rule.tool }}</code>
+                  <span class="tool-rule-pattern">{{ rule.pattern || '*' }}</span>
+                  <span class="tool-rule-effect" [attr.data-effect]="rule.effect">{{
+                    effectLabel(rule.effect)
+                  }}</span>
+                  <button
+                    type="button"
+                    aria-label="Удалить правило"
+                    [disabled]="busy()"
+                    (click)="removeRule(session, rule.id)"
+                  >
+                    ×
+                  </button>
+                </div>
+              } @empty {
+                <small class="tool-rules-empty">Нет точечных правил. Действует общая политика сессии.</small>
+              }
+            </div>
+            <form class="tool-rule-form" (submit)="$event.preventDefault(); addRule(session)">
+              <select
+                aria-label="Инструмент правила"
+                [value]="ruleTool()"
+                (change)="ruleTool.set(textValue($event))"
+              >
+                <option value="*">* (все)</option>
+                <option value="read">read</option>
+                <option value="write">write</option>
+                <option value="edit">edit</option>
+                <option value="bash">bash</option>
+                <option value="powershell">powershell</option>
+              </select>
+              <input
+                aria-label="Паттерн правила"
+                placeholder="src/** или git status"
+                maxlength="300"
+                [value]="rulePattern()"
+                (input)="rulePattern.set(textValue($event))"
+              />
+              <select
+                aria-label="Действие правила"
+                [value]="ruleEffect()"
+                (change)="ruleEffect.set(effectValue($event))"
+              >
+                <option value="allow">Разрешить</option>
+                <option value="confirm">Подтверждать</option>
+                <option value="deny">Запретить</option>
+              </select>
+              <button type="submit" class="button secondary" [disabled]="busy()">+ Добавить правило</button>
+            </form>
+            <div class="tool-rule-presets">
+              <button
+                type="button"
+                class="show-skipped"
+                [disabled]="busy()"
+                (click)="addPresetRule(session, 'bash', 'rm -rf', 'deny')"
+              >
+                Запретить rm -rf
+              </button>
+              <button
+                type="button"
+                class="show-skipped"
+                [disabled]="busy()"
+                (click)="addPresetRule(session, 'bash', 'git status', 'allow')"
+              >
+                Авто git status
+              </button>
+            </div>
+          </details>
+
+          <details class="extensions-box">
+            <summary>Расширения проекта ({{ extensions().length }})</summary>
+            <div class="session-action-row" style="margin-top: 8px">
+              <button
+                type="button"
+                class="button secondary"
+                [disabled]="busy() || !session.cwd"
+                (click)="loadExtensions.emit(session.cwd)"
+              >
+                Загрузить из .weltsicht/extensions
+              </button>
+              @if (extensions().length) {
+                <button
+                  type="button"
+                  class="button secondary"
+                  [disabled]="busy()"
+                  (click)="clearExtensions.emit()"
+                >
+                  Выгрузить
+                </button>
+              }
+            </div>
+            <div class="extensions-list">
+              @for (ext of extensions(); track ext.file) {
+                <div class="extension-row">
+                  <code>{{ ext.name }}</code>
+                  <span class="tool-rule-pattern">{{
+                    ext.error || ext.tools.join(', ') || 'hooks: ' + ext.hookCount
+                  }}</span>
+                  <span class="tool-rule-effect" [attr.data-effect]="ext.loaded ? 'allow' : 'deny'">
+                    {{ ext.loaded ? ext.toolCount + ' инстр.' : 'ошибка' }}
+                  </span>
+                </div>
+              } @empty {
+                <small class="tool-rules-empty">Локальные расширения рабочего каталога не загружены.</small>
+              }
+            </div>
+          </details>
         </div>
 
         @if (session.pendingTool; as tool) {
@@ -198,15 +358,48 @@ import type {
               <strong>Требуется подтверждение инструмента</strong>
               <code>{{ tool.toolName }}</code>
             </div>
-            <label>
-              Аргументы инструмента (JSON)
-              <textarea
-                aria-label="Аргументы инструмента (JSON)"
-                rows="4"
-                [value]="argsDraft()"
-                (input)="argsDraft.set(textValue($event)); argsError.set('')"
-              ></textarea>
-            </label>
+            @if (tool.preview; as preview) {
+              @if (preview.kind === 'diff') {
+                <div class="tool-diff-view">
+                  <div class="diff-file-head">
+                    <span>{{ preview.path }}</span>
+                    @if (preview.isNewFile) {
+                      <span class="diff-new-badge">новый файл</span>
+                    }
+                  </div>
+                  @for (hunk of preview.hunks; track $index) {
+                    <div class="diff-hunk">
+                      @if (hunk.oldText) {
+                        <pre class="diff-del">{{ formatDiffLines('-', hunk.oldText) }}</pre>
+                      }
+                      @if (hunk.newText) {
+                        <pre class="diff-add">{{ formatDiffLines('+', hunk.newText) }}</pre>
+                      }
+                    </div>
+                  }
+                </div>
+              } @else if (preview.kind === 'command') {
+                <div class="tool-command-preview">
+                  <div class="command-preview-head">
+                    <code>{{ preview.shell }}</code>
+                    <small>{{ preview.cwd }}</small>
+                  </div>
+                  <pre>{{ '$ ' + preview.command }}</pre>
+                </div>
+              }
+            }
+            <details class="tool-raw-args" [attr.open]="!tool.preview ? '' : null">
+              <summary>Аргументы (JSON)</summary>
+              <label>
+                Аргументы инструмента (JSON)
+                <textarea
+                  aria-label="Аргументы инструмента (JSON)"
+                  rows="4"
+                  [value]="argsDraft()"
+                  (input)="argsDraft.set(textValue($event)); argsError.set('')"
+                ></textarea>
+              </label>
+            </details>
             @if (argsError()) {
               <p class="run-error" role="alert">{{ argsError() }}</p>
             }
@@ -316,6 +509,8 @@ export class SessionPanelComponent {
   readonly sessions = input.required<SessionState[]>();
   readonly activeSession = input<SessionState | null>(null);
   readonly snapshot = input<SessionEventSnapshot | null>(null);
+  readonly workflows = input<SavedWorkflow[]>([]);
+  readonly extensions = input<WorkspaceExtensionStatus[]>([]);
   readonly workflowId = input('');
   readonly busy = input(false);
   readonly error = input('');
@@ -326,15 +521,26 @@ export class SessionPanelComponent {
     cwd?: string;
     toolPolicy?: ToolPolicy;
     compactionStrategy?: CompactionStrategy;
+    compactionWorkflowId?: string;
     workflowId?: string;
   }>();
-  readonly updateSession =
-    output<Partial<{ toolPolicy: ToolPolicy; compactionStrategy: CompactionStrategy }>>();
+  readonly updateSession = output<
+    Partial<{
+      toolPolicy: ToolPolicy;
+      toolRules: ToolPolicyRule[];
+      compactionStrategy: CompactionStrategy;
+      compactionWorkflowId: string;
+    }>
+  >();
   readonly deleteSession = output<string>();
   readonly steer = output<{ content: string; mode: 'steer' | 'followUp' }>();
   readonly abort = output<void>();
   readonly reset = output<string>();
-  readonly compact = output<{ strategy: CompactionStrategy; instructions?: string }>();
+  readonly compact = output<{
+    strategy: CompactionStrategy;
+    instructions?: string;
+    compactionWorkflowId?: string;
+  }>();
   readonly decideTool = output<{
     approvalId: string;
     decision: 'allow' | 'allow_session' | 'deny';
@@ -342,18 +548,24 @@ export class SessionPanelComponent {
     reason?: string;
   }>();
   readonly openRun = output<string>();
+  readonly loadExtensions = output<string>();
+  readonly clearExtensions = output<void>();
 
   readonly createOpen = signal(false);
   readonly newTitle = signal('');
   readonly newCwd = signal('');
   readonly newToolPolicy = signal<ToolPolicy>('confirm');
   readonly newStrategy = signal<CompactionStrategy>('default');
+  readonly newCompactionWorkflowId = signal('');
 
   readonly resetOpen = signal(false);
   readonly handoffText = signal('');
   readonly steerDraft = signal('');
   readonly argsDraft = signal('');
   readonly argsError = signal('');
+  readonly ruleTool = signal('*');
+  readonly rulePattern = signal('');
+  readonly ruleEffect = signal<ToolRuleEffect>('deny');
   private lastApprovalId = '';
 
   constructor() {
@@ -378,16 +590,36 @@ export class SessionPanelComponent {
   submitCreate(): void {
     const title = this.newTitle().trim();
     const cwd = this.newCwd().trim();
+    const strategy = this.newStrategy();
+    const compactionWorkflowId =
+      strategy === 'workflow'
+        ? this.newCompactionWorkflowId().trim() || this.workflows()[0]?.workflow.id || ''
+        : '';
     this.createSession.emit({
       ...(title ? { title } : {}),
       ...(cwd ? { cwd } : {}),
       toolPolicy: this.newToolPolicy(),
-      compactionStrategy: this.newStrategy(),
+      compactionStrategy: strategy,
+      ...(compactionWorkflowId ? { compactionWorkflowId } : {}),
       ...(this.workflowId() ? { workflowId: this.workflowId() } : {}),
     });
     this.newTitle.set('');
     this.newCwd.set('');
+    this.newCompactionWorkflowId.set('');
     this.createOpen.set(false);
+  }
+
+  onStrategyChange(session: SessionState, event: Event): void {
+    const compactionStrategy = this.strategyValue(event);
+    if (compactionStrategy === 'workflow' && !session.compactionWorkflowId) {
+      const firstId = this.workflows()[0]?.workflow.id ?? '';
+      this.updateSession.emit({
+        compactionStrategy,
+        ...(firstId ? { compactionWorkflowId: firstId } : {}),
+      });
+      return;
+    }
+    this.updateSession.emit({ compactionStrategy });
   }
 
   submitReset(): void {
@@ -452,7 +684,54 @@ export class SessionPanelComponent {
 
   strategyValue(event: Event): CompactionStrategy {
     const val = (event.target as HTMLSelectElement).value;
-    if (val === 'prune_tools' || val === 'structured_memory') return val;
+    if (val === 'prune_tools' || val === 'structured_memory' || val === 'workflow') return val;
     return 'default';
+  }
+
+  effectValue(event: Event): ToolRuleEffect {
+    const val = (event.target as HTMLSelectElement).value;
+    if (val === 'allow' || val === 'confirm' || val === 'deny') return val;
+    return 'deny';
+  }
+
+  effectLabel(effect: ToolRuleEffect): string {
+    if (effect === 'allow') return 'Разрешить';
+    if (effect === 'confirm') return 'Подтверждать';
+    return 'Запретить';
+  }
+
+  addRule(session: SessionState): void {
+    const tool = this.ruleTool().trim() || '*';
+    const pattern = this.rulePattern().trim();
+    const effect = this.ruleEffect();
+    const current = session.toolRules ?? [];
+    const next: ToolPolicyRule = {
+      id: crypto.randomUUID(),
+      tool,
+      ...(pattern ? { pattern } : {}),
+      effect,
+    };
+    this.updateSession.emit({ toolRules: [...current, next] });
+    this.rulePattern.set('');
+  }
+
+  addPresetRule(session: SessionState, tool: string, pattern: string, effect: ToolRuleEffect): void {
+    const current = session.toolRules ?? [];
+    if (current.some((r) => r.tool === tool && (r.pattern ?? '') === pattern && r.effect === effect)) return;
+    this.updateSession.emit({
+      toolRules: [...current, { id: crypto.randomUUID(), tool, pattern, effect }],
+    });
+  }
+
+  removeRule(session: SessionState, ruleId: string): void {
+    const current = session.toolRules ?? [];
+    this.updateSession.emit({ toolRules: current.filter((r) => r.id !== ruleId) });
+  }
+
+  formatDiffLines(prefix: '-' | '+', text: string): string {
+    return text
+      .split(/\r?\n/)
+      .map((line) => `${prefix} ${line}`)
+      .join('\n');
   }
 }

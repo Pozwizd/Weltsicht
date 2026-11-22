@@ -23,7 +23,8 @@ export type NodeConfig = {
   model: string;
   thinkingLevel: 'off' | 'low' | 'medium' | 'high';
   sessionMode: SessionMode;
-  compactionStrategy: 'default' | 'prune_tools' | 'structured_memory';
+  compactionStrategy: 'default' | 'prune_tools' | 'structured_memory' | 'workflow';
+  compactionWorkflowId?: string;
   text: string;
   source: 'input' | 'previous';
   operator: 'contains' | 'equals';
@@ -54,7 +55,7 @@ export type CanvasLink = {
   targetPort: string;
 };
 export type Diagram = { version: 3; id: string; title: string; nodes: CanvasNode[]; links: CanvasLink[] };
-export type TemplateKind = 'research' | 'decision' | 'starter' | 'perspectives';
+export type TemplateKind = 'research' | 'decision' | 'starter' | 'perspectives' | 'compaction';
 export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted';
 export type StepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted' | 'skipped';
 export type Artifact = {
@@ -90,7 +91,16 @@ export type KnowledgeDocSummary = {
 export type ToolCatalogItem = {
   name: string;
   description: string;
-  source: 'builtin' | 'coding' | 'mcp';
+  source: 'builtin' | 'coding' | 'mcp' | 'extension';
+};
+export type WorkspaceExtensionStatus = {
+  name: string;
+  file: string;
+  loaded: boolean;
+  toolCount: number;
+  tools: string[];
+  hookCount: number;
+  error?: string;
 };
 export type McpServerStatus = {
   name: string;
@@ -209,6 +219,7 @@ export type ProviderSummary = {
   name: string;
   configured: boolean;
   method: ProviderAuthMethod;
+  storedCredential?: 'oauth' | 'api_key' | null;
   supportsOAuth: boolean;
   oauthName?: string;
   supportsApiKey: boolean;
@@ -241,12 +252,14 @@ export type OpenAILogin = {
 export type OpenAIAuthStatus = {
   connected: boolean;
   method: 'none' | 'api_key' | 'chatgpt';
+  storedCredential?: 'oauth' | 'api_key' | null;
   subscription: boolean;
   login: OpenAILogin | null;
 };
 export type ProviderAuthStatus = {
   connected: boolean;
   method: ProviderAuthMethod;
+  storedCredential?: 'oauth' | 'api_key' | null;
   subscription: boolean;
   login: OpenAILogin | null;
 };
@@ -285,6 +298,7 @@ export function defaultConfig(): NodeConfig {
     thinkingLevel: 'off',
     sessionMode: 'isolated',
     compactionStrategy: 'default',
+    compactionWorkflowId: '',
     text: '',
     source: 'previous',
     operator: 'contains',
@@ -393,6 +407,26 @@ export function templateDiagram(type: TemplateKind): Diagram {
       makeLink(workflow.nodes[2].id, workflow.nodes[3].id, 'default', 'items'),
       makeLink(workflow.nodes[3].id, workflow.nodes[4].id),
     ];
+  } else if (type === 'compaction') {
+    workflow.title = 'Граф-компрессор контекста';
+    workflow.nodes = [
+      makeNode('input', 80, 260, 'Срез истории'),
+      makeNode('transform', 390, 140, 'Цели и решения'),
+      makeNode('transform', 390, 380, 'Файлы и открытые вопросы'),
+      makeNode('collect', 710, 260, 'Сборка памяти'),
+      makeNode('output', 1030, 260, 'Сжатое резюме'),
+    ];
+    workflow.nodes[1].config.text = '## Цели и принятые решения\nИзвлечено из среза истории:\n{{input}}';
+    workflow.nodes[2].config.text =
+      '## Артефакты и следующие шаги\nПроверьте упомянутые файлы и незавершённые шаги из среза выше.';
+    workflow.nodes[4].config.text = '# Сжатая память сессии\n\n{{previous}}';
+    workflow.links = [
+      makeLink(workflow.nodes[0].id, workflow.nodes[1].id),
+      makeLink(workflow.nodes[0].id, workflow.nodes[2].id),
+      makeLink(workflow.nodes[1].id, workflow.nodes[3].id, 'default', 'items'),
+      makeLink(workflow.nodes[2].id, workflow.nodes[3].id, 'default', 'items'),
+      makeLink(workflow.nodes[3].id, workflow.nodes[4].id),
+    ];
   } else {
     workflow.title = 'Разбор по условию';
     workflow.nodes = [
@@ -474,9 +508,15 @@ export function parseDiagram(value: unknown): Diagram {
           config.tools = [...seen];
         }
       } else {
-        const parsed = text(value, field?.max ?? (key === 'model' ? 150 : key === 'value' ? 2000 : 20000));
+        const parsed = text(
+          value,
+          field?.max ??
+            (key === 'model' ? 150 : key === 'value' ? 2000 : key === 'compactionWorkflowId' ? 100 : 20000),
+        );
         if (definition.type === 'agent' && key === 'provider' && !isValidProviderId(parsed))
           throw new Error('Некорректный идентификатор провайдера.');
+        if (key === 'compactionWorkflowId' && parsed && !/^[a-zA-Z0-9_-]{1,100}$/.test(parsed))
+          throw new Error('Некорректный идентификатор графа-компрессора.');
         if (field?.options && !field.options.some((option) => option.value === parsed))
           throw new Error('Некорректное значение настройки: ' + field.name);
         Object.assign(config, { [key]: parsed });
@@ -593,6 +633,12 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
     }
     if (node.type === 'agent' && !isValidProviderId(node.config.provider))
       add(node.id, 'Некорректный идентификатор провайдера.');
+    if (
+      node.type === 'compact' &&
+      node.config.compactionWorkflowId &&
+      !/^[a-zA-Z0-9_-]{1,100}$/.test(node.config.compactionWorkflowId)
+    )
+      add(node.id, 'Некорректный идентификатор графа-компрессора.');
     if (node.config.tools.length > 50) add(node.id, 'Слишком много инструментов у одного узла (до 50).');
     for (const toolName of node.config.tools) {
       if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(toolName)) {

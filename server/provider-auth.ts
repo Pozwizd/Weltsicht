@@ -1,4 +1,4 @@
-import type { AuthInteraction, AuthPrompt } from '@earendil-works/pi-ai';
+import type { AuthInteraction, AuthPrompt, CredentialStore } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import { isValidProviderId } from '../shared/workflow.js';
 import type { OpenAILogin, ProviderAuthStatus } from '../shared/workflow.js';
@@ -26,6 +26,7 @@ class ProviderAuthSession {
   constructor(
     private readonly providerId: string,
     private readonly models: Models,
+    private readonly credentials: CredentialStore,
     private readonly deviceId: string,
     private readonly timeoutMs = 10 * 60 * 1000,
   ) {}
@@ -33,11 +34,15 @@ class ProviderAuthSession {
   async status(): Promise<ProviderAuthStatus> {
     const provider = this.models.getProvider(this.providerId);
     if (!provider) throw new ApiError(404, 'Неизвестный провайдер.');
-    const check = await this.models.checkAuth(this.providerId);
+    const [check, credential] = await Promise.all([
+      this.models.checkAuth(this.providerId),
+      this.credentials.read(this.providerId),
+    ]);
     const method = check?.type === 'oauth' ? 'oauth' : check?.type === 'api_key' ? 'api_key' : 'none';
     return {
       connected: method !== 'none',
       method,
+      storedCredential: credential?.type ?? null,
       subscription: method === 'oauth' && Boolean(provider.auth.oauth?.isSubscription),
       login: this.attempt ? structuredClone(this.attempt.view) : null,
     };
@@ -197,6 +202,7 @@ export class ProviderAuthManager {
 
   constructor(
     private readonly models: Models,
+    private readonly credentials: CredentialStore,
     private readonly deviceId: string,
     readonly openai: OpenAIAuth,
     private readonly timeoutMs = 10 * 60 * 1000,
@@ -207,10 +213,31 @@ export class ProviderAuthManager {
       throw new ApiError(404, 'Неизвестный провайдер.');
     let session = this.sessions.get(providerId);
     if (!session) {
-      session = new ProviderAuthSession(providerId, this.models, this.deviceId, this.timeoutMs);
+      session = new ProviderAuthSession(
+        providerId,
+        this.models,
+        this.credentials,
+        this.deviceId,
+        this.timeoutMs,
+      );
       this.sessions.set(providerId, session);
     }
     return session;
+  }
+
+  async setApiKey(providerId: string, apiKey: string): Promise<ProviderAuthStatus> {
+    if (!isValidProviderId(providerId)) throw new ApiError(404, 'Неизвестный провайдер.');
+    const provider = this.models.getProvider(providerId);
+    if (!provider) throw new ApiError(404, 'Неизвестный провайдер.');
+    if (!provider.auth.apiKey)
+      throw new ApiError(400, `Провайдер ${providerId} не поддерживает авторизацию по API-ключу.`);
+    const key = apiKey.trim();
+    if (!key || key.length > 4096 || /[\r\n]/.test(key))
+      throw new ApiError(400, 'Укажите корректный API-ключ.');
+    if (providerId === 'openai') await this.openai.cancel();
+    else await this.session(providerId).cancel();
+    await this.credentials.modify(providerId, async () => ({ type: 'api_key', key }));
+    return this.status(providerId);
   }
 
   async status(providerId: string): Promise<ProviderAuthStatus> {

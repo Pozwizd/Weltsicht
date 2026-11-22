@@ -44,6 +44,7 @@ export class OpenAIAuth {
     return {
       connected: method !== 'none',
       method,
+      storedCredential: credential?.type ?? null,
       subscription: method === 'chatgpt',
       login: this.attempt ? structuredClone(this.attempt.view) : null,
     };

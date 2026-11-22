@@ -222,3 +222,73 @@ test('parseDiagram and validateWorkflow accept third-party providers and reject 
   assert.throws(() => parseDiagram(malformed), /провайдер/i);
   assert.ok(validateWorkflow(malformed).some((issue) => issue.nodeId === badAgent.id));
 });
+
+test(
+  'stores per-provider API key in FileCredentialStore across runtime reopen without leaking secrets',
+  { timeout: 15000 },
+  async (t) => {
+    const database = await tempDb(t);
+    const runtime1 = await openRuntime(database);
+    const api1 = await listen(runtime1);
+    const secret = 'sk-ant-test-secret-do-not-leak-12345';
+
+    try {
+      const emptyKey = await fetch(`${api1.base}/auth/anthropic/api-key`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ apiKey: '   \n  ' }),
+      });
+      assert.equal(emptyKey.status, 400);
+
+      const unknownProvider = await fetch(`${api1.base}/auth/nonexistent-provider/api-key`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ apiKey: secret }),
+      });
+      assert.equal(unknownProvider.status, 404);
+
+      const saveRes = await fetch(`${api1.base}/auth/anthropic/api-key`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ apiKey: `  ${secret}  ` }),
+      });
+      assert.equal(saveRes.status, 200);
+      const saveText = await saveRes.text();
+      assert.ok(!saveText.includes(secret), 'API key must never be returned in HTTP responses');
+      const savedStatus = JSON.parse(saveText) as ProviderAuthStatus;
+      assert.equal(savedStatus.connected, true);
+      assert.equal(savedStatus.method, 'api_key');
+      assert.equal(savedStatus.storedCredential, 'api_key');
+    } finally {
+      await api1.close();
+    }
+
+    const runtime2 = await openRuntime(database);
+    const api2 = await listen(runtime2);
+    try {
+      const statusText = await (await fetch(`${api2.base}/auth/anthropic`)).text();
+      assert.ok(!statusText.includes(secret));
+      const reopened = JSON.parse(statusText) as ProviderAuthStatus;
+      assert.equal(reopened.connected, true);
+      assert.equal(reopened.method, 'api_key');
+      assert.equal(reopened.storedCredential, 'api_key');
+
+      const providers = (await (await fetch(`${api2.base}/providers`)).json()) as ProviderSummary[];
+      const anthropic = providers.find((p) => p.id === 'anthropic')!;
+      assert.equal(anthropic.configured, true);
+      assert.equal(anthropic.method, 'api_key');
+      assert.equal(anthropic.storedCredential, 'api_key');
+
+      const logoutRes = await fetch(`${api2.base}/auth/anthropic/logout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(logoutRes.status, 200);
+      const afterLogout = (await logoutRes.json()) as ProviderAuthStatus;
+      assert.equal(afterLogout.storedCredential, null);
+    } finally {
+      await api2.close();
+    }
+  },
+);

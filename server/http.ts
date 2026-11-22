@@ -136,6 +136,11 @@ export function createApi(runtime: Runtime) {
             await emptyPostBody(request);
             return send(response, 200, await runtime.providerAuth.logout(providerId));
           }
+          if (parts[3] === 'api-key') {
+            const data = await body(request);
+            if (typeof data['apiKey'] !== 'string') throw new ApiError(400, 'Укажите API-ключ.');
+            return send(response, 200, await runtime.providerAuth.setApiKey(providerId, data['apiKey']));
+          }
         }
       }
       if (request.method === 'GET' && url.pathname === '/api/tools')
@@ -145,6 +150,18 @@ export function createApi(runtime: Runtime) {
       if (request.method === 'POST' && url.pathname === '/api/mcp/reload') {
         await emptyPostBody(request);
         return send(response, 200, await runtime.reloadMcp());
+      }
+      if (request.method === 'GET' && url.pathname === '/api/extensions')
+        return send(response, 200, runtime.extensionsStatus());
+      if (request.method === 'POST' && url.pathname === '/api/extensions/load') {
+        const data = await body(request);
+        if (typeof data['cwd'] !== 'string')
+          throw new ApiError(400, 'Укажите путь к рабочему каталогу (cwd).');
+        return send(response, 200, await runtime.loadExtensions(data['cwd']));
+      }
+      if (request.method === 'POST' && url.pathname === '/api/extensions/clear') {
+        await emptyPostBody(request);
+        return send(response, 200, runtime.clearExtensions());
       }
       if (url.pathname === '/api/knowledge') {
         if (request.method === 'GET') return send(response, 200, await runtime.listKnowledge());
@@ -423,6 +440,9 @@ export function createApi(runtime: Runtime) {
             ...(typeof data['compactionStrategy'] === 'string'
               ? { compactionStrategy: data['compactionStrategy'] as CompactionStrategy }
               : {}),
+            ...(typeof data['compactionWorkflowId'] === 'string'
+              ? { compactionWorkflowId: data['compactionWorkflowId'] }
+              : {}),
           }),
         );
       }
@@ -440,6 +460,9 @@ export function createApi(runtime: Runtime) {
             ...(typeof data['instructions'] === 'string' ? { instructions: data['instructions'] } : {}),
             ...(typeof data['strategy'] === 'string'
               ? { strategy: data['strategy'] as CompactionStrategy }
+              : {}),
+            ...(typeof data['compactionWorkflowId'] === 'string'
+              ? { compactionWorkflowId: data['compactionWorkflowId'] }
               : {}),
           }),
         );
@@ -495,6 +518,14 @@ export function createApi(runtime: Runtime) {
             ...(typeof data['reason'] === 'string' ? { reason: data['reason'] } : {}),
           }),
         );
+      }
+      if (
+        parts[1] === 'sessions' &&
+        parts[3] === 'export-ts' &&
+        parts.length === 4 &&
+        request.method === 'GET'
+      ) {
+        return send(response, 200, await runtime.exportSessionExtension(parts[2]));
       }
       if (
         parts[1] === 'sessions' &&

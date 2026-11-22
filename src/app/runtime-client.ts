@@ -4,6 +4,8 @@ import type {
   KnowledgeDocSummary,
   McpServerStatus,
   NodeConfig,
+  OpenAILogin,
+  ProviderAuthStatus,
   ProviderModelInfo,
   ProviderSummary,
   RunState,
@@ -11,14 +13,17 @@ import type {
   RuntimeHealth,
   SavedWorkflow,
   ToolCatalogItem,
+  WorkspaceExtensionStatus,
   WorkflowEvalSuite,
 } from '../../shared/workflow';
+import type { HarnessBundle } from '../../shared/pi-export';
 import type {
   CompactionStrategy,
   SessionContextView,
   SessionJson,
   SessionState,
   ToolPolicy,
+  ToolPolicyRule,
 } from '../../shared/session';
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -38,9 +43,38 @@ export const runtimeApi = {
   health: () => api<RuntimeHealth>('/health'),
   providers: () => api<ProviderSummary[]>('/providers'),
   providerModels: (id: string) => api<ProviderModelInfo[]>(`/providers/${encodeURIComponent(id)}/models`),
+  providerAuthStatus: (providerId: string) =>
+    api<ProviderAuthStatus>(`/auth/${encodeURIComponent(providerId)}`),
+  providerAuthLogin: (providerId: string) =>
+    api<OpenAILogin>(`/auth/${encodeURIComponent(providerId)}/login`, { method: 'POST', body: '{}' }),
+  providerAuthAnswer: (providerId: string, id: string, promptId: string, value: string) =>
+    api<{ ok: boolean }>(`/auth/${encodeURIComponent(providerId)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ id, promptId, value }),
+    }),
+  providerAuthCancel: (providerId: string, id: string) =>
+    api<ProviderAuthStatus>(`/auth/${encodeURIComponent(providerId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
+  providerAuthLogout: (providerId: string) =>
+    api<ProviderAuthStatus>(`/auth/${encodeURIComponent(providerId)}/logout`, { method: 'POST', body: '{}' }),
+  providerAuthSetApiKey: (providerId: string, apiKey: string) =>
+    api<ProviderAuthStatus>(`/auth/${encodeURIComponent(providerId)}/api-key`, {
+      method: 'POST',
+      body: JSON.stringify({ apiKey }),
+    }),
   tools: () => api<ToolCatalogItem[]>('/tools'),
   mcpStatus: () => api<McpServerStatus[]>('/mcp'),
   reloadMcp: () => api<McpServerStatus[]>('/mcp/reload', { method: 'POST', body: '{}' }),
+  extensions: () => api<WorkspaceExtensionStatus[]>('/extensions'),
+  loadExtensions: (cwd: string) =>
+    api<WorkspaceExtensionStatus[]>('/extensions/load', { method: 'POST', body: JSON.stringify({ cwd }) }),
+  clearExtensions: () => api<WorkspaceExtensionStatus[]>('/extensions/clear', { method: 'POST', body: '{}' }),
+  exportSessionTs: (id: string) =>
+    api<{ filename: string; content: string; bundle: HarnessBundle }>(
+      `/sessions/${encodeURIComponent(id)}/export-ts`,
+    ),
   knowledge: () => api<KnowledgeDocSummary[]>('/knowledge'),
   saveKnowledge: (name: string, content: string) =>
     api<KnowledgeDocSummary>('/knowledge', {
@@ -101,7 +135,9 @@ export const runtimeApi = {
     instructions?: string;
     tools?: string[];
     toolPolicy?: ToolPolicy;
+    toolRules?: ToolPolicyRule[];
     compactionStrategy?: CompactionStrategy;
+    compactionWorkflowId?: string;
   }) => api<SessionState>('/sessions', { method: 'POST', body: JSON.stringify(body) }),
   getSession: (id: string) => api<SessionState>(`/sessions/${encodeURIComponent(id)}`),
   updateSession: (
@@ -116,7 +152,9 @@ export const runtimeApi = {
       instructions: string;
       tools: string[];
       toolPolicy: ToolPolicy;
+      toolRules: ToolPolicyRule[];
       compactionStrategy: CompactionStrategy;
+      compactionWorkflowId: string;
     }>,
   ) =>
     api<SessionState>(`/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -147,7 +185,10 @@ export const runtimeApi = {
       method: 'POST',
       body: JSON.stringify({ at, ...(title ? { title } : {}) }),
     }),
-  compactSession: (id: string, body?: { instructions?: string; strategy?: CompactionStrategy }) =>
+  compactSession: (
+    id: string,
+    body?: { instructions?: string; strategy?: CompactionStrategy; compactionWorkflowId?: string },
+  ) =>
     api<{ compacted: boolean; strategy: CompactionStrategy; context: SessionContextView }>(
       `/sessions/${encodeURIComponent(id)}/compact`,
       {

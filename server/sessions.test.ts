@@ -467,3 +467,205 @@ test(
     }
   },
 );
+
+test(
+  'enforces granular toolRules (deny precedence, glob/command patterns, read confirm) and builds visual diff/command previews',
+  { timeout: 25000 },
+  async (t) => {
+    const { cwd, database } = await tempEnv(t);
+    await mkdir(resolve(cwd, 'docs'), { recursive: true });
+    await mkdir(resolve(cwd, 'secrets'), { recursive: true });
+    await mkdir(resolve(cwd, 'src'), { recursive: true });
+    await writeFile(resolve(cwd, 'secrets/token.txt'), 'TOP_SECRET_VALUE', 'utf8');
+    await writeFile(resolve(cwd, 'src/app.ts'), 'const version = 1;\n', 'utf8');
+
+    const shellTool = process.platform === 'win32' ? 'powershell' : 'bash';
+    const callTool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+      fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: 'toolUse' });
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    faux.setResponses([
+      () => callTool('write', { path: 'docs/guide.md', content: '# Guide\n' }),
+      () => fauxAssistantMessage('Запись в docs/ разрешена правилом allow.'),
+      () => callTool('read', { path: 'secrets/token.txt' }),
+      (transcript) => {
+        const last = transcript.messages.at(-1);
+        const text =
+          last?.role === 'toolResult'
+            ? last.content
+                .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+                .map((p) => p.text)
+                .join(' ')
+            : '';
+        return fauxAssistantMessage(`Чтение секрета: ${text}`);
+      },
+      () => callTool('write', { path: 'src/app.ts', content: 'const version = 2;\n' }),
+      () => fauxAssistantMessage('Перезаписан src/app.ts'),
+      () =>
+        callTool('edit', {
+          path: 'src/app.ts',
+          edits: [{ oldText: 'const version = 2;', newText: 'const version = 3;' }],
+        }),
+      () => fauxAssistantMessage('Отредактирован src/app.ts'),
+      () => callTool(shellTool, { command: 'echo preview-ok' }),
+      () => fauxAssistantMessage('Команда просмотрена'),
+      () => callTool('write', { path: '.env', content: 'LEAK=1' }),
+      () => callTool(shellTool, { command: 'rm -rf /tmp/x' }),
+      (transcript) => {
+        const results = transcript.messages
+          .filter((m) => m.role === 'toolResult')
+          .map((m) =>
+            m.content
+              .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+              .map((p) => p.text)
+              .join(' '),
+          )
+          .slice(-2)
+          .join(' | ');
+        return fauxAssistantMessage(`Блокировки: ${results}`);
+      },
+    ]);
+
+    const models = await createTestModels(database, faux.provider);
+    const runtime = await openRuntime(database, models);
+    const api = await startApi(runtime);
+
+    try {
+      const rules = [
+        { id: 'r-docs-allow', tool: 'write', pattern: 'docs/**', effect: 'allow' as const },
+        { id: 'r-secret-confirm', tool: 'read', pattern: 'secrets/**', effect: 'confirm' as const },
+        { id: 'r-env-deny', tool: 'write', pattern: '.env', effect: 'deny' as const },
+        { id: 'r-rm-deny', tool: shellTool, pattern: 'rm -rf', effect: 'deny' as const },
+      ];
+      const created = await api.post('/sessions', {
+        title: 'Policy Rules Session',
+        cwd,
+        provider: 'openai',
+        model: 'gpt-6-sol',
+        tools: ['read', 'write', 'edit', shellTool],
+        toolPolicy: 'confirm',
+        toolRules: rules,
+      });
+      assert.equal(created.status, 201);
+      const session = (await created.json()) as SessionState;
+      assert.equal(session.toolRules?.length, 4);
+
+      // 1. allow rule skips pause even when toolPolicy='confirm'
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Запиши docs/guide.md' });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((e) => e.text.includes('разрешена правилом allow')),
+      );
+      assert.equal(await readFile(resolve(cwd, 'docs/guide.md'), 'utf8'), '# Guide\n');
+
+      // 2. confirm rule pauses 'read' on secrets/**
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Прочитай секрет' });
+      const pendingRead = await waitFor(
+        async () => (await (await fetch(`${api.base}/sessions/${session.id}`)).json()) as SessionState,
+        (s) => s.pendingTool?.toolName === 'read',
+      );
+      await api.post(`/sessions/${session.id}/tool-decision`, {
+        approvalId: pendingRead.pendingTool!.id,
+        decision: 'deny',
+        reason: 'Секрет нельзя читать',
+      });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((e) => e.text.includes('Секрет нельзя читать')),
+      );
+
+      // 3. write to existing file populates visual diff preview
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Обнови src/app.ts' });
+      const pendingWrite = await waitFor(
+        async () => (await (await fetch(`${api.base}/sessions/${session.id}`)).json()) as SessionState,
+        (s) => s.pendingTool?.toolName === 'write',
+      );
+      assert.deepEqual(pendingWrite.pendingTool?.preview, {
+        kind: 'diff',
+        path: 'src/app.ts',
+        hunks: [{ oldText: 'const version = 1;\n', newText: 'const version = 2;\n' }],
+      });
+      await api.post(`/sessions/${session.id}/tool-decision`, {
+        approvalId: pendingWrite.pendingTool!.id,
+        decision: 'allow',
+      });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((e) => e.text.includes('Перезаписан src/app.ts')),
+      );
+
+      // 4. edit populates diff preview hunks
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Правка src/app.ts' });
+      const pendingEdit = await waitFor(
+        async () => (await (await fetch(`${api.base}/sessions/${session.id}`)).json()) as SessionState,
+        (s) => s.pendingTool?.toolName === 'edit',
+      );
+      assert.deepEqual(pendingEdit.pendingTool?.preview, {
+        kind: 'diff',
+        path: 'src/app.ts',
+        hunks: [{ oldText: 'const version = 2;', newText: 'const version = 3;' }],
+      });
+      await api.post(`/sessions/${session.id}/tool-decision`, {
+        approvalId: pendingEdit.pendingTool!.id,
+        decision: 'allow',
+      });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((e) => e.text.includes('Отредактирован src/app.ts')),
+      );
+
+      // 5. shell command populates command preview
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Запусти команду' });
+      const pendingShell = await waitFor(
+        async () => (await (await fetch(`${api.base}/sessions/${session.id}`)).json()) as SessionState,
+        (s) => s.pendingTool?.toolName === shellTool,
+      );
+      assert.deepEqual(pendingShell.pendingTool?.preview, {
+        kind: 'command',
+        shell: shellTool,
+        command: 'echo preview-ok',
+        cwd,
+      });
+      await api.post(`/sessions/${session.id}/tool-decision`, {
+        approvalId: pendingShell.pendingTool!.id,
+        decision: 'deny',
+        reason: 'Остановлено после просмотра',
+      });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((e) => e.text.includes('Команда просмотрена')),
+      );
+
+      // 6. Switch toolPolicy='auto', verify deny rules still block .env and rm -rf without pausing
+      const patchRes = await fetch(`${api.base}/sessions/${session.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ toolPolicy: 'auto' }),
+      });
+      assert.equal(patchRes.status, 200);
+
+      await api.post(`/sessions/${session.id}/messages`, { content: 'Проверь deny в auto режиме' });
+      const afterDenyCtx = await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${session.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((e) => e.text.includes('Блокировки:')),
+      );
+      const denyText = afterDenyCtx.entries.at(-1)!.text;
+      assert.match(denyText, /запрещён правилом политики/i);
+      await assert.rejects(readFile(resolve(cwd, '.env'), 'utf8'));
+
+      // 7. Fork inherits toolRules
+      const lastEntry = afterDenyCtx.entries.at(-1)!;
+      const forkRes = await api.post(`/sessions/${session.id}/fork`, { at: lastEntry.id });
+      assert.equal(forkRes.status, 201);
+      const forked = (await forkRes.json()) as SessionState;
+      assert.equal(forked.toolRules?.length, 4);
+    } finally {
+      await api.close();
+    }
+  },
+);

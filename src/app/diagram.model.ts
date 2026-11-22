@@ -2,6 +2,8 @@ import { COLORS, NODE_H, NODE_TYPES, NODE_W } from '../../shared/workflow';
 import type { CanvasLink, CanvasNode, Diagram } from '../../shared/workflow';
 export * from '../../shared/workflow';
 export * from '../../shared/session';
+export * from '../../shared/tool-policy';
+export * from '../../shared/pi-export';
 
 export function edge(
   from: CanvasNode,
