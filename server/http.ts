@@ -239,6 +239,35 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         await emptyPostBody(request);
         return send(response, 200, await runtime.reloadMcp());
       }
+      if (parts[1] === 'mcp' && parts.length === 3 && request.method === 'PUT') {
+        const data = await body(request);
+        if (typeof data['url'] !== 'string') {
+          throw new ApiError(400, 'Укажите URL MCP-сервера.');
+        }
+        let headers: Record<string, string> | undefined;
+        if (data['headers'] !== undefined) {
+          if (!data['headers'] || typeof data['headers'] !== 'object' || Array.isArray(data['headers'])) {
+            throw new ApiError(400, 'Поле headers должно быть объектом.');
+          }
+          headers = {};
+          for (const [k, v] of Object.entries(data['headers'] as Record<string, unknown>)) {
+            if (typeof v !== 'string') throw new ApiError(400, 'Значения headers должны быть строками.');
+            headers[k] = v;
+          }
+        }
+        return send(
+          response,
+          200,
+          await runtime.saveMcpServer(decodeURIComponent(parts[2]), {
+            url: data['url'],
+            ...(headers !== undefined ? { headers } : {}),
+          }),
+        );
+      }
+      if (parts[1] === 'mcp' && parts.length === 3 && request.method === 'DELETE') {
+        await readBody(request);
+        return send(response, 200, await runtime.deleteMcpServer(decodeURIComponent(parts[2])));
+      }
       if (request.method === 'GET' && url.pathname === '/api/extensions')
         return send(response, 200, runtime.extensionsStatus());
       if (request.method === 'POST' && url.pathname === '/api/extensions/load') {

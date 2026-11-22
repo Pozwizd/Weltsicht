@@ -110,6 +110,7 @@ export type McpServerStatus = {
   connected: boolean;
   toolCount: number;
   tools: string[];
+  hasHeaders?: boolean;
   error?: string;
 };
 export type EvalAssertionType = 'not_empty' | 'contains';

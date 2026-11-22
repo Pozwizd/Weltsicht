@@ -1672,6 +1672,7 @@ app-run-comparison {
 }
 .mcp-status-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1680,6 +1681,11 @@ app-run-comparison {
   border-top: 1px solid #2e3c27;
   font-size: 10px;
   color: #93aa84;
+}
+.mcp-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .node-session-badge {
   margin-left: auto;

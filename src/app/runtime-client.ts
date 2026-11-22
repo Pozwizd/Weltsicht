@@ -71,6 +71,13 @@ export const runtimeApi = {
   tools: () => api<ToolCatalogItem[]>('/tools'),
   mcpStatus: () => api<McpServerStatus[]>('/mcp'),
   reloadMcp: () => api<McpServerStatus[]>('/mcp/reload', { method: 'POST', body: '{}' }),
+  saveMcpServer: (name: string, payload: { url: string; headers?: Record<string, string> }) =>
+    api<McpServerStatus[]>(`/mcp/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteMcpServer: (name: string) =>
+    api<McpServerStatus[]>(`/mcp/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   extensions: () => api<WorkspaceExtensionStatus[]>('/extensions'),
   loadExtensions: (cwd: string) =>
     api<WorkspaceExtensionStatus[]>('/extensions/load', { method: 'POST', body: JSON.stringify({ cwd }) }),

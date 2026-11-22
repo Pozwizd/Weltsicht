@@ -1487,6 +1487,9 @@ export async function openRuntime(
     getRunRef,
     mcpStatus: (): McpServerStatus[] => mcp.status(),
     reloadMcp: (): Promise<McpServerStatus[]> => mcp.reload(),
+    saveMcpServer: (name: string, input: { url: string; headers?: Record<string, string> }) =>
+      mcp.saveServer(name, input),
+    deleteMcpServer: (name: string) => mcp.removeServer(name),
     extensionsStatus: (): WorkspaceExtensionStatus[] => extensions.status(),
     loadExtensions: (cwd: string): Promise<WorkspaceExtensionStatus[]> => extensions.load(cwd),
     clearExtensions: (): WorkspaceExtensionStatus[] => extensions.clear(),

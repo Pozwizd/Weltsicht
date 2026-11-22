@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { makeLink, makeNode, templateDiagram } from '../shared/workflow';
 
 test('shows a thinking constructor and connected Pi Durable runtime', async ({ page }, testInfo) => {
@@ -338,4 +339,84 @@ test('publishes saved workflow as local HTTP API with Bearer token and invokes i
 
   await publishPanel.getByRole('button', { name: 'Снять с публикации' }).click();
   await expect(publishPanel.locator('.publish-snippet')).toHaveCount(0);
+});
+
+test('configures, tests connection, and removes an MCP server from the visual MCP manager without leaking secrets', async ({
+  page,
+}) => {
+  const mcpServer = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: number; method: string };
+    if (payload.method === 'notifications/initialized') {
+      res.writeHead(202).end();
+      return;
+    }
+    if (payload.method === 'initialize') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: payload.id,
+          result: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            serverInfo: { name: 'demo', version: '1' },
+          },
+        }),
+      );
+      return;
+    }
+    if (payload.method === 'tools/list') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: payload.id,
+          result: {
+            tools: [
+              {
+                name: 'ping',
+                description: 'Ping demo tool',
+                inputSchema: { type: 'object', properties: {} },
+              },
+            ],
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => mcpServer.listen(0, '127.0.0.1', r));
+  const addr = mcpServer.address();
+  if (!addr || typeof addr === 'string') throw new Error('No MCP address');
+
+  try {
+    await page.setViewportSize({ width: 1600, height: 960 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Настроить MCP', exact: true }).click();
+
+    const dialog = page.locator('dialog.mcp-dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('textbox', { name: 'Имя MCP-сервера' }).fill('demo');
+    await dialog.getByRole('textbox', { name: 'URL MCP-сервера' }).fill(`http://127.0.0.1:${addr.port}/mcp`);
+    await dialog.getByRole('textbox', { name: 'Имя заголовка авторизации' }).fill('x-demo-key');
+    await dialog.getByLabel('Значение заголовка авторизации').fill('top-secret-token');
+    await dialog.getByRole('button', { name: 'Сохранить и подключить', exact: true }).click();
+
+    const row = dialog.locator('[data-mcp-server="demo"]');
+    await expect(row).toBeVisible();
+    await expect(row).toContainText('Подключён');
+    await expect(row).toContainText('mcp__demo__ping');
+    await expect(row).toContainText('заголовки сохранены');
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('top-secret-token');
+
+    await row.getByRole('button', { name: 'Удалить', exact: true }).click();
+    await expect(row).toHaveCount(0);
+
+    await dialog.getByRole('button', { name: 'Закрыть окно MCP', exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+  } finally {
+    mcpServer.close();
+    mcpServer.closeAllConnections();
+  }
 });

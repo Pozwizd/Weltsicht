@@ -61,6 +61,7 @@ import { EvalPanelComponent } from './eval-panel.component';
 import { SessionPanelComponent } from './session-panel.component';
 import { SessionTreeComponent } from './session-tree.component';
 import { ContextXrayComponent } from './context-xray.component';
+import { McpManagerComponent } from './mcp-manager.component';
 import { extractFragment, instantiateFragment } from '../../shared/fragments';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
@@ -88,6 +89,7 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
     SessionPanelComponent,
     SessionTreeComponent,
     ContextXrayComponent,
+    McpManagerComponent,
   ],
   templateUrl: './app.component.html',
 })
@@ -104,6 +106,9 @@ export class AppComponent {
   readonly connectedProvidersCount = computed(
     () => this.providers().filter((item) => item.configured).length,
   );
+  readonly mcpManagerOpen = signal(false);
+  readonly mcpBusy = signal(false);
+  readonly mcpError = signal('');
   private drag: {
     id: string;
     x: number;
@@ -1937,6 +1942,8 @@ export class AppComponent {
   }
 
   async reloadMcp(): Promise<void> {
+    this.mcpBusy.set(true);
+    this.mcpError.set('');
     try {
       const status = await this.runStore.reloadMcp();
       const connected = status.filter((item) => item.connected).length;
@@ -1946,7 +1953,46 @@ export class AppComponent {
           : 'Конфигурация MCP (.mcp.json) не содержит серверов.',
       );
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось обновить MCP.');
+      const message = error instanceof Error ? error.message : 'Не удалось обновить MCP.';
+      this.mcpError.set(message);
+      this.notify(message);
+    } finally {
+      this.mcpBusy.set(false);
+    }
+  }
+
+  async saveMcpServer(event: { name: string; url: string; headers?: Record<string, string> }): Promise<void> {
+    this.mcpBusy.set(true);
+    this.mcpError.set('');
+    try {
+      const status = await this.runStore.saveMcpServer(event.name, event.url, event.headers);
+      const saved = status.find((item) => item.name === event.name);
+      this.notify(
+        saved?.connected
+          ? `MCP «${event.name}» подключён (инструментов: ${saved.toolCount}).`
+          : `MCP «${event.name}» сохранён${saved?.error ? `: ${saved.error}` : ''}.`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось сохранить MCP-сервер.';
+      this.mcpError.set(message);
+      this.notify(message);
+    } finally {
+      this.mcpBusy.set(false);
+    }
+  }
+
+  async deleteMcpServer(name: string): Promise<void> {
+    this.mcpBusy.set(true);
+    this.mcpError.set('');
+    try {
+      await this.runStore.deleteMcpServer(name);
+      this.notify(`MCP «${name}» удалён.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось удалить MCP-сервер.';
+      this.mcpError.set(message);
+      this.notify(message);
+    } finally {
+      this.mcpBusy.set(false);
     }
   }
 

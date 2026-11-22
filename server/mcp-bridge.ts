@@ -1,9 +1,11 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { Type } from '@earendil-works/pi-ai';
 import type { TSchema } from '@earendil-works/pi-ai';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { Registry, ToolRegistration } from '@earendil-works/pi-durable';
 import type { McpServerStatus } from '../shared/workflow.js';
+import { ApiError } from './errors.js';
 import { validatePublicHttpsUrl } from './tools.js';
 
 const MCP_EXTENSION_NAME = 'weltsicht-mcp';
@@ -289,6 +291,7 @@ export function createMcpBridge(configPath: string, registry: Registry) {
           connected: true,
           toolCount: registered.length,
           tools: toolNames,
+          hasHeaders: Object.keys(cfg.headers).length > 0,
         },
         tools: registered,
       };
@@ -300,6 +303,7 @@ export function createMcpBridge(configPath: string, registry: Registry) {
           connected: false,
           toolCount: 0,
           tools: [],
+          hasHeaders: Object.keys(cfg.headers).length > 0,
           error: error instanceof Error ? error.message : 'Не удалось подключиться к MCP-серверу.',
         },
         tools: [],
@@ -357,8 +361,88 @@ export function createMcpBridge(configPath: string, registry: Registry) {
     return latestStatus;
   };
 
+  const loadConfigOrEmpty = async (): Promise<Record<string, RawServerConfig>> => {
+    try {
+      const raw = await readFile(configPath, 'utf8');
+      return parseServerConfigFile(raw);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw new ApiError(400, error instanceof Error ? error.message : 'Некорректная конфигурация MCP.');
+    }
+  };
+
+  const saveConfig = async (servers: Record<string, RawServerConfig>): Promise<void> => {
+    await mkdir(dirname(configPath), { recursive: true });
+    await writeFile(configPath, `${JSON.stringify({ servers }, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  };
+
+  const saveServer = async (
+    rawName: string,
+    input: { url: string; headers?: Record<string, string> },
+  ): Promise<McpServerStatus[]> => {
+    const name = rawName.trim();
+    if (!SERVER_NAME_PATTERN.test(name)) {
+      throw new ApiError(400, 'Недопустимое имя MCP-сервера (1–40 символов: латиница, цифры, _ или -).');
+    }
+    let safeUrl: string;
+    try {
+      safeUrl = await validateMcpUrl(input.url);
+    } catch (error) {
+      throw new ApiError(400, error instanceof Error ? error.message : 'Некорректный URL MCP-сервера.');
+    }
+    const existing = await loadConfigOrEmpty();
+    let headers: Record<string, string>;
+    if (input.headers !== undefined) {
+      if (!isPlainObject(input.headers)) {
+        throw new ApiError(400, 'Поле headers должно быть JSON-объектом.');
+      }
+      const entries = Object.entries(input.headers);
+      if (entries.length > 20) {
+        throw new ApiError(400, 'Допускается не более 20 заголовков авторизации.');
+      }
+      headers = {};
+      for (const [k, v] of entries) {
+        const key = k.trim();
+        if (!key || key.length > 100 || /[\r\n]/.test(key)) {
+          throw new ApiError(400, 'Некорректное имя HTTP-заголовка.');
+        }
+        if (typeof v !== 'string' || v.length > 4000 || /[\r\n]/.test(v)) {
+          throw new ApiError(400, 'Некорректное значение HTTP-заголовка.');
+        }
+        headers[key] = v;
+      }
+    } else {
+      headers = existing[name]?.headers ?? {};
+    }
+    if (!existing[name] && Object.keys(existing).length >= 30) {
+      throw new ApiError(422, 'Достигнут лимит 30 MCP-серверов.');
+    }
+    existing[name] = { url: safeUrl, headers };
+    await saveConfig(existing);
+    return reload();
+  };
+
+  const removeServer = async (rawName: string): Promise<McpServerStatus[]> => {
+    const name = rawName.trim();
+    if (!SERVER_NAME_PATTERN.test(name)) {
+      throw new ApiError(400, 'Недопустимое имя MCP-сервера.');
+    }
+    const existing = await loadConfigOrEmpty();
+    if (!existing[name]) {
+      throw new ApiError(404, 'MCP-сервер не найден.');
+    }
+    delete existing[name];
+    await saveConfig(existing);
+    return reload();
+  };
+
   return {
     status: () => latestStatus,
     reload,
+    saveServer,
+    removeServer,
   };
 }

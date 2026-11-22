@@ -209,6 +209,24 @@ export class RunExecutionStore {
     return status;
   }
 
+  async saveMcpServer(
+    name: string,
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<McpServerStatus[]> {
+    const status = await runtimeApi.saveMcpServer(name, { url, ...(headers ? { headers } : {}) });
+    this.mcpServers.set(status);
+    this.availableTools.set(await runtimeApi.tools().catch(() => []));
+    return status;
+  }
+
+  async deleteMcpServer(name: string): Promise<McpServerStatus[]> {
+    const status = await runtimeApi.deleteMcpServer(name);
+    this.mcpServers.set(status);
+    this.availableTools.set(await runtimeApi.tools().catch(() => []));
+    return status;
+  }
+
   async loadExtensions(cwd: string): Promise<WorkspaceExtensionStatus[]> {
     const status = await runtimeApi.loadExtensions(cwd);
     this.workspaceExtensions.set(status);

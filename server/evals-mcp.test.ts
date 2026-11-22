@@ -275,3 +275,131 @@ test(
     }
   },
 );
+
+test(
+  'creates, updates, persists, and deletes MCP servers via PUT/DELETE /api/mcp/:name without exposing secrets',
+  { timeout: 15000 },
+  async (t) => {
+    const dbPath = await database(t);
+    const mcpServer = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        id?: number;
+        method: string;
+      };
+      if (payload.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (payload.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: payload.id,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              serverInfo: { name: 'demo', version: '1' },
+            },
+          }),
+        );
+        return;
+      }
+      if (payload.method === 'tools/list') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: payload.id,
+            result: {
+              tools: [
+                {
+                  name: 'ping',
+                  description: 'Ping demo server',
+                  inputSchema: { type: 'object', properties: {} },
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => mcpServer.listen(0, '127.0.0.1', r));
+    const mcpAddr = mcpServer.address();
+    if (!mcpAddr || typeof mcpAddr === 'string') throw new Error('No MCP addr');
+    t.after(() => {
+      mcpServer.close();
+      mcpServer.closeAllConnections();
+    });
+
+    const runtime1 = await openRuntime(dbPath);
+    const api1 = createApi(runtime1);
+    await new Promise<void>((r) => api1.listen(0, '127.0.0.1', r));
+    const addr1 = api1.address();
+    if (!addr1 || typeof addr1 === 'string') throw new Error('No API addr');
+    const base1 = `http://127.0.0.1:${addr1.port}/api`;
+
+    try {
+      const badRes = await fetch(`${base1}/mcp/bad`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: 'http://example.com/mcp' }),
+      });
+      assert.equal(badRes.status, 400);
+
+      const putRes = await fetch(`${base1}/mcp/demo`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          url: `http://127.0.0.1:${mcpAddr.port}/mcp`,
+          headers: { 'x-demo-secret': 'super-secret-value' },
+        }),
+      });
+      assert.equal(putRes.status, 200);
+      const putRaw = await putRes.text();
+      assert.doesNotMatch(putRaw, /super-secret-value|x-demo-secret/);
+      const list1 = JSON.parse(putRaw) as McpServerStatus[];
+      assert.equal(list1.length, 1);
+      assert.equal(list1[0].name, 'demo');
+      assert.equal(list1[0].connected, true);
+      assert.equal(list1[0].hasHeaders, true);
+      assert.equal(list1[0].toolCount, 1);
+      assert.deepEqual(list1[0].tools, ['mcp__demo__ping']);
+    } finally {
+      api1.close();
+      api1.closeAllConnections();
+      await runtime1.close();
+    }
+
+    const runtime2 = await openRuntime(dbPath);
+    const api2 = createApi(runtime2);
+    await new Promise<void>((r) => api2.listen(0, '127.0.0.1', r));
+    const addr2 = api2.address();
+    if (!addr2 || typeof addr2 === 'string') throw new Error('No API addr');
+    const base2 = `http://127.0.0.1:${addr2.port}/api`;
+    try {
+      const getRes = await fetch(`${base2}/mcp`);
+      assert.equal(getRes.status, 200);
+      const getList = (await getRes.json()) as McpServerStatus[];
+      assert.equal(getList.length, 1);
+      assert.equal(getList[0].connected, true);
+
+      const delRes = await fetch(`${base2}/mcp/demo`, { method: 'DELETE' });
+      assert.equal(delRes.status, 200);
+      const afterDel = (await delRes.json()) as McpServerStatus[];
+      assert.equal(afterDel.length, 0);
+
+      const tools = (await (await fetch(`${base2}/tools`)).json()) as ToolCatalogItem[];
+      assert.equal(
+        tools.some((item) => item.name === 'mcp__demo__ping'),
+        false,
+      );
+    } finally {
+      api2.close();
+      api2.closeAllConnections();
+      await runtime2.close();
+    }
+  },
+);

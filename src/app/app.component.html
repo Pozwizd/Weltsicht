@@ -1756,7 +1756,16 @@
                   MCP не настроен
                 }
               </span>
-              <button type="button" class="show-skipped" (click)="reloadMcp()">Обновить MCP</button>
+              <div class="mcp-status-actions">
+                <button
+                  type="button"
+                  class="show-skipped"
+                  (click)="mcpError.set(''); mcpManagerOpen.set(true)"
+                >
+                  Настроить MCP
+                </button>
+                <button type="button" class="show-skipped" (click)="reloadMcp()">Обновить MCP</button>
+              </div>
             </div>
           </div>
         }
@@ -1862,6 +1871,19 @@
       [initialProvider]="providersAuthInitial()"
       (changed)="refreshRuntime()"
       (closed)="closeProvidersAuth()"
+    />
+  }
+}
+@defer (when mcpManagerOpen()) {
+  @if (mcpManagerOpen()) {
+    <app-mcp-manager
+      [servers]="mcpServers()"
+      [busy]="mcpBusy()"
+      [error]="mcpError()"
+      (saveServer)="saveMcpServer($event)"
+      (deleteServer)="deleteMcpServer($event)"
+      (reload)="reloadMcp()"
+      (closed)="mcpManagerOpen.set(false)"
     />
   }
 }
