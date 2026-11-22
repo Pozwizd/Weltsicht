@@ -571,6 +571,55 @@ export function createApi(runtime: Runtime) {
         streamSse(response, await runtime.sessions.watch(parts[2]));
         return;
       }
+      if (url.pathname === '/api/published' && request.method === 'GET') {
+        return send(response, 200, await runtime.listPublished());
+      }
+      if (parts[1] === 'published' && parts.length === 3 && request.method === 'PUT') {
+        const data = await body(request);
+        if (typeof data['workflowId'] !== 'string') {
+          throw new ApiError(400, 'Укажите идентификатор графа (workflowId).');
+        }
+        const pinnedRevision =
+          data['pinnedRevision'] === undefined || data['pinnedRevision'] === null
+            ? null
+            : typeof data['pinnedRevision'] === 'number'
+              ? data['pinnedRevision']
+              : -1;
+        return send(
+          response,
+          200,
+          await runtime.publishWorkflow({
+            slug: decodeURIComponent(parts[2]),
+            workflowId: data['workflowId'],
+            pinnedRevision,
+            ...(typeof data['requireAuth'] === 'boolean' ? { requireAuth: data['requireAuth'] } : {}),
+            ...(typeof data['rotateToken'] === 'boolean' ? { rotateToken: data['rotateToken'] } : {}),
+            ...(typeof data['enabled'] === 'boolean' ? { enabled: data['enabled'] } : {}),
+          }),
+        );
+      }
+      if (parts[1] === 'published' && parts.length === 3 && request.method === 'DELETE') {
+        await readBody(request);
+        await runtime.unpublishWorkflow(decodeURIComponent(parts[2]));
+        return send(response, 200, { ok: true });
+      }
+      if (parts[1] === 'published' && parts[3] === 'run' && parts.length === 4 && request.method === 'POST') {
+        const data = await body(request);
+        if (typeof data['input'] !== 'string') {
+          throw new ApiError(400, 'Укажите входной текст (input).');
+        }
+        if (data['requestId'] !== undefined && typeof data['requestId'] !== 'string') {
+          throw new ApiError(400, 'Некорректный requestId.');
+        }
+        const res = await runtime.invokePublished(decodeURIComponent(parts[2]), {
+          input: data['input'],
+          ...(typeof data['requestId'] === 'string' ? { requestId: data['requestId'] } : {}),
+          async: data['async'] === true,
+          authorization:
+            typeof request.headers.authorization === 'string' ? request.headers.authorization : undefined,
+        });
+        return send(response, res.statusCode, res.body);
+      }
       throw new ApiError(404, 'API-маршрут не найден.');
     } catch (error) {
       if (response.headersSent) {

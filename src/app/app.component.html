@@ -1565,6 +1565,100 @@
                 <small class="tool-rules-empty">Сохранённые версии появятся здесь.</small>
               }
             </section>
+            <section class="inspector-section publish-panel" aria-label="Публикация HTTP API">
+              <div class="publish-header">
+                <h2>HTTP API графа</h2>
+                @if (currentPublished(); as ep) {
+                  <span class="publish-badge" [class.inactive]="!ep.enabled">
+                    {{ ep.pinnedRevision ? 'v' + ep.pinnedRevision : 'актуальная' }}
+                  </span>
+                }
+              </div>
+              <label class="field"
+                >Адрес API (slug)<input
+                  aria-label="Адрес API (slug)"
+                  maxlength="64"
+                  placeholder="my-workflow"
+                  [disabled]="!!currentPublished() || publishBusy()"
+                  [value]="publishSlug()"
+                  (input)="publishSlug.set(textValue($event))"
+              /></label>
+              <label class="publish-check">
+                <input
+                  type="checkbox"
+                  [disabled]="publishBusy()"
+                  [checked]="publishPinned()"
+                  (change)="publishPinned.set(checkedValue($event))"
+                />
+                <span>Закрепить версию v{{ revision() }}</span>
+              </label>
+              <label class="publish-check">
+                <input
+                  type="checkbox"
+                  [disabled]="publishBusy()"
+                  [checked]="publishRequireAuth()"
+                  (change)="publishRequireAuth.set(checkedValue($event))"
+                />
+                <span>Требовать Bearer-токен</span>
+              </label>
+              @if (publishError()) {
+                <p class="publish-error" role="alert">{{ publishError() }}</p>
+              }
+              <div class="publish-actions">
+                <button
+                  type="button"
+                  class="button secondary"
+                  [disabled]="publishBusy() || !health()"
+                  (click)="publishCurrentWorkflow(false)"
+                >
+                  {{ publishBusy() ? 'Сохраняю…' : currentPublished() ? 'Обновить API' : 'Опубликовать API' }}
+                </button>
+                @if (currentPublished(); as ep) {
+                  @if (ep.requireAuth) {
+                    <button
+                      type="button"
+                      class="button secondary"
+                      [disabled]="publishBusy()"
+                      (click)="publishCurrentWorkflow(true)"
+                    >
+                      Новый токен
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    class="button danger"
+                    [disabled]="publishBusy()"
+                    (click)="unpublishCurrentWorkflow()"
+                  >
+                    Снять с публикации
+                  </button>
+                }
+              </div>
+              @if (publishedToken(); as token) {
+                <div class="publish-token-box">
+                  <div class="publish-token-head">
+                    <small>Bearer-токен (показывается один раз)</small>
+                    <button type="button" class="show-skipped" (click)="copyText(token, 'Токен')">
+                      Копировать
+                    </button>
+                  </div>
+                  <code>{{ token }}</code>
+                </div>
+              }
+              @if (currentPublished(); as ep) {
+                <div class="publish-status">
+                  <small>POST /api/published/{{ ep.slug }}/run · вызовов: {{ ep.callCount }}</small>
+                  <button
+                    type="button"
+                    class="show-skipped"
+                    (click)="copyText(publishCurlSnippet(), 'curl-команда')"
+                  >
+                    Копировать curl
+                  </button>
+                </div>
+                <pre class="publish-snippet">{{ publishCurlSnippet() }}</pre>
+              }
+            </section>
           }
           <div class="inspector-section">
             <h2>Из чего складывается мысль</h2>

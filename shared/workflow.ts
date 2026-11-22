@@ -234,6 +234,44 @@ export type WorkflowDiff = {
   removedLinks: number;
   changedLinks: number;
 };
+export type PublishedEndpoint = {
+  slug: string;
+  workflowId: string;
+  title: string;
+  pinnedRevision: number | null;
+  requireAuth: boolean;
+  hasToken: boolean;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  callCount: number;
+  lastCalledAt?: number;
+};
+export type PublishEndpointResult = {
+  endpoint: PublishedEndpoint;
+  token?: string;
+};
+export type PublishedRunStepSummary = {
+  id: string;
+  nodeId: string;
+  label: string;
+  type: NodeType;
+  status: StepStatus;
+  iteration?: number;
+  output: string;
+  error?: string;
+};
+export type PublishedRunResponse = {
+  slug: string;
+  runId: string;
+  workflowId: string;
+  revision: number;
+  status: RunStatus;
+  output: string;
+  error?: string;
+  usage?: StepUsage;
+  steps: PublishedRunStepSummary[];
+};
 export type ProviderAuthMethod = 'none' | 'api_key' | 'chatgpt' | 'oauth';
 export type ProviderSummary = {
   id: string;

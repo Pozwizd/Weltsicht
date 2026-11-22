@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { BACKGROUND_CONTEXT, withoutAbortSignal } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { Message } from '@earendil-works/pi-ai';
@@ -51,6 +52,9 @@ import type {
   ProviderAuthMethod,
   ProviderModelInfo,
   ProviderSummary,
+  PublishedEndpoint,
+  PublishEndpointResult,
+  PublishedRunResponse,
   RunState,
   RuntimeHealth,
   SavedWorkflow,
@@ -171,6 +175,54 @@ export const WorkflowHistoryDoc = defineDocFamily<WorkflowHistoryState, string>(
   initial: (workflowId) => ({ workflowId, revisions: [] }),
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 10,
 });
+type StoredPublishedEndpoint = {
+  slug: string;
+  workflowId: string;
+  title: string;
+  pinnedRevision: number | null;
+  requireAuth: boolean;
+  tokenHash?: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  callCount: number;
+  lastCalledAt?: number;
+};
+type PublishedApiState = { endpoints: Record<string, StoredPublishedEndpoint> };
+export const PublishedApiDoc = defineDoc<PublishedApiState>({
+  kind: 'weltsicht.published-api',
+  version: 1,
+  scope: 'session',
+  initial: () => ({ endpoints: {} }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
+});
+
+const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+function hashBearerToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+function verifyBearerToken(token: string, expectedHash: string): boolean {
+  if (!expectedHash) return false;
+  const actual = createHash('sha256').update(token, 'utf8').digest();
+  const expected = Buffer.from(expectedHash, 'hex');
+  if (actual.length !== expected.length) return false;
+  return timingSafeEqual(actual, expected);
+}
+function toPublicEndpoint(stored: StoredPublishedEndpoint, liveTitle?: string): PublishedEndpoint {
+  return {
+    slug: stored.slug,
+    workflowId: stored.workflowId,
+    title: liveTitle ?? stored.title,
+    pinnedRevision: stored.pinnedRevision,
+    requireAuth: stored.requireAuth,
+    hasToken: Boolean(stored.tokenHash),
+    enabled: stored.enabled,
+    createdAt: stored.createdAt,
+    updatedAt: stored.updatedAt,
+    callCount: stored.callCount,
+    ...(stored.lastCalledAt !== undefined ? { lastCalledAt: stored.lastCalledAt } : {}),
+  };
+}
 
 type Values = { input: string; previous: string; context: string };
 type NodeResult = {
@@ -1142,6 +1194,7 @@ export async function openRuntime(
     requestId: string,
     replay?: { runId: string; nodeId: string },
     sessionLink?: { sessionId: string; sessionConversationId: ConversationId },
+    options?: { allowPinnedRevision?: boolean },
   ): Promise<RunState> => {
     const providerStatus = !injectedModels ? await health() : null;
     let ref!: RunRef;
@@ -1163,12 +1216,20 @@ export async function openRuntime(
       }
       const indexed = state.workflowIndex.find((w) => w.id === workflowId);
       if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
-      if (indexed.revision !== revision)
-        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
-      const saved = await tx.doc(WorkflowDoc, workflowId, workflowId);
-      if (saved.revision !== revision)
-        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
-      const graph = parseDiagram(saved.workflow);
+      let graph: Diagram;
+      if (indexed.revision !== revision) {
+        if (!options?.allowPinnedRevision)
+          throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+        const historyDoc = await tx.doc(WorkflowHistoryDoc, workflowId, workflowId);
+        const snap = historyDoc.revisions?.find((item) => item.revision === revision)?.workflow;
+        if (!snap) throw new ApiError(404, 'Закреплённая версия графа не найдена в истории.');
+        graph = parseDiagram(JSON.parse(JSON.stringify(snap)));
+      } else {
+        const saved = await tx.doc(WorkflowDoc, workflowId, workflowId);
+        if (saved.revision !== revision)
+          throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
+        graph = parseDiagram(JSON.parse(JSON.stringify(saved.workflow)));
+      }
       const issues = validateWorkflow(graph);
       if (issues.length) throw new ApiError(422, issues.map((i) => i.message).join('\n'));
       let reused: RunState['steps'] = [];
@@ -1230,7 +1291,7 @@ export async function openRuntime(
         id: ref.id,
         workflowId,
         ...(sessionLink ? { sessionId: sessionLink.sessionId } : {}),
-        title: saved.workflow.title,
+        title: graph.title,
         revision,
         input,
         startedAt: Date.now(),
@@ -1555,7 +1616,194 @@ export async function openRuntime(
         state.workflowIndex = state.workflowIndex.filter((item) => item.id !== id);
         await tx.retireDoc(WorkflowDoc, id);
         await tx.retireDoc(WorkflowHistoryDoc, id);
+        const pubDoc = await tx.doc(PublishedApiDoc);
+        for (const [slug, ep] of Object.entries(pubDoc.endpoints ?? {})) {
+          if (ep.workflowId === id) delete pubDoc.endpoints[slug];
+        }
       }, context);
+    },
+    listPublished: async (): Promise<PublishedEndpoint[]> => {
+      const index = (await workspace()).workflowIndex ?? [];
+      const titles = new Map(index.map((item) => [item.id, item.title]));
+      const pubSnapshot = await harness.snapshot(PublishedApiDoc, context);
+      const endpoints = Object.values(pubSnapshot?.endpoints ?? {});
+      return endpoints
+        .map((ep) => toPublicEndpoint(ep, titles.get(ep.workflowId)))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+    },
+    publishWorkflow: async (input: {
+      slug: string;
+      workflowId: string;
+      pinnedRevision?: number | null;
+      requireAuth?: boolean;
+      rotateToken?: boolean;
+      enabled?: boolean;
+    }): Promise<PublishEndpointResult> => {
+      const slug = input.slug.trim().toLowerCase();
+      if (!SLUG_RE.test(slug)) {
+        throw new ApiError(
+          400,
+          'Некорректный адрес API (slug): используйте 2–64 латинских символа, цифры, дефис или подчёркивание.',
+        );
+      }
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(input.workflowId)) {
+        throw new ApiError(400, 'Некорректный идентификатор графа.');
+      }
+      const pinnedRevision = input.pinnedRevision ?? null;
+      if (pinnedRevision !== null && (!Number.isSafeInteger(pinnedRevision) || pinnedRevision <= 0)) {
+        throw new ApiError(400, 'Некорректный номер закреплённой версии графа.');
+      }
+      let stored!: StoredPublishedEndpoint;
+      let plaintextToken: string | undefined;
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        const indexed = (state.workflowIndex ?? []).find((item) => item.id === input.workflowId);
+        if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
+        const currentDoc = await tx.doc(WorkflowDoc, input.workflowId, input.workflowId);
+        let targetRaw: unknown;
+        if (pinnedRevision !== null && pinnedRevision !== currentDoc.revision) {
+          const historyDoc = await tx.doc(WorkflowHistoryDoc, input.workflowId, input.workflowId);
+          targetRaw = historyDoc.revisions?.find((item) => item.revision === pinnedRevision)?.workflow;
+          if (!targetRaw) throw new ApiError(404, 'Указанная версия графа не найдена в истории.');
+        } else {
+          targetRaw = currentDoc.workflow;
+        }
+        const graph = parseDiagram(JSON.parse(JSON.stringify(targetRaw)));
+        const issues = validateWorkflow(graph);
+        if (issues.length) throw new ApiError(422, issues.map((item) => item.message).join('\n'));
+        if (graph.nodes.some((node) => node.type === 'approval' && node.config.seconds === 0)) {
+          throw new ApiError(
+            422,
+            'Нельзя опубликовать HTTP API для графа с узлом подтверждения без таймаута.',
+          );
+        }
+        const pubDoc = await tx.doc(PublishedApiDoc);
+        pubDoc.endpoints ??= {};
+        const existing = pubDoc.endpoints[slug];
+        if (existing && existing.workflowId !== input.workflowId) {
+          throw new ApiError(409, 'Этот адрес API (slug) уже занят другим графом.');
+        }
+        const requireAuth = input.requireAuth ?? existing?.requireAuth ?? true;
+        const enabled = input.enabled ?? existing?.enabled ?? true;
+        let tokenHash = existing?.tokenHash;
+        if (requireAuth) {
+          if (!tokenHash || input.rotateToken) {
+            plaintextToken = `wl_${randomBytes(24).toString('hex')}`;
+            tokenHash = hashBearerToken(plaintextToken);
+          }
+        } else {
+          tokenHash = undefined;
+        }
+        const now = Date.now();
+        stored = {
+          slug,
+          workflowId: input.workflowId,
+          title: graph.title,
+          pinnedRevision,
+          requireAuth,
+          ...(tokenHash ? { tokenHash } : {}),
+          enabled,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+          callCount: existing?.callCount ?? 0,
+          ...(existing?.lastCalledAt !== undefined ? { lastCalledAt: existing.lastCalledAt } : {}),
+        };
+        pubDoc.endpoints[slug] = stored;
+      }, context);
+      return {
+        endpoint: toPublicEndpoint(stored),
+        ...(plaintextToken ? { token: plaintextToken } : {}),
+      };
+    },
+    unpublishWorkflow: async (rawSlug: string): Promise<void> => {
+      const slug = rawSlug.trim().toLowerCase();
+      if (!SLUG_RE.test(slug)) throw new ApiError(400, 'Некорректный адрес API (slug).');
+      await harness.commit(async (tx) => {
+        const pubDoc = await tx.doc(PublishedApiDoc);
+        if (!pubDoc.endpoints?.[slug]) throw new ApiError(404, 'Опубликованный endpoint не найден.');
+        delete pubDoc.endpoints[slug];
+      }, context);
+    },
+    invokePublished: async (
+      rawSlug: string,
+      input: { input: string; requestId?: string; async?: boolean; authorization?: string },
+    ): Promise<{ statusCode: 200 | 202; body: PublishedRunResponse }> => {
+      const slug = rawSlug.trim().toLowerCase();
+      if (!SLUG_RE.test(slug)) throw new ApiError(400, 'Некорректный адрес API (slug).');
+      if (typeof input.input !== 'string' || !input.input.trim() || input.input.length > 20000) {
+        throw new ApiError(400, 'Укажите входной текст до 20 000 символов.');
+      }
+      const requestId = input.requestId?.trim() || crypto.randomUUID();
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(requestId)) {
+        throw new ApiError(400, 'Некорректный идентификатор запроса (requestId).');
+      }
+      const pubSnapshot = await harness.snapshot(PublishedApiDoc, context);
+      const ep = pubSnapshot?.endpoints?.[slug];
+      if (!ep) throw new ApiError(404, 'Опубликованный endpoint не найден.');
+      if (!ep.enabled) throw new ApiError(503, 'Опубликованный endpoint временно отключён.');
+      if (ep.requireAuth) {
+        const match = input.authorization?.match(/^Bearer\s+(.+)$/i);
+        const token = match?.[1]?.trim() ?? '';
+        if (!token || !verifyBearerToken(token, ep.tokenHash ?? '')) {
+          throw new ApiError(401, 'Требуется корректный Bearer-токен в заголовке Authorization.');
+        }
+      }
+      let targetRevision = ep.pinnedRevision;
+      if (targetRevision === null) {
+        const indexed = (await workspace()).workflowIndex?.find((item) => item.id === ep.workflowId);
+        if (!indexed) throw new ApiError(404, 'Связанный граф не найден.');
+        targetRevision = indexed.revision;
+      }
+      const launched = await startRun(
+        ep.workflowId,
+        targetRevision,
+        input.input,
+        requestId,
+        undefined,
+        undefined,
+        { allowPinnedRevision: ep.pinnedRevision !== null },
+      );
+      await harness.commit(async (tx) => {
+        const pubDoc = await tx.doc(PublishedApiDoc);
+        const current = pubDoc.endpoints?.[slug];
+        if (current) {
+          current.callCount += 1;
+          current.lastCalledAt = Date.now();
+        }
+      }, context);
+      const toResponse = (rawRun: RunState): PublishedRunResponse => {
+        const run = JSON.parse(JSON.stringify(rawRun)) as RunState;
+        return {
+          slug,
+          runId: run.id,
+          workflowId: run.workflowId,
+          revision: run.revision,
+          status: run.status,
+          output: run.output,
+          ...(run.error ? { error: run.error } : {}),
+          ...(run.usage ? { usage: run.usage } : {}),
+          steps: run.steps.map((step) => ({
+            id: step.id,
+            nodeId: step.nodeId,
+            label: step.label,
+            type: step.type,
+            status: step.status,
+            ...(step.iteration !== undefined ? { iteration: step.iteration } : {}),
+            output: step.output,
+            ...(step.error ? { error: step.error } : {}),
+          })),
+        };
+      };
+      if (input.async) {
+        return { statusCode: 202, body: toResponse(launched) };
+      }
+      if (launched.status === 'completed' || launched.status === 'failed' || launched.status === 'aborted') {
+        return { statusCode: 200, body: toResponse(launched) };
+      }
+      const ref = await getRunRef(launched.id);
+      await harness.waitForTask(ref.taskId, context);
+      const finalRun = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+      return { statusCode: 200, body: toResponse(finalRun) };
     },
     start: startRun,
     getEvals: async (workflowId: string): Promise<WorkflowEvalSuite> => {

@@ -2458,6 +2458,102 @@ app-run-comparison {
 .diff-tag-mod {
   color: #f0cf80;
 }
+.publish-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.publish-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.publish-header h2 {
+  margin: 0;
+}
+.publish-badge {
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #273722;
+  color: #cfe9a7;
+}
+.publish-badge.inactive {
+  background: #47252b;
+  color: #efb0b8;
+}
+.publish-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: #d6e6cb;
+  cursor: pointer;
+}
+.publish-check input[type='checkbox'] {
+  accent-color: #a4cc7a;
+}
+.publish-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.publish-actions .button {
+  flex: 1 1 auto;
+  justify-content: center;
+  font-size: 11px;
+  padding: 6px 9px;
+}
+.publish-actions .button.danger {
+  border: 1px solid #6b3842;
+  background: #2d181d;
+  color: #f2b4bc;
+}
+.publish-error {
+  margin: 0;
+  color: #efb0b8;
+  font-size: 11px;
+}
+.publish-token-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid #4c693d;
+  border-radius: 6px;
+  background: #132015;
+}
+.publish-token-head,
+.publish-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.publish-token-head small,
+.publish-status small {
+  font-size: 10px;
+  color: #a7be97;
+}
+.publish-token-box code {
+  display: block;
+  font-size: 10px;
+  color: #d7f2a6;
+  word-break: break-all;
+}
+.publish-snippet {
+  margin: 0;
+  padding: 7px 8px;
+  border: 1px solid #2e3e29;
+  border-radius: 6px;
+  background: #0d120e;
+  color: #c7d9bb;
+  font-size: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 @media (max-width: 600px) {
   .session-create-row,
   .session-settings-grid,

@@ -8,6 +8,8 @@ import type {
   ProviderAuthStatus,
   ProviderModelInfo,
   ProviderSummary,
+  PublishedEndpoint,
+  PublishEndpointResult,
   RunState,
   RunSummary,
   RuntimeHealth,
@@ -97,6 +99,23 @@ export const runtimeApi = {
       method: 'POST',
       body: JSON.stringify(expectedRevision !== undefined ? { expectedRevision } : {}),
     }),
+  published: () => api<PublishedEndpoint[]>('/published'),
+  publishWorkflow: (
+    slug: string,
+    payload: {
+      workflowId: string;
+      pinnedRevision?: number | null;
+      requireAuth?: boolean;
+      rotateToken?: boolean;
+      enabled?: boolean;
+    },
+  ) =>
+    api<PublishEndpointResult>(`/published/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  unpublishWorkflow: (slug: string) =>
+    api<{ ok: boolean }>(`/published/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
   deleteWorkflow: (id: string) => api(`/workflows/${id}`, { method: 'DELETE' }),
   draft: (prompt: string, provider?: string, model?: string) =>
     api<Diagram>('/workflows/draft', {

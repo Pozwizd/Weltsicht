@@ -39,6 +39,7 @@ import {
   nodeDefinition,
   parseDiagram,
   parseHarnessBundle,
+  PublishedEndpoint,
   SavedWorkflow,
   SessionJson,
   TemplateKind,
@@ -189,6 +190,24 @@ export class AppComponent {
   readonly revisionsLoading = signal(false);
   readonly selectedRevision = signal<number | null>(null);
   readonly restoreBusy = signal(false);
+  readonly publishedEndpoints = signal<PublishedEndpoint[]>([]);
+  readonly publishSlug = signal('');
+  readonly publishPinned = signal(false);
+  readonly publishRequireAuth = signal(true);
+  readonly publishBusy = signal(false);
+  readonly publishError = signal('');
+  readonly publishedToken = signal<string | null>(null);
+  readonly currentPublished = computed(
+    () => this.publishedEndpoints().find((ep) => ep.workflowId === this.diagram().id) ?? null,
+  );
+  readonly publishCurlSnippet = computed(() => {
+    const ep = this.currentPublished();
+    if (!ep) return '';
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3001';
+    const tokenHint = this.publishedToken() ?? (ep.requireAuth ? '<BEARER_TOKEN>' : '');
+    const authHeader = ep.requireAuth ? ` -H "Authorization: Bearer ${tokenHint}"` : '';
+    return `curl -X POST ${origin}/api/published/${ep.slug}/run -H "Content-Type: application/json"${authHeader} -d '{"input":"Привет"}'`;
+  });
 
   readonly tool = signal<Tool>('select');
   readonly shape = signal<NodeType>('agent');
@@ -1210,6 +1229,9 @@ export class AppComponent {
     this.resetSelection();
     this.revisions.set([]);
     this.selectedRevision.set(null);
+    this.publishedToken.set(null);
+    this.publishError.set('');
+    this.syncPublishForm();
     this.sidebarOpen.set(false);
     this.fit();
     this.notify(
@@ -1233,6 +1255,9 @@ export class AppComponent {
           this.revisions.set([]);
           this.selectedRevision.set(null);
         }
+        this.publishedToken.set(null);
+        this.publishError.set('');
+        this.syncPublishForm();
         this.fit();
         if (bundle.session && this.activeSession()) {
           await this.sessionStore.updateActiveSession({
@@ -1251,6 +1276,9 @@ export class AppComponent {
           this.revisions.set([]);
           this.selectedRevision.set(null);
         }
+        this.publishedToken.set(null);
+        this.publishError.set('');
+        this.syncPublishForm();
         this.fit();
         this.notify('Граф импортирован. Предыдущий черновик можно вернуть через отмену.');
       }
@@ -1636,13 +1664,17 @@ export class AppComponent {
   async refreshRuntime(): Promise<void> {
     await this.runStore.refreshRuntime();
     void this.sessionStore.refreshSessions();
+    void this.loadPublished();
     if (this.revision() > 0) void this.loadRevisions(this.diagram().id);
   }
 
   async saveGraph(): Promise<SavedWorkflow | undefined> {
     try {
       const saved = await this.runStore.saveWorkflow();
-      if (saved) void this.loadRevisions(saved.workflow.id);
+      if (saved) {
+        void this.loadRevisions(saved.workflow.id);
+        this.syncPublishForm();
+      }
       return saved;
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось сохранить граф.');
@@ -1654,9 +1686,13 @@ export class AppComponent {
     try {
       const current = id === this.diagram().id;
       await this.runStore.deleteWorkflow(id);
+      this.publishedEndpoints.update((all) => all.filter((ep) => ep.workflowId !== id));
       if (current) {
         this.revisions.set([]);
         this.selectedRevision.set(null);
+        this.publishedToken.set(null);
+        this.publishError.set('');
+        this.syncPublishForm();
       }
       this.notify(
         current ? 'Граф удалён из библиотеки. Черновик на холсте сохранён.' : 'Граф удалён из библиотеки.',
@@ -1679,6 +1715,9 @@ export class AppComponent {
     this.docStore.openSaved(saved);
     this.resetSelection();
     this.selectedRevision.set(null);
+    this.publishedToken.set(null);
+    this.publishError.set('');
+    this.syncPublishForm();
     this.sidebarOpen.set(false);
     this.fit();
     void this.loadRevisions(saved.workflow.id);
@@ -1738,6 +1777,112 @@ export class AppComponent {
       this.notify(error instanceof Error ? error.message : 'Не удалось восстановить версию графа.');
     } finally {
       this.restoreBusy.set(false);
+    }
+  }
+
+  async loadPublished(): Promise<void> {
+    try {
+      const list = await runtimeApi.published();
+      this.publishedEndpoints.set(list);
+      this.syncPublishForm();
+    } catch {
+      // Ignore transient load error when runtime is offline.
+    }
+  }
+
+  private syncPublishForm(): void {
+    const ep = this.currentPublished();
+    if (ep) {
+      this.publishSlug.set(ep.slug);
+      this.publishPinned.set(ep.pinnedRevision !== null);
+      this.publishRequireAuth.set(ep.requireAuth);
+      return;
+    }
+    this.publishSlug.set(this.defaultSlug(this.diagram().id));
+    this.publishPinned.set(false);
+    this.publishRequireAuth.set(true);
+  }
+
+  private defaultSlug(workflowId: string): string {
+    const clean = workflowId
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/^[^a-z0-9]+/, '');
+    return (clean.length >= 2 ? clean : `wf-${clean || 'api'}`).slice(0, 64);
+  }
+
+  checkedValue(event: Event): boolean {
+    return (event.target as HTMLInputElement).checked;
+  }
+
+  async publishCurrentWorkflow(rotateToken = false): Promise<void> {
+    const workflowId = this.diagram().id;
+    const slug = (this.currentPublished()?.slug || this.publishSlug()).trim().toLowerCase();
+    if (!slug) {
+      this.publishError.set('Укажите адрес API (slug).');
+      return;
+    }
+    this.publishBusy.set(true);
+    this.publishError.set('');
+    try {
+      const result = await runtimeApi.publishWorkflow(slug, {
+        workflowId,
+        pinnedRevision: this.publishPinned() ? this.revision() : null,
+        requireAuth: this.publishRequireAuth(),
+        rotateToken,
+      });
+      this.publishedEndpoints.update((all) => [
+        result.endpoint,
+        ...all.filter((ep) => ep.slug !== result.endpoint.slug),
+      ]);
+      if (result.token) {
+        this.publishedToken.set(result.token);
+      } else if (!result.endpoint.requireAuth) {
+        this.publishedToken.set(null);
+      }
+      this.syncPublishForm();
+      this.notify(
+        rotateToken
+          ? 'Выпущен новый Bearer-токен.'
+          : result.token
+            ? `Граф опубликован на /api/published/${result.endpoint.slug}/run.`
+            : 'Настройки публикации обновлены.',
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось опубликовать HTTP API.';
+      this.publishError.set(message);
+      this.notify(message);
+    } finally {
+      this.publishBusy.set(false);
+    }
+  }
+
+  async unpublishCurrentWorkflow(): Promise<void> {
+    const ep = this.currentPublished();
+    if (!ep) return;
+    this.publishBusy.set(true);
+    this.publishError.set('');
+    try {
+      await runtimeApi.unpublishWorkflow(ep.slug);
+      this.publishedEndpoints.update((all) => all.filter((item) => item.slug !== ep.slug));
+      this.publishedToken.set(null);
+      this.syncPublishForm();
+      this.notify(`Публикация /api/published/${ep.slug}/run снята.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось снять публикацию.';
+      this.publishError.set(message);
+      this.notify(message);
+    } finally {
+      this.publishBusy.set(false);
+    }
+  }
+
+  async copyText(value: string, label: string): Promise<void> {
+    try {
+      await navigator.clipboard?.writeText(value);
+      this.notify(`${label} скопирован в буфер обмена.`);
+    } catch {
+      this.notify(`Не удалось скопировать ${label.toLowerCase()}.`);
     }
   }
 

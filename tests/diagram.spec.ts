@@ -279,3 +279,44 @@ test('views workflow revision history diff and restores an earlier revision as a
   await expect(historyPanel).toContainText('v3');
   await expect(historyPanel).toContainText('откат с v1');
 });
+
+test('publishes saved workflow as local HTTP API with Bearer token and invokes it end-to-end', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Попробовать без модели', exact: true }).click();
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+
+  await page.locator('.canvas').click({ position: { x: 20, y: 20 } });
+  const publishPanel = page.getByLabel('Публикация HTTP API');
+  await expect(publishPanel).toBeVisible();
+
+  const slug = `starter-api-${Date.now()}`;
+  await publishPanel.getByRole('textbox', { name: 'Адрес API (slug)' }).fill(slug);
+  await publishPanel.getByRole('button', { name: 'Опубликовать API' }).click();
+
+  const tokenCode = publishPanel.locator('.publish-token-box code');
+  await expect(tokenCode).toBeVisible();
+  const token = (await tokenCode.textContent())?.trim() ?? '';
+  expect(token.startsWith('wl_')).toBe(true);
+  await expect(publishPanel.locator('.publish-snippet')).toContainText(`/api/published/${slug}/run`);
+
+  const unauthRes = await page.request.post(`/api/published/${slug}/run`, {
+    data: { input: 'Без авторизации' },
+  });
+  expect(unauthRes.status()).toBe(401);
+
+  const apiRes = await page.request.post(`/api/published/${slug}/run`, {
+    headers: { authorization: `Bearer ${token}` },
+    data: { input: 'Проверка E2E API' },
+  });
+  expect(apiRes.status()).toBe(200);
+  const body = (await apiRes.json()) as { status: string; output: string };
+  expect(body.status).toBe('completed');
+  expect(body.output).toContain('Проверка E2E API');
+
+  await publishPanel.getByRole('button', { name: 'Снять с публикации' }).click();
+  await expect(publishPanel.locator('.publish-snippet')).toHaveCount(0);
+});
