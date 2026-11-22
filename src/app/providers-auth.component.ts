@@ -1,4 +1,5 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
@@ -21,36 +22,6 @@ import { runtimeApi } from './runtime-client';
     `
       :host {
         display: block;
-      }
-      .providers-connect {
-        display: flex;
-        gap: 7px;
-        align-items: center;
-        padding: 8px 10px;
-        color: #c9ddb7;
-        font-size: 11px;
-        border: 1px solid #485d3b;
-        border-radius: 6px;
-        white-space: nowrap;
-      }
-      .providers-connect:hover {
-        background: #2c3925;
-      }
-      .providers-connect.has-connected {
-        color: #c6e991;
-        background: #22301d;
-      }
-      .providers-connect .icon {
-        width: 15px;
-        height: 15px;
-      }
-      .providers-badge {
-        padding: 1px 6px;
-        border-radius: 99px;
-        background: #334a28;
-        color: #d7f2a6;
-        font-size: 10px;
-        font-weight: 600;
       }
       .providers-dialog {
         width: 760px;
@@ -310,14 +281,6 @@ import { runtimeApi } from './runtime-client';
         color: #f0b5bd;
         font-size: 11px;
       }
-      @media (max-width: 1350px) {
-        .providers-connect > span:not(.providers-badge) {
-          display: none;
-        }
-        .providers-connect {
-          padding: 8px;
-        }
-      }
       @media (max-width: 680px) {
         .providers-layout {
           grid-template-columns: minmax(0, 1fr);
@@ -335,28 +298,9 @@ import { runtimeApi } from './runtime-client';
           padding: 12px 14px;
         }
       }
-      @media (max-width: 520px) {
-        .providers-connect {
-          padding: 6px;
-        }
-      }
     `,
   ],
   template: `
-    <button
-      class="providers-connect"
-      aria-label="Провайдеры и подписки"
-      [class.has-connected]="connectedCount() > 0"
-      title="Управление подписками OAuth и API-ключами провайдеров"
-      (click)="open()"
-    >
-      <svg class="icon"><use href="#i-settings" /></svg>
-      <span>Провайдеры</span>
-      @if (connectedCount() > 0) {
-        <span class="providers-badge">{{ connectedCount() }}</span>
-      }
-    </button>
-
     <dialog
       #dialog
       class="providers-dialog"
@@ -630,7 +574,9 @@ import { runtimeApi } from './runtime-client';
 })
 export class ProvidersAuthComponent {
   readonly providers = input.required<ProviderSummary[]>();
+  readonly initialProvider = input<string | undefined>(undefined);
   readonly changed = output<void>();
+  readonly closed = output<void>();
 
   readonly search = signal('');
   readonly filter = signal<'all' | 'oauth' | 'connected'>('all');
@@ -671,6 +617,7 @@ export class ProvidersAuthComponent {
   private alive = true;
 
   constructor() {
+    afterNextRender(() => void this.open(this.initialProvider()));
     this.destroyRef.onDestroy(() => {
       this.alive = false;
       clearTimeout(this.timer);
@@ -710,6 +657,7 @@ export class ProvidersAuthComponent {
     this.answer.set('');
     this.apiKeyDraft.set('');
     this.dialog().nativeElement.close();
+    this.closed.emit();
   }
 
   async selectProvider(providerId: string): Promise<void> {

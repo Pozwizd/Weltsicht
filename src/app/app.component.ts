@@ -99,7 +99,11 @@ export class AppComponent {
   private readonly sessionStore = inject(SessionStore);
   private readonly canvas = viewChild.required<ElementRef<HTMLElement>>('canvas');
   private readonly openaiAuth = viewChild.required(OpenAIAuthComponent);
-  private readonly providersAuth = viewChild.required(ProvidersAuthComponent);
+  readonly providersAuthOpen = signal(false);
+  readonly providersAuthInitial = signal<string | undefined>(undefined);
+  readonly connectedProvidersCount = computed(
+    () => this.providers().filter((item) => item.configured).length,
+  );
   private drag: {
     id: string;
     x: number;
@@ -1534,7 +1538,13 @@ export class AppComponent {
   }
 
   openProvidersAuth(providerId?: string): void {
-    void this.providersAuth().open(providerId);
+    this.providersAuthInitial.set(providerId);
+    this.providersAuthOpen.set(true);
+  }
+
+  closeProvidersAuth(): void {
+    this.providersAuthOpen.set(false);
+    this.providersAuthInitial.set(undefined);
   }
 
   nodeSummary(node: CanvasNode): string {

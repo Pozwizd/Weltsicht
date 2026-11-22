@@ -32,7 +32,19 @@
     </button>
     <div class="header-actions">
       <app-openai-auth [method]="openaiMethod()" (changed)="refreshRuntime()" />
-      <app-providers-auth [providers]="providers()" (changed)="refreshRuntime()" />
+      <button
+        class="providers-connect"
+        aria-label="Провайдеры и подписки"
+        [class.has-connected]="connectedProvidersCount() > 0"
+        title="Управление подписками OAuth и API-ключами провайдеров"
+        (click)="openProvidersAuth()"
+      >
+        <svg class="icon"><use href="#i-settings" /></svg>
+        <span>Провайдеры</span>
+        @if (connectedProvidersCount() > 0) {
+          <span class="providers-badge">{{ connectedProvidersCount() }}</span>
+        }
+      </button>
       <input
         #importInput
         hidden
@@ -1002,59 +1014,75 @@
                   <p class="run-placeholder">Загрузка панели проверки…</p>
                 }
               } @else if (runTab() === 'compare' && runState()) {
-                <app-run-comparison
-                  [current]="runState()!"
-                  [other]="comparisonRun()"
-                  [history]="runHistory()"
-                  (pick)="compareWith($event)"
-                />
+                @defer (when runTab() === 'compare' && runState()) {
+                  <app-run-comparison
+                    [current]="runState()!"
+                    [other]="comparisonRun()"
+                    [history]="runHistory()"
+                    (pick)="compareWith($event)"
+                  />
+                } @placeholder {
+                  <p class="run-placeholder">Загрузка сравнения…</p>
+                }
               } @else if (runTab() === 'session') {
-                <app-session-panel
-                  [sessions]="sessions()"
-                  [activeSession]="activeSession()"
-                  [snapshot]="sessionSnapshot()"
-                  [workflows]="library()"
-                  [extensions]="workspaceExtensions()"
-                  [workflowId]="diagram().id"
-                  [busy]="sessionBusy()"
-                  [error]="sessionError()"
-                  (selectSession)="selectSession($event)"
-                  (createSession)="createSession($event)"
-                  (updateSession)="updateSession($event)"
-                  (deleteSession)="deleteSession($event)"
-                  (steer)="steerSession($event)"
-                  (abort)="abortSession()"
-                  (reset)="resetSession($event)"
-                  (compact)="compactSession($event)"
-                  (decideTool)="decideSessionTool($event)"
-                  (openRun)="showRun($event)"
-                  (loadExtensions)="loadWorkspaceExtensions($event)"
-                  (clearExtensions)="clearWorkspaceExtensions()"
-                />
+                @defer (when runTab() === 'session') {
+                  <app-session-panel
+                    [sessions]="sessions()"
+                    [activeSession]="activeSession()"
+                    [snapshot]="sessionSnapshot()"
+                    [workflows]="library()"
+                    [extensions]="workspaceExtensions()"
+                    [workflowId]="diagram().id"
+                    [busy]="sessionBusy()"
+                    [error]="sessionError()"
+                    (selectSession)="selectSession($event)"
+                    (createSession)="createSession($event)"
+                    (updateSession)="updateSession($event)"
+                    (deleteSession)="deleteSession($event)"
+                    (steer)="steerSession($event)"
+                    (abort)="abortSession()"
+                    (reset)="resetSession($event)"
+                    (compact)="compactSession($event)"
+                    (decideTool)="decideSessionTool($event)"
+                    (openRun)="showRun($event)"
+                    (loadExtensions)="loadWorkspaceExtensions($event)"
+                    (clearExtensions)="clearWorkspaceExtensions()"
+                  />
+                } @placeholder {
+                  <p class="run-placeholder">Загрузка сессии…</p>
+                }
               } @else if (runTab() === 'tree') {
-                <app-session-tree
-                  [sessions]="sessions()"
-                  [activeSession]="activeSession()"
-                  [contextView]="sessionContext()"
-                  [busy]="sessionBusy()"
-                  [compareTargetId]="compareTargetId()"
-                  [comparison]="branchComparison()"
-                  [compareLoading]="compareLoading()"
-                  (selectSession)="selectSession($event)"
-                  (forkAt)="forkSession($event)"
-                  (compareWith)="compareSessions($event)"
-                />
+                @defer (when runTab() === 'tree') {
+                  <app-session-tree
+                    [sessions]="sessions()"
+                    [activeSession]="activeSession()"
+                    [contextView]="sessionContext()"
+                    [busy]="sessionBusy()"
+                    [compareTargetId]="compareTargetId()"
+                    [comparison]="branchComparison()"
+                    [compareLoading]="compareLoading()"
+                    (selectSession)="selectSession($event)"
+                    (forkAt)="forkSession($event)"
+                    (compareWith)="compareSessions($event)"
+                  />
+                } @placeholder {
+                  <p class="run-placeholder">Загрузка дерева веток…</p>
+                }
               } @else if (runTab() === 'context') {
-                <app-context-xray
-                  [session]="activeSession()"
-                  [contextView]="sessionContext()"
-                  [workflows]="library()"
-                  [busy]="sessionBusy()"
-                  (editContext)="editSessionContext($event)"
-                  (compact)="compactSession($event)"
-                  (forkAt)="forkSession($event)"
-                  (refresh)="refreshSessionContext()"
-                />
+                @defer (when runTab() === 'context') {
+                  <app-context-xray
+                    [session]="activeSession()"
+                    [contextView]="sessionContext()"
+                    [workflows]="library()"
+                    [busy]="sessionBusy()"
+                    (editContext)="editSessionContext($event)"
+                    (compact)="compactSession($event)"
+                    (forkAt)="forkSession($event)"
+                    (refresh)="refreshSessionContext()"
+                  />
+                } @placeholder {
+                  <p class="run-placeholder">Загрузка инспектора контекста…</p>
+                }
               } @else if (runTab() === 'result') {
                 @if (runState(); as run) {
                   <div class="result-output">
@@ -1103,12 +1131,16 @@
                   </div>
                   <div class="step-detail">
                     @if (currentStep(); as step) {
-                      <app-run-step
-                        [step]="step"
-                        [run]="runState()!"
-                        [canReplay]="canReplayStep(step.nodeId)"
-                        (replay)="replayStep($event)"
-                      />
+                      @defer (when runnerOpen()) {
+                        <app-run-step
+                          [step]="step"
+                          [run]="runState()!"
+                          [canReplay]="canReplayStep(step.nodeId)"
+                          (replay)="replayStep($event)"
+                        />
+                      } @placeholder {
+                        <p class="run-placeholder">Загрузка деталей шага…</p>
+                      }
                     } @else {
                       <div class="trace-empty">
                         <svg class="icon"><use href="#i-flow" /></svg>
@@ -1723,13 +1755,15 @@
     </button>
   </div>
 }
-@if (canvasMenu(); as menu) {
-  <app-canvas-menu
-    [menu]="menu"
-    (action)="menuAction($event)"
-    (choose)="createFromMenu($event)"
-    (dismissed)="closeCanvasMenu($event)"
-  />
+@defer (when canvasMenu()) {
+  @if (canvasMenu(); as menu) {
+    <app-canvas-menu
+      [menu]="menu"
+      (action)="menuAction($event)"
+      (choose)="createFromMenu($event)"
+      (dismissed)="closeCanvasMenu($event)"
+    />
+  }
 }
 @if (pendingAction()) {
   <div class="modal-backdrop" (click)="pendingAction.set(null)">
@@ -1799,4 +1833,14 @@
       </div>
     </section>
   </div>
+}
+@defer (when providersAuthOpen()) {
+  @if (providersAuthOpen()) {
+    <app-providers-auth
+      [providers]="providers()"
+      [initialProvider]="providersAuthInitial()"
+      (changed)="refreshRuntime()"
+      (closed)="closeProvidersAuth()"
+    />
+  }
 }

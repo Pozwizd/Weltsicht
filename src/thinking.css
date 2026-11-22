@@ -2554,6 +2554,49 @@ app-run-comparison {
   white-space: pre-wrap;
   word-break: break-all;
 }
+.providers-connect {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 8px 10px;
+  color: #c9ddb7;
+  font-size: 11px;
+  border: 1px solid #485d3b;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.providers-connect:hover {
+  background: #2c3925;
+}
+.providers-connect.has-connected {
+  color: #c6e991;
+  background: #22301d;
+}
+.providers-connect .icon {
+  width: 15px;
+  height: 15px;
+}
+.providers-badge {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: #334a28;
+  color: #d7f2a6;
+  font-size: 10px;
+  font-weight: 600;
+}
+@media (max-width: 1350px) {
+  .providers-connect > span:not(.providers-badge) {
+    display: none;
+  }
+  .providers-connect {
+    padding: 8px;
+  }
+}
+@media (max-width: 520px) {
+  .providers-connect {
+    padding: 6px;
+  }
+}
 @media (max-width: 600px) {
   .session-create-row,
   .session-settings-grid,
