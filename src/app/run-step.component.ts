@@ -10,7 +10,7 @@ import type { RunState, RunStep } from './diagram.model';
     <div class="step-heading">
       <strong>{{ step().label }}</strong
       ><span
-        >{{ duration()
+        >{{ step().iteration ? 'Итерация #' + step().iteration + ' · ' : '' }}{{ duration()
         }}{{ step().usage?.totalTokens ? ' · ' + step().usage!.totalTokens + ' ток.' : '' }}</span
       >
     </div>

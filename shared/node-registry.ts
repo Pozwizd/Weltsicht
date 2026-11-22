@@ -8,6 +8,7 @@ export type ConfigField = {
   label: string;
   editor: 'text' | 'textarea' | 'number' | 'select';
   required?: boolean;
+  min?: number;
   max?: number;
   options?: { value: string; label: string }[];
 };
@@ -168,6 +169,14 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         required: true,
         max: 2000,
       },
+      {
+        key: 'maxIterations',
+        name: 'Макс. итераций цикла',
+        label: 'Максимум итераций цикла',
+        editor: 'number',
+        min: 1,
+        max: 10,
+      },
     ],
   },
   {
@@ -249,6 +258,14 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         label: 'Срок подтверждения',
         editor: 'number',
         max: 86400,
+      },
+      {
+        key: 'maxIterations',
+        name: 'Макс. итераций цикла',
+        label: 'Максимум итераций цикла',
+        editor: 'number',
+        min: 1,
+        max: 10,
       },
     ],
   },

@@ -179,7 +179,11 @@
           </div>
           <p class="library-hint">Добавляйте узлы и связывайте их выходы со следующим шагом.</p>
         } @else if (tab() === 'templates') {
-          <div class="section-label">ГОТОВЫЕ СТРУКТУРЫ<span>05</span></div>
+          <div class="section-label">ГОТОВЫЕ СТРУКТУРЫ<span>06</span></div>
+          <button class="template-card" (click)="requestDiagram('verify_fix')">
+            <span class="template-tag">5 узлов · цикл</span><strong>Код → Проверка → Правка (цикл)</strong
+            ><small>Исполнитель и ревьюер повторяют правки до PASS или лимита итераций</small>
+          </button>
           <button class="template-card" (click)="requestDiagram('perspectives')">
             <span class="template-tag">5 узлов · без модели</span
             ><strong>Две точки зрения → общий вывод</strong
@@ -457,6 +461,7 @@
                 <g
                   class="link-group"
                   [class.selected]="selectedLink()?.id === link.id"
+                  [class.loop-link]="link.loop"
                   role="button"
                   tabindex="0"
                   [attr.aria-label]="'Связь: ' + (link.label || 'основной выход')"
@@ -1082,7 +1087,10 @@
                         }}</span
                         ><span
                           ><strong>{{ step.label }}</strong
-                          ><small>{{ statusLabel(step.status) }}</small></span
+                          ><small
+                            >{{ statusLabel(step.status)
+                            }}{{ step.iteration ? ' · #' + step.iteration : '' }}</small
+                          ></span
                         >
                       </button>
                     } @empty {
@@ -1225,7 +1233,7 @@
                   <input
                     type="number"
                     [attr.aria-label]="field.label"
-                    min="0"
+                    [min]="field.min ?? 0"
                     [max]="field.max ?? 86400"
                     [value]="node.config[field.key]"
                     (change)="setConfig(field.key, $event)"
@@ -1423,6 +1431,11 @@
               (change)="updateLink({ label: textValue($event) })"
           /></label>
           <p class="config-hint">{{ linkPortNames(link) }}</p>
+          @if (link.loop) {
+            <p class="config-hint">
+              Обратная связь цикла · лимит итераций настраивается в узле решения/подтверждения.
+            </p>
+          }
           @if (sourceIsCondition()) {
             <label class="field"
               >Выход решения<select aria-label="Ветка связи" (change)="changeOutput($event)">

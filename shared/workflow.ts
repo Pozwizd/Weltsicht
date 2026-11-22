@@ -30,6 +30,7 @@ export type NodeConfig = {
   operator: 'contains' | 'equals';
   value: string;
   seconds: number;
+  maxIterations: number;
   tools: string[];
 };
 export type CanvasNode = {
@@ -53,9 +54,10 @@ export type CanvasLink = {
   dashed: boolean;
   output: 'default' | 'true' | 'false';
   targetPort: string;
+  loop?: boolean;
 };
 export type Diagram = { version: 3; id: string; title: string; nodes: CanvasNode[]; links: CanvasLink[] };
-export type TemplateKind = 'research' | 'decision' | 'starter' | 'perspectives' | 'compaction';
+export type TemplateKind = 'research' | 'decision' | 'starter' | 'perspectives' | 'compaction' | 'verify_fix';
 export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted';
 export type StepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted' | 'skipped';
 export type Artifact = {
@@ -186,6 +188,7 @@ export type RunStep = {
   editedByHuman?: boolean;
   toolCalls?: ToolCallTrace[];
   entryId?: number;
+  iteration?: number;
 };
 export type RunState = {
   id: string;
@@ -304,6 +307,7 @@ export function defaultConfig(): NodeConfig {
     operator: 'contains',
     value: '',
     seconds: 5,
+    maxIterations: 3,
     tools: [],
   };
 }
@@ -427,6 +431,35 @@ export function templateDiagram(type: TemplateKind): Diagram {
       makeLink(workflow.nodes[2].id, workflow.nodes[3].id, 'default', 'items'),
       makeLink(workflow.nodes[3].id, workflow.nodes[4].id),
     ];
+  } else if (type === 'verify_fix') {
+    workflow.title = 'Код → Проверка → Правка (цикл)';
+    const taskNode = makeNode('input', 80, 240, 'Задача');
+    const impl = makeNode('agent', 380, 240, 'Исполнитель');
+    impl.config.sessionMode = 'shared';
+    impl.config.instructions =
+      'Реализуй задачу или исправь замечания предыдущей проверки. Кратко перечисли изменения.';
+    impl.config.prompt = 'Задача: {{input}}\n\nКонтекст и замечания:\n{{previous}}';
+    const review = makeNode('agent', 680, 240, 'Ревьюер / Тесты');
+    review.color = 'blue';
+    review.config.sessionMode = 'shared';
+    review.config.instructions =
+      'Проверь решение. Если всё готово — начни ответ со слова PASS. Если нужны правки — напиши FAIL и список замечаний.';
+    review.config.prompt = 'Исходная задача: {{input}}\n\nРезультат на проверку:\n{{previous}}';
+    const cond = makeNode('condition', 980, 240, 'Проверка пройдена?');
+    cond.config.source = 'previous';
+    cond.config.operator = 'contains';
+    cond.config.value = 'PASS';
+    cond.config.maxIterations = 3;
+    const out = makeNode('output', 1300, 140, 'Готовый результат');
+    out.config.text = '{{previous}}';
+    workflow.nodes = [taskNode, impl, review, cond, out];
+    workflow.links = [
+      makeLink(taskNode.id, impl.id),
+      makeLink(impl.id, review.id),
+      makeLink(review.id, cond.id),
+      makeLink(cond.id, out.id, 'true'),
+      { ...makeLink(cond.id, impl.id, 'false'), loop: true, dashed: true, label: 'Нет · повтор' },
+    ];
   } else {
     workflow.title = 'Разбор по условию';
     workflow.nodes = [
@@ -493,6 +526,12 @@ export function parseDiagram(value: unknown): Diagram {
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 86400)
           throw new Error('Длительность должна быть от 0 до 86400 секунд.');
         config.seconds = value;
+      } else if (key === 'maxIterations') {
+        if (rawConfig['maxIterations'] !== undefined) {
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 10)
+            throw new Error('Лимит итераций цикла должен быть целым числом от 1 до 10.');
+          config.maxIterations = value;
+        }
       } else if (key === 'tools') {
         if (rawConfig['tools'] === undefined) {
           config.tools = [];
@@ -548,7 +587,8 @@ export function parseDiagram(value: unknown): Diagram {
       from === to ||
       !['default', 'true', 'false'].includes(String(link['output'])) ||
       !['curve', 'straight'].includes(String(link['style'])) ||
-      typeof link['dashed'] !== 'boolean'
+      typeof link['dashed'] !== 'boolean' ||
+      (link['loop'] !== undefined && typeof link['loop'] !== 'boolean')
     )
       throw new Error('Некорректная связь графа.');
     linkIds.add(linkId);
@@ -563,6 +603,7 @@ export function parseDiagram(value: unknown): Diagram {
       targetPort: legacy
         ? defaultInputPort(nodes.find((node) => node.id === to)!.type)
         : id(link['targetPort']),
+      ...(link['loop'] ? { loop: true } : {}),
     };
   });
   return { version: 3, id: id(data['id']), title: text(data['title'], 120), nodes, links };
@@ -580,19 +621,43 @@ export function connectionIssue(graph: Diagram, link: CanvasLink): string | null
   const others = graph.links.filter(
     (item) => item.id !== link.id && item.to === link.to && item.targetPort === link.targetPort,
   );
-  if (!input.multiple && others.length) return 'Для нескольких ветвей добавьте узел «Сбор результатов».';
+  const otherForward = others.filter((item) => !item.loop);
+  const otherLoops = others.filter((item) => item.loop);
   if (others.some((item) => item.from === link.from && item.output === link.output))
     return 'Эти порты уже соединены.';
-  const visited = new Set<string>();
-  const reachesSource = (nodeId: string): boolean => {
-    if (nodeId === source.id) return true;
-    if (visited.has(nodeId)) return false;
-    visited.add(nodeId);
-    return graph.links
-      .filter((item) => item.id !== link.id && item.from === nodeId)
-      .some((item) => reachesSource(item.to));
+
+  const reachesForward = (startId: string, goalId: string): boolean => {
+    const visited = new Set<string>();
+    const stack = [startId];
+    while (stack.length) {
+      const nodeId = stack.pop()!;
+      if (nodeId === goalId) return true;
+      if (visited.has(nodeId)) continue;
+      visited.add(nodeId);
+      for (const item of graph.links) {
+        if (!item.loop && item.id !== link.id && item.from === nodeId) stack.push(item.to);
+      }
+    }
+    return false;
   };
-  if (reachesSource(target.id)) return 'Связь создаёт цикл. Используйте последовательный граф.';
+
+  if (link.loop) {
+    if (!isBranchNode(source.type))
+      return 'Обратная связь цикла разрешена только от узла «Решение» или «Подтверждение».';
+    if (target.type === 'input' || target.type === 'output')
+      return 'Обратная связь цикла не может вести в «Задача» или «Результат».';
+    if (!reachesForward(target.id, source.id))
+      return 'Обратная связь цикла должна вести к предшествующему узлу на пути к этому решению.';
+    if (graph.links.some((item) => item.id !== link.id && item.from === link.from && item.loop))
+      return 'У одного узла решения допускается только одна обратная связь цикла.';
+    if (otherLoops.length) return 'В один узел допускается только одна обратная связь цикла.';
+    return null;
+  }
+
+  if (!input.multiple && otherForward.length)
+    return 'Для нескольких ветвей добавьте узел «Сбор результатов».';
+  if (reachesForward(target.id, source.id))
+    return 'Связь создаёт цикл. Для возврата используйте ветку «Решение» или «Подтверждение».';
   return null;
 }
 
@@ -625,9 +690,18 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
         add(node.id, 'Проверьте поле «' + field.name + '».');
       if (
         field.editor === 'number' &&
-        (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > (field.max ?? 86400))
+        (typeof value !== 'number' ||
+          !Number.isFinite(value) ||
+          value < (field.min ?? 0) ||
+          value > (field.max ?? 86400) ||
+          (field.key === 'maxIterations' && !Number.isInteger(value)))
       )
-        add(node.id, 'Некорректная длительность.');
+        add(
+          node.id,
+          field.key === 'maxIterations'
+            ? 'Лимит итераций цикла должен быть от 1 до 10.'
+            : 'Некорректная длительность.',
+        );
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
         add(node.id, 'Слишком длинное значение «' + field.name + '».');
     }

@@ -914,6 +914,15 @@ kbd {
   stroke: var(--accent);
   stroke-width: 2.3;
 }
+.link-group.loop-link .link {
+  stroke: #e7c381;
+}
+.link-group.loop-link:hover .link {
+  stroke: #f3d79e;
+}
+.link-group.loop-link.selected .link {
+  stroke: var(--accent);
+}
 #arrow path {
   fill: none;
   stroke: var(--connector);

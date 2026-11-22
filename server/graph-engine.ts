@@ -15,7 +15,12 @@ import type { RunDoc, ThinkingNode } from './runtime.js';
 
 type Values = { input: string; previous: string; context: string };
 type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact | null };
-type Ledger = { edges: Record<string, EdgeValue>; done: string[]; count: number };
+type Ledger = {
+  edges: Record<string, EdgeValue>;
+  done: string[];
+  count: number;
+  iterations: Record<string, number>;
+};
 type Input = {
   graph: Diagram;
   input: string;
@@ -37,21 +42,93 @@ type Phase =
   | (Ledger & { phase: 'result'; children: ChildWait[] })
   | (Ledger & { phase: 'human'; nodeId: string; stepId: string; inputs: Artifact[]; values: Values });
 
+function loopBodyNodes(graph: Diagram, loopLink: Diagram['links'][number]): Set<string> {
+  const forwardFromTarget = new Set<string>();
+  const stackF = [loopLink.to];
+  while (stackF.length) {
+    const id = stackF.pop()!;
+    if (forwardFromTarget.has(id)) continue;
+    forwardFromTarget.add(id);
+    for (const link of graph.links) if (!link.loop && link.from === id) stackF.push(link.to);
+  }
+  const backwardFromSource = new Set<string>();
+  const stackB = [loopLink.from];
+  while (stackB.length) {
+    const id = stackB.pop()!;
+    if (backwardFromSource.has(id)) continue;
+    backwardFromSource.add(id);
+    for (const link of graph.links) if (!link.loop && link.to === id) stackB.push(link.from);
+  }
+  const body = new Set<string>();
+  for (const id of forwardFromTarget) if (backwardFromSource.has(id)) body.add(id);
+  return body;
+}
+
+function allLoopBodyNodes(graph: Diagram): Set<string> {
+  const all = new Set<string>();
+  for (const link of graph.links) {
+    if (!link.loop) continue;
+    for (const id of loopBodyNodes(graph, link)) all.add(id);
+  }
+  return all;
+}
+
 function route(
   graph: Diagram,
   ledger: Ledger,
   nodeId: string,
   branch: string,
   artifact: Artifact | null,
-): Ledger {
+): { ledger: Ledger; limitExceeded?: string } {
   const edges = { ...ledger.edges };
+  const iterations = { ...(ledger.iterations ?? {}) };
+  for (const link of graph.links) {
+    if (link.loop && link.to === nodeId && edges[link.id]?.status === 'active') {
+      edges[link.id] = { status: 'pending', artifact: null };
+    }
+  }
+  const loopEdge = artifact
+    ? graph.links.find((edge) => edge.from === nodeId && edge.output === branch && edge.loop)
+    : undefined;
+  if (loopEdge) {
+    const node = graph.nodes.find((item) => item.id === nodeId);
+    const limit = Math.max(1, Math.min(10, Math.floor(node?.config.maxIterations ?? 3)));
+    const used = iterations[nodeId] ?? 0;
+    if (used + 1 >= limit) {
+      return {
+        ledger: { ...ledger, edges, iterations },
+        limitExceeded: `Достигнут лимит итераций цикла (${limit}) в узле «${node?.label ?? nodeId}».`,
+      };
+    }
+    const body = loopBodyNodes(graph, loopEdge);
+    iterations[nodeId] = used + 1;
+    for (const edge of graph.links) {
+      if (!edge.loop && body.has(edge.from)) {
+        edges[edge.id] = { status: 'pending', artifact: null };
+      } else if (edge.loop && body.has(edge.from) && edge.id !== loopEdge.id) {
+        edges[edge.id] = { status: 'pending', artifact: null };
+        delete iterations[edge.from];
+      }
+    }
+    edges[loopEdge.id] = { status: 'active', artifact };
+    return {
+      ledger: {
+        edges,
+        done: ledger.done.filter((id) => !body.has(id)),
+        count: ledger.count + 1,
+        iterations,
+      },
+    };
+  }
   for (const link of graph.links.filter((edge) => edge.from === nodeId)) {
     edges[link.id] =
       artifact && link.output === branch
         ? { status: 'active', artifact }
         : { status: 'skipped', artifact: null };
   }
-  return { edges, done: [...ledger.done, nodeId], count: ledger.count + 1 };
+  return {
+    ledger: { edges, done: [...ledger.done, nodeId], count: ledger.count + 1, iterations },
+  };
 }
 function artifactFor(node: CanvasNode, output: string, context: string, inputs: Artifact[]): Artifact {
   if (output.length > 100000 || context.length > 100000)
@@ -73,7 +150,14 @@ function valuesFor(input: string, inputs: Artifact[]): Values {
     context: [...new Set(inputs.map((item) => item.context).filter(Boolean))].join('\n\n'),
   };
 }
-function stepFor(node: CanvasNode, stepId: string, values: Values, inputs: Artifact[], now: number): RunStep {
+function stepFor(
+  node: CanvasNode,
+  stepId: string,
+  values: Values,
+  inputs: Artifact[],
+  now: number,
+  iteration?: number,
+): RunStep {
   return {
     id: stepId,
     nodeId: node.id,
@@ -95,6 +179,7 @@ function stepFor(node: CanvasNode, stepId: string, values: Values, inputs: Artif
     finishedAt: 0,
     inputs,
     snapshot: structuredClone(node),
+    ...(iteration ? { iteration } : {}),
   };
 }
 
@@ -164,7 +249,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
   };
   return defineTask<Input, Phase, string>({
     name: 'weltsicht.graph-with-ports',
-    version: 3,
+    version: 4,
     migrate: (rawInput, rawCheckpoint, fromVersion) => {
       const checkpoint = rawCheckpoint as Record<string, unknown>;
       if (fromVersion === 1 && checkpoint['phase'] === 'result' && !('children' in checkpoint)) {
@@ -174,6 +259,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             edges: checkpoint['edges'] as Record<string, EdgeValue>,
             done: checkpoint['done'] as string[],
             count: checkpoint['count'] as number,
+            iterations: {},
             phase: 'result',
             children: [
               {
@@ -185,7 +271,13 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
           },
         };
       }
-      return { input: rawInput as Input, checkpoint: rawCheckpoint as Phase };
+      return {
+        input: rawInput as Input,
+        checkpoint: {
+          ...checkpoint,
+          iterations: (checkpoint['iterations'] as Record<string, number> | undefined) ?? {},
+        } as Phase,
+      };
     },
     initial: ({ graph, reused }) => {
       let ledger: Ledger = {
@@ -194,9 +286,10 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
         ),
         done: [],
         count: 0,
+        iterations: {},
       };
       for (const step of reused)
-        ledger = route(graph, ledger, step.nodeId, step.branch, step.artifact ?? null);
+        ledger = route(graph, ledger, step.nodeId, step.branch, step.artifact ?? null).ledger;
       return { phase: 'dispatch', ...ledger };
     },
     phases: {
@@ -207,20 +300,36 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             edges: structuredClone(task.state.checkpoint.edges),
             done: [...task.state.checkpoint.done],
             count: task.state.checkpoint.count,
+            iterations: { ...(task.state.checkpoint.iterations ?? {}) },
           };
           const graph = task.input.graph;
-          const inputsFor = (nodeId: string) =>
-            graph.links
-              .filter((link) => link.to === nodeId)
-              .flatMap((link) => (ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : []));
-          while (ledger.done.length < graph.nodes.length) {
-            const ready = graph.nodes.filter(
-              (candidate) =>
-                !ledger.done.includes(candidate.id) &&
-                graph.links
-                  .filter((link) => link.to === candidate.id)
-                  .every((link) => ledger.edges[link.id].status !== 'pending'),
+          const loopNodes = allLoopBodyNodes(graph);
+          const nextIteration = (nodeId: string) =>
+            loopNodes.has(nodeId) ? run.steps.filter((item) => item.nodeId === nodeId).length + 1 : undefined;
+          const inputsFor = (nodeId: string) => {
+            const activeLoops = graph.links.filter(
+              (link) => link.loop && link.to === nodeId && ledger.edges[link.id]?.status === 'active',
             );
+            if (activeLoops.length) {
+              return activeLoops.flatMap((link) =>
+                ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : [],
+              );
+            }
+            return graph.links
+              .filter((link) => !link.loop && link.to === nodeId)
+              .flatMap((link) => (ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : []));
+          };
+          while (ledger.done.length < graph.nodes.length) {
+            const ready = graph.nodes.filter((candidate) => {
+              if (ledger.done.includes(candidate.id)) return false;
+              const hasActiveLoop = graph.links.some(
+                (link) => link.loop && link.to === candidate.id && ledger.edges[link.id]?.status === 'active',
+              );
+              if (hasActiveLoop) return true;
+              return graph.links
+                .filter((link) => !link.loop && link.to === candidate.id)
+                .every((link) => ledger.edges[link.id].status !== 'pending');
+            });
             if (!ready.length) {
               run.status = 'failed';
               run.error = 'Невозможно разрешить зависимости графа.';
@@ -238,16 +347,25 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               const inputs = inputsFor(nextFast.id);
               const values = valuesFor(task.input.input, inputs);
               if (nextFast.type !== 'input' && !inputs.length) {
-                const step = stepFor(nextFast, crypto.randomUUID(), values, [], runtime.now());
+                const step = stepFor(
+                  nextFast,
+                  crypto.randomUUID(),
+                  values,
+                  [],
+                  runtime.now(),
+                  nextIteration(nextFast.id),
+                );
                 step.status = 'skipped';
                 step.finishedAt = runtime.now();
                 run.steps.push(step);
-                ledger = route(graph, ledger, nextFast.id, '', null);
+                ledger = route(graph, ledger, nextFast.id, '', null).ledger;
                 continue;
               }
               if (ledger.count >= 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
               const stepId = crypto.randomUUID();
-              run.steps.push(stepFor(nextFast, stepId, values, inputs, runtime.now()));
+              run.steps.push(
+                stepFor(nextFast, stepId, values, inputs, runtime.now(), nextIteration(nextFast.id)),
+              );
               let output = values.previous;
               let context = values.context;
               let branch = 'default';
@@ -281,7 +399,17 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               }
               const artifact = artifactFor(nextFast, output, context, inputs);
               complete(run, stepId, artifact, branch, runtime.now());
-              ledger = route(graph, ledger, nextFast.id, branch, artifact);
+              const routed = route(graph, ledger, nextFast.id, branch, artifact);
+              if (routed.limitExceeded) {
+                const usage = sumRunUsage(run.steps);
+                if (usage) run.usage = usage;
+                run.status = 'failed';
+                run.error = routed.limitExceeded;
+                run.finishedAt = runtime.now();
+                run.pending = null;
+                return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
+              }
+              ledger = routed.ledger;
               // Keep the transaction short and put the resolved edges on the same commit as the step result.
               return { status: 'running', checkpoint: { phase: 'dispatch', ...ledger } };
             }
@@ -315,7 +443,9 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
                   },
                   { ownership: { kind: 'task', taskId: task.id } },
                 );
-                run.steps.push(stepFor(node, String(child), values, inputs, runtime.now()));
+                run.steps.push(
+                  stepFor(node, String(child), values, inputs, runtime.now(), nextIteration(node.id)),
+                );
                 children.push({ child, nodeId: node.id, inputs });
               }
               return {
@@ -330,7 +460,9 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             const inputs = inputsFor(humanNode.id);
             const values = valuesFor(task.input.input, inputs);
             const stepId = crypto.randomUUID();
-            run.steps.push(stepFor(humanNode, stepId, values, inputs, runtime.now()));
+            run.steps.push(
+              stepFor(humanNode, stepId, values, inputs, runtime.now(), nextIteration(humanNode.id)),
+            );
             run.status = 'waiting';
             run.pending = {
               id: crypto.randomUUID(),
@@ -352,7 +484,9 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
           run.output = graph.nodes
             .filter((node) => node.type === 'output')
             .flatMap((node) => {
-              const step = run.steps.find((item) => item.nodeId === node.id && item.status === 'completed');
+              const step = run.steps
+                .filter((item) => item.nodeId === node.id && item.status === 'completed')
+                .at(-1);
               return step?.output ? [step.output] : [];
             })
             .join('\n\n');
@@ -376,6 +510,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             edges: structuredClone(state.edges),
             done: [...state.done],
             count: state.count,
+            iterations: { ...(state.iterations ?? {}) },
           };
           let failureError = '';
           let abortedError = '';
@@ -424,7 +559,9 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               outcome.result.toolCalls,
               outcome.result.entryId,
             );
-            ledger = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact);
+            const routed = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact);
+            if (routed.limitExceeded) failureError ||= routed.limitExceeded;
+            ledger = routed.ledger;
           }
           const usage = sumRunUsage(run.steps);
           if (usage) run.usage = usage;
@@ -496,10 +633,19 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             complete(run, state.stepId, artifact, answer, runtime.now());
             if (edited) run.steps.find((item) => item.id === state.stepId)!.editedByHuman = true;
             run.pending = null;
+            const routed = route(task.input.graph, state, node.id, answer, artifact);
+            if (routed.limitExceeded) {
+              const usage = sumRunUsage(run.steps);
+              if (usage) run.usage = usage;
+              run.status = 'failed';
+              run.error = routed.limitExceeded;
+              run.finishedAt = runtime.now();
+              return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
+            }
             run.status = 'running';
             return {
               status: 'running',
-              checkpoint: { phase: 'dispatch', ...route(task.input.graph, state, node.id, answer, artifact) },
+              checkpoint: { phase: 'dispatch', ...routed.ledger },
             };
           }, ctx);
         } finally {
@@ -534,6 +680,7 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
   )
     throw new Error('Выбранный шаг отсутствует в снимке запуска или текущем графе.');
   const previous = source.graph;
+  const loopDirty = new Set([...allLoopBodyNodes(graph), ...allLoopBodyNodes(previous)]);
   const signature = (node: CanvasNode, diagram: Diagram) =>
     JSON.stringify({
       type: node.type,
@@ -542,15 +689,24 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
       config: node.config,
       incoming: diagram.links
         .filter((link) => link.to === node.id)
-        .map(({ id, from, output, targetPort }) => ({ id, from, output, targetPort }))
+        .map(({ id, from, output, targetPort, loop }) => ({
+          id,
+          from,
+          output,
+          targetPort,
+          loop: Boolean(loop),
+        }))
         .sort((a, b) => a.id.localeCompare(b.id)),
     });
   const dirty = new Set([restartNodeId]);
   for (const node of graph.nodes) {
     const before = previous.nodes.find((item) => item.id === node.id);
-    const step = source.steps.find((item) => item.nodeId === node.id);
+    const matchingSteps = source.steps.filter((item) => item.nodeId === node.id);
+    const step = matchingSteps[0];
     if (
       node.type === 'approval' ||
+      loopDirty.has(node.id) ||
+      matchingSteps.length > 1 ||
       !before ||
       signature(node, graph) !== signature(before, previous) ||
       !step ||
@@ -563,7 +719,7 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
   while (changed) {
     changed = false;
     for (const edge of graph.links)
-      if (dirty.has(edge.from) && !dirty.has(edge.to)) {
+      if (!edge.loop && dirty.has(edge.from) && !dirty.has(edge.to)) {
         dirty.add(edge.to);
         changed = true;
       }

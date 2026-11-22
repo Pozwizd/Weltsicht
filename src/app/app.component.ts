@@ -319,7 +319,7 @@ export class AppComponent {
     this.links().flatMap((link) => {
       const from = this.nodes().find((n) => n.id === link.from);
       const to = this.nodes().find((n) => n.id === link.to);
-      return from && to ? [{ ...link, ...edge(from, to, link.style, link.output) }] : [];
+      return from && to ? [{ ...link, ...edge(from, to, link.style, link.output, Boolean(link.loop)) }] : [];
     }),
   );
 
@@ -1004,18 +1004,31 @@ export class AppComponent {
       return;
     }
     const target = this.nodes().find((node) => node.id === id)!;
+    const source = this.nodes().find((node) => node.id === from);
     if (this.links().length >= 600) {
       this.notify('В графе уже 600 связей.');
       return;
     }
     const link = makeLink(from, id, this.linkOutput(), defaultInputPort(target.type));
     const issue = connectionIssue(this.diagram(), link);
+    let finalLink = link;
     if (issue) {
-      this.notify(issue);
-      return;
+      const loopCandidate: CanvasLink = {
+        ...link,
+        loop: true,
+        dashed: true,
+        label: link.label ? `${link.label} · повтор` : 'Повтор',
+      };
+      if (source && isBranchNode(source.type) && !connectionIssue(this.diagram(), loopCandidate)) {
+        finalLink = loopCandidate;
+        this.notify('Создана обратная связь цикла (с ограничением итераций).');
+      } else {
+        this.notify(issue);
+        return;
+      }
     }
-    this.docStore.commit({ ...this.diagram(), links: [...this.links(), link] });
-    this.selection.set({ type: 'link', id: link.id });
+    this.docStore.commit({ ...this.diagram(), links: [...this.links(), finalLink] });
+    this.selection.set({ type: 'link', id: finalLink.id });
     this.linkFrom.set(null);
   }
 
@@ -1413,7 +1426,9 @@ export class AppComponent {
   }
 
   showNodeResult(id: string): void {
-    const step = this.runState()?.steps.find((item) => item.nodeId === id);
+    const step = this.runState()
+      ?.steps.filter((item) => item.nodeId === id)
+      .at(-1);
     if (!step) {
       this.notify('В выбранном запуске ещё нет результата этого шага.');
       return;
@@ -1534,7 +1549,9 @@ export class AppComponent {
           [field]:
             field === 'seconds'
               ? Math.max(0, Math.min(86400, this.numberValue(event)))
-              : this.textValue(event),
+              : field === 'maxIterations'
+                ? Math.max(1, Math.min(10, Math.round(this.numberValue(event)) || 1))
+                : this.textValue(event),
         },
       });
   }

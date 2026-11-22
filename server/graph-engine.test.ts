@@ -6,7 +6,9 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
 import {
+  connectionIssue,
   emptyDiagram,
+  layoutDiagram,
   makeLink,
   makeNode,
   parseDiagram,
@@ -76,7 +78,7 @@ async function settled(runtime: Awaited<ReturnType<typeof openRuntime>>, run: Ru
 async function waiting(runtime: Awaited<ReturnType<typeof openRuntime>>, id: string) {
   for (let attempt = 0; attempt < 300; attempt++) {
     const run = await runtime.run(id);
-    if (run.status === 'waiting' && run.pending) return run;
+    if (run.status === 'waiting' && run.pending && !run.pending.answer) return run;
     if (run.status === 'failed') throw new Error(run.error);
     await new Promise((r) => setTimeout(r, 10));
   }
@@ -573,6 +575,192 @@ test(
       assert.equal(faux.state.callCount, 2);
       assert.equal(reasonings[1], 'high');
       assert.ok((second.usage?.totalTokens ?? 0) > 0);
+    } finally {
+      await runtime.close();
+    }
+  },
+);
+
+test(
+  'executes bounded Verify-Fix loop across iterations and exits cleanly when condition passes',
+  { timeout: 15000 },
+  async (t) => {
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    const seenPrompts: string[] = [];
+    let attempt = 0;
+    faux.setResponses([
+      (transcript) => {
+        attempt += 1;
+        const userText = transcript.messages
+          .filter((m) => m.role === 'user')
+          .map((m) => (typeof m.content === 'string' ? m.content : ''))
+          .join('\n');
+        seenPrompts.push(userText);
+        return fauxAssistantMessage('FAIL: нужно добавить проверку краевого случая');
+      },
+      (transcript) => {
+        attempt += 1;
+        const userText = transcript.messages
+          .filter((m) => m.role === 'user')
+          .map((m) => (typeof m.content === 'string' ? m.content : ''))
+          .join('\n');
+        seenPrompts.push(userText);
+        return fauxAssistantMessage('PASS: все проверки пройдены');
+      },
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const runtime = await openRuntime(await database(t), models);
+    try {
+      const graph = emptyDiagram();
+      const input = makeNode('input', 80, 240);
+      const worker = makeNode('agent', 360, 240, 'Исполнитель');
+      worker.config.instructions = 'Решай задачу и учитывай замечания.';
+      worker.config.prompt = 'Задача: {{input}}\nВход: {{previous}}';
+      const cond = makeNode('condition', 640, 240, 'Проверка');
+      cond.config.source = 'previous';
+      cond.config.operator = 'contains';
+      cond.config.value = 'PASS';
+      cond.config.maxIterations = 3;
+      const out = makeNode('output', 920, 140, 'Итог');
+      out.config.text = 'Готово: {{previous}}';
+      graph.nodes = [input, worker, cond, out];
+      graph.links = [
+        makeLink(input.id, worker.id),
+        makeLink(worker.id, cond.id),
+        makeLink(cond.id, out.id, 'true'),
+        { ...makeLink(cond.id, worker.id, 'false'), loop: true, dashed: true, label: 'Повтор' },
+      ];
+      assert.deepEqual(validateWorkflow(graph), []);
+      await runtime.save(graph, 0);
+
+      const run = await settled(runtime, await runtime.start(graph.id, 1, 'Написать валидатор', 'loop-pass'));
+      assert.equal(run.status, 'completed', run.error);
+      assert.equal(attempt, 2);
+      const agentSteps = run.steps.filter((step) => step.nodeId === worker.id);
+      assert.equal(agentSteps.length, 2);
+      assert.deepEqual(
+        agentSteps.map((s) => s.iteration),
+        [1, 2],
+      );
+      assert.match(seenPrompts[1], /FAIL: нужно добавить проверку краевого случая/);
+      assert.match(run.output, /PASS: все проверки пройдены/);
+      const sumAgentTokens = agentSteps.reduce((acc, s) => acc + (s.usage?.totalTokens ?? 0), 0);
+      assert.ok(sumAgentTokens > 0);
+      assert.equal(run.usage?.totalTokens, sumAgentTokens);
+    } finally {
+      await runtime.close();
+    }
+  },
+);
+
+test(
+  'enforces maxIterations cap, supports approval loop back-edge, validates loop rules, and lays out loop graphs cleanly',
+  { timeout: 15000 },
+  async (t) => {
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    faux.setResponses([
+      () => fauxAssistantMessage('FAIL: ошибка 1'),
+      () => fauxAssistantMessage('FAIL: ошибка 2'),
+      () => fauxAssistantMessage('FAIL: не должно вызываться'),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const runtime = await openRuntime(await database(t), models);
+    try {
+      const capGraph = emptyDiagram();
+      const input = makeNode('input', 80, 240);
+      const worker = makeNode('agent', 360, 240, 'Исполнитель');
+      const cond = makeNode('condition', 640, 240, 'Проверка');
+      cond.config.source = 'previous';
+      cond.config.operator = 'contains';
+      cond.config.value = 'PASS';
+      cond.config.maxIterations = 2;
+      const out = makeNode('output', 920, 140);
+      capGraph.nodes = [input, worker, cond, out];
+      capGraph.links = [
+        makeLink(input.id, worker.id),
+        makeLink(worker.id, cond.id),
+        makeLink(cond.id, out.id, 'true'),
+        { ...makeLink(cond.id, worker.id, 'false'), loop: true, dashed: true },
+      ];
+      await runtime.save(capGraph, 0);
+      const capped = await settled(runtime, await runtime.start(capGraph.id, 1, 'Сделай фикс', 'loop-cap'));
+      assert.equal(capped.status, 'failed');
+      assert.match(capped.error, /Достигнут лимит итераций цикла \(2\)/);
+      const workerSteps = capped.steps.filter((s) => s.nodeId === worker.id);
+      assert.equal(workerSteps.length, 2);
+
+      // Approval loop back-edge
+      const apprGraph = emptyDiagram();
+      const aInput = makeNode('input', 80, 240);
+      const aTransform = makeNode('transform', 360, 240, 'Правка');
+      aTransform.config.text = 'Черновик: {{previous}}';
+      const aApproval = makeNode('approval', 640, 240, 'Ревью');
+      aApproval.config.text = 'Проверка:\n{{previous}}';
+      aApproval.config.seconds = 0;
+      aApproval.config.maxIterations = 2;
+      const aOut = makeNode('output', 920, 140);
+      aOut.config.text = 'Финал: {{previous}}';
+      apprGraph.nodes = [aInput, aTransform, aApproval, aOut];
+      apprGraph.links = [
+        makeLink(aInput.id, aTransform.id),
+        makeLink(aTransform.id, aApproval.id),
+        makeLink(aApproval.id, aOut.id, 'true'),
+        { ...makeLink(aApproval.id, aTransform.id, 'false'), loop: true, dashed: true },
+      ];
+      await runtime.save(apprGraph, 0);
+      const started = await runtime.start(apprGraph.id, 1, 'Старт', 'approval-loop');
+      const pause1 = await waiting(runtime, started.id);
+      await runtime.answer(started.id, pause1.pending!.id, 'false', 'Нужно исправить детали');
+      const pause2 = await waiting(runtime, started.id);
+      assert.notEqual(pause2.pending!.id, pause1.pending!.id);
+      assert.match(pause2.pending!.prompt, /Нужно исправить детали/);
+      await runtime.answer(started.id, pause2.pending!.id, 'true', 'Принято');
+      const completed = await settled(runtime, started);
+      assert.equal(completed.status, 'completed', completed.error);
+      assert.equal(completed.steps.filter((s) => s.nodeId === aTransform.id).length, 2);
+
+      // Validation rules & layoutDiagram on verify_fix
+      const verifyTemplate = templateDiagram('verify_fix');
+      const roundTripped = parseDiagram(JSON.parse(JSON.stringify(verifyTemplate)));
+      assert.equal(roundTripped.links.filter((l) => l.loop).length, 1);
+      assert.deepEqual(validateWorkflow(roundTripped), []);
+
+      const laidOut = layoutDiagram(roundTripped);
+      for (const link of laidOut.links.filter((l) => !l.loop)) {
+        const from = laidOut.nodes.find((n) => n.id === link.from)!;
+        const to = laidOut.nodes.find((n) => n.id === link.to)!;
+        assert.ok(from.x < to.x, `expected ${from.label} left of ${to.label}`);
+      }
+
+      const invalidCycle = emptyDiagram();
+      const cIn = makeNode('input', 0, 0);
+      const cA1 = makeNode('agent', 200, 0, 'A1');
+      const cA2 = makeNode('agent', 400, 0, 'A2');
+      const cOut = makeNode('output', 600, 0);
+      invalidCycle.nodes = [cIn, cA1, cA2, cOut];
+      invalidCycle.links = [makeLink(cIn.id, cA1.id), makeLink(cA1.id, cA2.id), makeLink(cA2.id, cOut.id)];
+      assert.ok(
+        connectionIssue(invalidCycle, { ...makeLink(cA2.id, cA1.id), loop: true }),
+        'must reject loop edge from non-branch node',
+      );
+      assert.ok(
+        connectionIssue(invalidCycle, makeLink(cA2.id, cA1.id)),
+        'must reject cycle without branch loop',
+      );
+
+      // Reject double loop edge from same branch node
+      const doubleLoopGraph = structuredClone(capGraph);
+      assert.ok(
+        connectionIssue(doubleLoopGraph, { ...makeLink(cond.id, worker.id, 'true'), loop: true }),
+        'must reject second loop edge on same branch node',
+      );
+      assert.equal(
+        connectionIssue(capGraph, capGraph.links.find((l) => l.loop)!),
+        null,
+        'valid loop back-edge should have no issue',
+      );
     } finally {
       await runtime.close();
     }

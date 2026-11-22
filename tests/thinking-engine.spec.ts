@@ -316,3 +316,58 @@ test('edits draft output during human approval pause and propagates edited text'
   await page.locator('.step-list button', { hasText: 'Проверка человеком' }).click();
   await expect(page.locator('app-run-step')).toContainText('Текст отредактирован человеком');
 });
+
+test('loads Verify-Fix loop template, configures maxIterations, and executes a bounded approval loop', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Структуры', exact: true }).click();
+  await page.getByRole('button', { name: /Код → Проверка → Правка \(цикл\)/ }).click();
+  await expect(page.locator('.element')).toHaveCount(5);
+  await expect(page.locator('.link-group.loop-link')).toHaveCount(1);
+
+  await page.locator('.element', { hasText: 'Проверка пройдена?' }).click();
+  const maxIterInput = page.getByLabel('Максимум итераций цикла');
+  await maxIterInput.fill('4');
+  await maxIterInput.press('Tab');
+  await expect(maxIterInput).toHaveValue('4');
+
+  await page.getByRole('button', { name: 'Выровнять граф' }).click();
+  await expect(page.locator('.element')).toHaveCount(5);
+
+  const loopGraph = emptyDiagram();
+  loopGraph.title = 'Цикл подтверждения';
+  const inputNode = makeNode('input', 80, 240, 'Старт');
+  const workNode = makeNode('transform', 380, 240, 'Подготовка');
+  workNode.config.text = 'Версия для проверки: {{previous}}';
+  const approvalNode = makeNode('approval', 680, 240, 'Ревью');
+  approvalNode.config.text = 'Утвердить?\n{{previous}}';
+  approvalNode.config.seconds = 0;
+  approvalNode.config.maxIterations = 2;
+  const outputNode = makeNode('output', 980, 140, 'Финал');
+  outputNode.config.text = 'Принято: {{previous}}';
+  loopGraph.nodes = [inputNode, workNode, approvalNode, outputNode];
+  loopGraph.links = [
+    makeLink(inputNode.id, workNode.id),
+    makeLink(workNode.id, approvalNode.id),
+    makeLink(approvalNode.id, outputNode.id, 'true'),
+    { ...makeLink(approvalNode.id, workNode.id, 'false'), loop: true, dashed: true, label: 'Повтор' },
+  ];
+
+  await importGraph(page, loopGraph);
+  await start(page, 'Первая попытка');
+
+  await expect(page.locator('.human-request')).toBeVisible();
+  await page.getByLabel('Комментарий к решению').fill('Нужно уточнить');
+  await page.getByRole('button', { name: 'Нет, другая ветка' }).click();
+
+  await expect(page.locator('.human-request pre')).toContainText('Нужно уточнить');
+  await page.getByLabel('Комментарий к решению').fill('');
+  await page.getByRole('button', { name: 'Да, продолжить' }).click();
+
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await page.getByRole('button', { name: 'Шаги', exact: true }).click();
+  await expect(page.locator('.step-list')).toContainText('#1');
+  await expect(page.locator('.step-list')).toContainText('#2');
+});

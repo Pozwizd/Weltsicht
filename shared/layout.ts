@@ -9,6 +9,7 @@ export function layoutDiagram(graph: Diagram): Diagram {
   for (let pass = 0; pass < next.nodes.length; pass++) {
     let changed = false;
     for (const link of next.links) {
+      if (link.loop) continue;
       const fromLayer = layers.get(link.from);
       const toLayer = layers.get(link.to);
       if (fromLayer !== undefined && toLayer !== undefined && toLayer < fromLayer + 1) {
@@ -32,7 +33,9 @@ export function layoutDiagram(graph: Diagram): Diagram {
   for (let l = 1; l <= maxLayer; l++) {
     const scores = new Map<string, number>();
     buckets[l].forEach((node, fallback) => {
-      const incoming = next.links.filter((link) => link.to === node.id && orderIndex.has(link.from));
+      const incoming = next.links.filter(
+        (link) => !link.loop && link.to === node.id && orderIndex.has(link.from),
+      );
       if (!incoming.length) {
         scores.set(node.id, 1000 + fallback);
         return;

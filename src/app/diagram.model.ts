@@ -10,12 +10,22 @@ export function edge(
   to: CanvasNode,
   style: CanvasLink['style'],
   output: CanvasLink['output'] = 'default',
+  loop = false,
 ) {
   const start = {
     x: from.x + NODE_W,
     y: from.y + (output === 'true' ? 34 : output === 'false' ? 74 : NODE_H / 2),
   };
   const end = { x: to.x, y: to.y + NODE_H / 2 };
+  if (loop) {
+    const drop = Math.max(88, Math.abs(start.x - end.x) * 0.16);
+    const archY = Math.max(from.y + NODE_H, to.y + NODE_H) + drop;
+    return {
+      d: `M ${start.x} ${start.y} C ${start.x + 70} ${archY}, ${end.x - 70} ${archY}, ${end.x} ${end.y}`,
+      x: (start.x + end.x) / 2,
+      y: (start.y + end.y) / 8 + archY * 0.75,
+    };
+  }
   const bend = Math.max(64, Math.abs(end.x - start.x) / 2);
   return {
     d:
@@ -43,8 +53,10 @@ export function diagramSvg(graph: Diagram): string {
         graph.nodes.find((n) => n.id === link.to)!,
         link.style,
         link.output,
+        Boolean(link.loop),
       );
-      return `<path d="${p.d}" fill="none" stroke="#82917e" stroke-width="2" ${link.dashed ? 'stroke-dasharray="7 5"' : ''} marker-end="url(#arrow)"/>${link.label ? `<text x="${p.x}" y="${p.y - 8}" text-anchor="middle" fill="#c3d1b8" font-size="12">${escapeXml(link.label)}</text>` : ''}`;
+      const stroke = link.loop ? '#e7c381' : '#82917e';
+      return `<path d="${p.d}" fill="none" stroke="${stroke}" stroke-width="2" ${link.dashed ? 'stroke-dasharray="7 5"' : ''} marker-end="url(#arrow)"/>${link.label ? `<text x="${p.x}" y="${p.y - 8}" text-anchor="middle" fill="#c3d1b8" font-size="12">${escapeXml(link.label)}</text>` : ''}`;
     })
     .join('');
   const nodes = graph.nodes
