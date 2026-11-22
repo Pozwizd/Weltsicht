@@ -64,10 +64,45 @@ export type SessionEntryView = {
   role: 'system' | 'user' | 'assistant' | 'toolResult' | 'compaction' | 'reset' | 'other';
   text: string;
   toolName?: string;
+  toolCallId?: string;
+  isError?: boolean;
   toolCalls?: { id: string; name: string; args: string }[];
   estimatedTokens: number;
   inContext: boolean;
   edited: boolean;
+};
+
+export type SessionBranchMetrics = {
+  sessionId: string;
+  title: string;
+  parentSessionId?: string;
+  forkedAtEntryId?: number;
+  estimatedTokens: number;
+  contextWindow: number;
+  usage: StepUsage;
+  entryCount: number;
+  inContextCount: number;
+  toolCallCount: number;
+  readFiles: string[];
+  modifiedFiles: string[];
+  lastOutput: string;
+};
+
+export type SessionBranchComparison = {
+  left: SessionBranchMetrics;
+  right: SessionBranchMetrics;
+  sharedPrefixCount: number;
+  divergedLeft: SessionEntryView[];
+  divergedRight: SessionEntryView[];
+  filesDiff: {
+    modifiedOnlyLeft: string[];
+    modifiedOnlyRight: string[];
+    modifiedBoth: string[];
+    readOnlyLeft: string[];
+    readOnlyRight: string[];
+  };
+  tokenDelta: number;
+  costDelta: number;
 };
 
 export type SessionContextView = {

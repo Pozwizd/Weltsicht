@@ -529,6 +529,16 @@ export function createApi(runtime: Runtime) {
       }
       if (
         parts[1] === 'sessions' &&
+        parts[3] === 'compare' &&
+        parts.length === 4 &&
+        request.method === 'GET'
+      ) {
+        const other = url.searchParams.get('other')?.trim() ?? '';
+        if (!other) throw new ApiError(400, 'Укажите идентификатор второй ветки (other).');
+        return send(response, 200, await runtime.sessions.compare(parts[2], other));
+      }
+      if (
+        parts[1] === 'sessions' &&
         parts[3] === 'events' &&
         parts.length === 4 &&
         request.method === 'GET'

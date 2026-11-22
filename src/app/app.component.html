@@ -1037,8 +1037,12 @@
                   [activeSession]="activeSession()"
                   [contextView]="sessionContext()"
                   [busy]="sessionBusy()"
+                  [compareTargetId]="compareTargetId()"
+                  [comparison]="branchComparison()"
+                  [compareLoading]="compareLoading()"
                   (selectSession)="selectSession($event)"
                   (forkAt)="forkSession($event)"
+                  (compareWith)="compareSessions($event)"
                 />
               } @else if (runTab() === 'context') {
                 <app-context-xray

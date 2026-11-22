@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
-import type { SessionContextView, SessionState } from '../shared/session.js';
+import type { SessionBranchComparison, SessionContextView, SessionState } from '../shared/session.js';
 import { FileCredentialStore } from './credentials.js';
 import { createApi } from './http.js';
 import { openRuntime } from './runtime.js';
@@ -664,6 +664,105 @@ test(
       assert.equal(forkRes.status, 201);
       const forked = (await forkRes.json()) as SessionState;
       assert.equal(forked.toolRules?.length, 4);
+    } finally {
+      await api.close();
+    }
+  },
+);
+
+test(
+  'compares two forked session branches (shared prefix, diverged entries, touched files diff, UsageDoc totals) and preserves toolCallId',
+  { timeout: 25000 },
+  async (t) => {
+    const { cwd, database } = await tempEnv(t);
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage([fauxToolCall('write', { path: 'shared.txt', content: 'common' })], {
+          stopReason: 'toolUse',
+        }),
+      () => fauxAssistantMessage('Общий шаг выполнен'),
+      () =>
+        fauxAssistantMessage([fauxToolCall('write', { path: 'only-a.txt', content: 'branch-a' })], {
+          stopReason: 'toolUse',
+        }),
+      () => fauxAssistantMessage('Ветка A завершена'),
+      () =>
+        fauxAssistantMessage([fauxToolCall('write', { path: 'only-b.txt', content: 'branch-b' })], {
+          stopReason: 'toolUse',
+        }),
+      () => fauxAssistantMessage('Ветка B завершена'),
+    ]);
+
+    const models = await createTestModels(database, faux.provider);
+    const runtime = await openRuntime(database, models);
+    const api = await startApi(runtime);
+
+    try {
+      const createRes = await api.post('/sessions', {
+        title: 'Ветка A',
+        cwd,
+        tools: ['write'],
+        toolPolicy: 'auto',
+      });
+      assert.equal(createRes.status, 201);
+      const sessionA = (await createRes.json()) as SessionState;
+
+      await api.post(`/sessions/${sessionA.id}/messages`, { content: 'Создай общий файл' });
+      const ctxShared = await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${sessionA.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Общий шаг выполнен')),
+      );
+      const forkTarget = ctxShared.entries.find((entry) => entry.text.includes('Общий шаг выполнен'))!;
+
+      const forkRes = await api.post(`/sessions/${sessionA.id}/fork`, {
+        at: forkTarget.id,
+        title: 'Ветка B',
+      });
+      assert.equal(forkRes.status, 201);
+      const sessionB = (await forkRes.json()) as SessionState;
+
+      await api.post(`/sessions/${sessionA.id}/messages`, { content: 'Запиши only-a.txt' });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${sessionA.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Ветка A завершена')),
+      );
+
+      await api.post(`/sessions/${sessionB.id}/messages`, { content: 'Запиши only-b.txt' });
+      await waitFor(
+        async () =>
+          (await (await fetch(`${api.base}/sessions/${sessionB.id}/context`)).json()) as SessionContextView,
+        (ctx) => ctx.entries.some((entry) => entry.text.includes('Ветка B завершена')),
+      );
+
+      const badSameRes = await fetch(
+        `${api.base}/sessions/${sessionA.id}/compare?other=${encodeURIComponent(sessionA.id)}`,
+      );
+      assert.equal(badSameRes.status, 400);
+
+      const missingOtherRes = await fetch(`${api.base}/sessions/${sessionA.id}/compare`);
+      assert.equal(missingOtherRes.status, 400);
+
+      const cmpRes = await fetch(
+        `${api.base}/sessions/${sessionA.id}/compare?other=${encodeURIComponent(sessionB.id)}`,
+      );
+      assert.equal(cmpRes.status, 200);
+      const cmp = (await cmpRes.json()) as SessionBranchComparison;
+
+      assert.ok(cmp.sharedPrefixCount > 0);
+      assert.ok(cmp.divergedLeft.length > 0);
+      assert.ok(cmp.divergedRight.length > 0);
+      assert.ok(cmp.filesDiff.modifiedBoth.includes('shared.txt'));
+      assert.ok(cmp.filesDiff.modifiedOnlyLeft.includes('only-a.txt'));
+      assert.ok(cmp.filesDiff.modifiedOnlyRight.includes('only-b.txt'));
+      assert.ok(cmp.left.toolCallCount >= 2);
+      assert.ok(cmp.right.toolCallCount >= 2);
+      assert.ok(cmp.left.usage.totalTokens > 0);
+      assert.ok(cmp.right.usage.totalTokens > 0);
+      assert.ok(cmp.divergedLeft.some((entry) => entry.role === 'toolResult' && Boolean(entry.toolCallId)));
+      assert.ok(cmp.divergedRight.some((entry) => entry.role === 'toolResult' && Boolean(entry.toolCallId)));
     } finally {
       await api.close();
     }

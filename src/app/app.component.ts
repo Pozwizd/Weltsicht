@@ -179,6 +179,9 @@ export class AppComponent {
   readonly sessionContext = this.sessionStore.contextView;
   readonly sessionBusy = this.sessionStore.busy;
   readonly sessionError = this.sessionStore.error;
+  readonly compareTargetId = this.sessionStore.compareTargetId;
+  readonly branchComparison = this.sessionStore.branchComparison;
+  readonly compareLoading = this.sessionStore.compareLoading;
 
   readonly tool = signal<Tool>('select');
   readonly shape = signal<NodeType>('agent');
@@ -1874,6 +1877,10 @@ export class AppComponent {
 
   async refreshSessionContext(): Promise<void> {
     await this.sessionStore.refreshContext();
+  }
+
+  async compareSessions(otherId: string): Promise<void> {
+    await this.sessionStore.compareWith(otherId);
   }
 
   async loadWorkspaceExtensions(cwd: string): Promise<void> {

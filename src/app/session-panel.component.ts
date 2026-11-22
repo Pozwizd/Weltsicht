@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, effect, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
 import type {
   CompactionStrategy,
   SavedWorkflow,
@@ -450,6 +450,34 @@ import type {
           </section>
         }
 
+        <details
+          class="tool-feed-box"
+          [open]="(snapshot()?.activeTools?.length ?? 0) > 0"
+          aria-label="Лента вызовов инструментов"
+        >
+          <summary>Лента инструментов ({{ toolFeed().length }})</summary>
+          <div class="tool-feed-list">
+            @for (item of toolFeed(); track item.id) {
+              <div class="tool-feed-item">
+                <div class="tool-feed-head">
+                  <code>{{ item.name }}</code>
+                  <span class="tool-feed-status" [attr.data-status]="item.status">{{
+                    toolStatusLabel(item.status)
+                  }}</span>
+                </div>
+                @if (item.args) {
+                  <pre class="tool-feed-args">{{ item.args }}</pre>
+                }
+                @if (item.output) {
+                  <pre class="tool-feed-output">{{ item.output }}</pre>
+                }
+              </div>
+            } @empty {
+              <small class="tool-rules-empty">Вызовы инструментов в этой сессии ещё не выполнялись.</small>
+            }
+          </div>
+        </details>
+
         <form class="session-steer-form" (submit)="$event.preventDefault(); sendSteer('steer')">
           <textarea
             aria-label="Сообщение в сессию"
@@ -726,6 +754,74 @@ export class SessionPanelComponent {
   removeRule(session: SessionState, ruleId: string): void {
     const current = session.toolRules ?? [];
     this.updateSession.emit({ toolRules: current.filter((r) => r.id !== ruleId) });
+  }
+
+  readonly toolFeed = computed(() => {
+    const snap = this.snapshot();
+    if (!snap) return [];
+    const items: {
+      id: string;
+      name: string;
+      args: string;
+      status: 'pending' | 'running' | 'done' | 'error';
+      output: string;
+    }[] = [];
+
+    for (const entry of snap.entries) {
+      if (entry.role === 'assistant' && entry.toolCalls?.length) {
+        for (const call of entry.toolCalls) {
+          items.push({
+            id: call.id,
+            name: call.name,
+            args: call.args,
+            status: 'pending',
+            output: '',
+          });
+        }
+      } else if (entry.role === 'toolResult') {
+        const match =
+          (entry.toolCallId ? items.find((item) => item.id === entry.toolCallId) : undefined) ??
+          items.find((item) => item.name === (entry.toolName ?? '') && item.status === 'pending');
+        if (match) {
+          match.status = entry.isError ? 'error' : 'done';
+          match.output = entry.text;
+        } else {
+          items.push({
+            id: entry.toolCallId || `result-${entry.id}`,
+            name: entry.toolName || 'tool',
+            args: '',
+            status: entry.isError ? 'error' : 'done',
+            output: entry.text,
+          });
+        }
+      }
+    }
+
+    for (const live of snap.activeTools) {
+      const status: 'pending' | 'running' | 'done' | 'error' = live.isError ? 'error' : live.status;
+      const existing = items.find((item) => item.id === live.id);
+      if (existing) {
+        existing.status = status;
+        if (live.output) existing.output = live.output;
+      } else {
+        items.push({
+          id: live.id,
+          name: live.name,
+          args: '',
+          status,
+          output: live.output,
+        });
+      }
+    }
+
+    return [...items].reverse().slice(0, 30);
+  });
+
+  toolStatusLabel(status: 'pending' | 'running' | 'done' | 'error'): string {
+    if (status === 'running') return 'выполняется';
+    if (status === 'pending') return 'ожидает';
+    if (status === 'error') return 'ошибка';
+    return 'готово';
   }
 
   formatDiffLines(prefix: '-' | '+', text: string): string {

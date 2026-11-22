@@ -3,6 +3,7 @@ import type {
   CompactionStrategy,
   NodeConfig,
   RunState,
+  SessionBranchComparison,
   SessionContextView,
   SessionEventSnapshot,
   SessionJson,
@@ -63,6 +64,9 @@ export class SessionStore {
   });
   readonly snapshot = signal<SessionEventSnapshot | null>(null);
   readonly contextView = signal<SessionContextView | null>(null);
+  readonly compareTargetId = signal<string>('');
+  readonly branchComparison = signal<SessionBranchComparison | null>(null);
+  readonly compareLoading = signal(false);
   readonly streamConnected = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');
@@ -94,6 +98,9 @@ export class SessionStore {
     this.closeStream();
     this.snapshot.set(null);
     this.contextView.set(null);
+    this.compareTargetId.set('');
+    this.branchComparison.set(null);
+    this.compareLoading.set(false);
     this.lastHeadId = null;
     this.lastEntryCount = -1;
     this.lastBusy = false;
@@ -157,11 +164,39 @@ export class SessionStore {
       await runtimeApi.deleteSession(id);
       this.sessions.update((all) => all.filter((item) => item.id !== id));
       if (this.activeSessionId() === id) await this.selectSession('');
+      else if (this.compareTargetId() === id) {
+        this.compareTargetId.set('');
+        this.branchComparison.set(null);
+      }
     } catch (err) {
       this.setError(err, 'Не удалось удалить сессию.');
       throw err;
     } finally {
       this.busy.set(false);
+    }
+  }
+
+  async compareWith(otherId: string): Promise<void> {
+    const activeId = this.activeSessionId();
+    const targetId = otherId.trim();
+    this.compareTargetId.set(targetId);
+    if (!activeId || !targetId || activeId === targetId) {
+      this.branchComparison.set(null);
+      this.compareLoading.set(false);
+      return;
+    }
+    this.compareLoading.set(true);
+    this.error.set('');
+    try {
+      const result = await runtimeApi.compareSessions(activeId, targetId);
+      if (this.activeSessionId() === activeId && this.compareTargetId() === targetId) {
+        this.branchComparison.set(result);
+      }
+    } catch (err) {
+      this.branchComparison.set(null);
+      this.setError(err, 'Не удалось сравнить ветки сессии.');
+    } finally {
+      this.compareLoading.set(false);
     }
   }
 

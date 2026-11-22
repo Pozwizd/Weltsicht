@@ -319,3 +319,107 @@ test('exports pi.dev TypeScript extension and imports portable harness bundle', 
   await expect(page.getByText('Пакет харнеса импортирован.')).toBeVisible();
   await expect(page.locator('.element')).toHaveCount(importedBundle.workflow.nodes.length);
 });
+
+test('renders live tool calls feed in Session panel and compares two session branches in Tree tab', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+
+  const createA = await page.request.post('/api/sessions', {
+    data: { title: 'Ветка A' },
+  });
+  expect(createA.status()).toBe(201);
+  const sessionA = (await createA.json()) as { id: string };
+
+  const createB = await page.request.post('/api/sessions', {
+    data: { title: 'Ветка B' },
+  });
+  expect(createB.status()).toBe(201);
+  const sessionB = (await createB.json()) as { id: string };
+
+  await page.request.post(`/api/sessions/${sessionA.id}/reset`, {
+    data: { handoff: 'Уникальный путь A' },
+  });
+  await page.request.post(`/api/sessions/${sessionB.id}/reset`, {
+    data: { handoff: 'Уникальный путь B' },
+  });
+
+  await page.route(`**/api/sessions/${sessionA.id}/events`, async (route) => {
+    const snap = {
+      session: {
+        id: sessionA.id,
+        conversationId: 1,
+        title: 'Ветка A',
+        workflowId: '',
+        cwd: '',
+        provider: 'openai',
+        model: 'gpt-6-sol',
+        thinkingLevel: 'off',
+        instructions: '',
+        tools: ['read', 'bash'],
+        toolPolicy: 'confirm',
+        toolRules: [],
+        compactionStrategy: 'default',
+        runIds: [],
+        pendingTool: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      busy: true,
+      streamingText: 'Анализирую README…',
+      activeTools: [{ id: 'call-live-2', name: 'bash', status: 'running', output: '' }],
+      usage: { input: 100, output: 40, reasoning: 0, totalTokens: 140, costTotal: 0 },
+      entries: [
+        {
+          id: 1,
+          kind: 'assistant',
+          role: 'assistant',
+          text: '',
+          toolCalls: [{ id: 'call-1', name: 'read', args: '{"path":"README.md"}' }],
+          estimatedTokens: 15,
+          inContext: true,
+          edited: false,
+        },
+        {
+          id: 2,
+          kind: 'toolResult',
+          role: 'toolResult',
+          text: '# Weltsicht',
+          toolName: 'read',
+          toolCallId: 'call-1',
+          estimatedTokens: 10,
+          inContext: true,
+          edited: false,
+        },
+      ],
+      compactionRunning: false,
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: `data: ${JSON.stringify(snap)}\n\n`,
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.getByRole('button', { name: 'Сессия', exact: true }).click();
+  await page.getByLabel('Активная сессия').selectOption(sessionA.id);
+
+  const feedBox = page.getByLabel('Лента вызовов инструментов');
+  await expect(feedBox).toBeVisible();
+  await expect(feedBox.locator('.tool-feed-item')).toHaveCount(2);
+  await expect(feedBox).toContainText('bash');
+  await expect(feedBox).toContainText('выполняется');
+  await expect(feedBox).toContainText('read');
+  await expect(feedBox).toContainText('# Weltsicht');
+
+  await page.getByRole('button', { name: 'Дерево', exact: true }).click();
+  await page.getByLabel('Ветка для сравнения').selectOption(sessionB.id);
+  const compareBox = page.getByLabel('Сравнение веток сессии');
+  await expect(compareBox).toContainText('Общий префикс');
+  await expect(compareBox).toContainText('Ветка A');
+  await expect(compareBox).toContainText('Ветка B');
+  await expect(compareBox).toContainText('Уникальный путь A');
+  await expect(compareBox).toContainText('Уникальный путь B');
+});

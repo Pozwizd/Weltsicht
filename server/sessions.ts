@@ -18,6 +18,7 @@ import {
   SystemEntry,
   ToolResultEntry,
   ToolTask,
+  UsageDoc,
   UserEntry,
 } from '@earendil-works/pi-durable';
 import type {
@@ -45,6 +46,8 @@ import type {
   CompactionStrategy,
   PendingToolApproval,
   SessionActiveTool,
+  SessionBranchComparison,
+  SessionBranchMetrics,
   SessionContextView,
   SessionEntryView,
   SessionEventSnapshot,
@@ -622,12 +625,16 @@ function entryToView(entry: EntryRecord, inContext: boolean, edited: boolean): S
     const msg = entry.model?.[0];
     const text = msg ? messageText(msg) : '';
     const toolName = msg?.role === 'toolResult' ? msg.toolName : undefined;
+    const toolCallId = msg?.role === 'toolResult' ? msg.toolCallId : undefined;
+    const isError = msg?.role === 'toolResult' && msg.isError ? true : undefined;
     return {
       id,
       kind: entry.kind,
       role: 'toolResult',
       text,
       ...(toolName ? { toolName } : {}),
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(isError ? { isError } : {}),
       estimatedTokens: estimateTokens(text),
       inContext,
       edited,
@@ -1456,6 +1463,91 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     };
   };
 
+  const compare = async (leftId: string, rightId: string): Promise<SessionBranchComparison> => {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(leftId) || !/^[a-zA-Z0-9_-]{1,100}$/.test(rightId))
+      throw new ApiError(400, 'Некорректный идентификатор ветки сессии.');
+    if (leftId === rightId) throw new ApiError(400, 'Выберите две разные ветки сессии для сравнения.');
+
+    const [leftSession, rightSession, leftView, rightView] = await Promise.all([
+      get(leftId),
+      get(rightId),
+      contextView(leftId),
+      contextView(rightId),
+    ]);
+    const [leftUsageDoc, rightUsageDoc] = await Promise.all([
+      deps.harness.snapshot(UsageDoc, leftSession.conversationId as ConversationId, ctx),
+      deps.harness.snapshot(UsageDoc, rightSession.conversationId as ConversationId, ctx),
+    ]);
+
+    let sharedPrefixCount = 0;
+    const minLen = Math.min(leftView.entries.length, rightView.entries.length);
+    while (sharedPrefixCount < minLen) {
+      const a = leftView.entries[sharedPrefixCount];
+      const b = rightView.entries[sharedPrefixCount];
+      if (
+        a.role !== b.role ||
+        a.text !== b.text ||
+        (a.toolName ?? '') !== (b.toolName ?? '') ||
+        JSON.stringify(a.toolCalls ?? []) !== JSON.stringify(b.toolCalls ?? [])
+      ) {
+        break;
+      }
+      sharedPrefixCount += 1;
+    }
+
+    const buildMetrics = (
+      session: SessionState,
+      view: SessionContextView,
+      usageDoc: UsageState | undefined,
+    ): SessionBranchMetrics => {
+      const toolCallCount = view.entries.reduce((sum, entry) => sum + (entry.toolCalls?.length ?? 0), 0);
+      const inContextCount = view.entries.filter((entry) => entry.inContext).length;
+      const lastAssistant = [...view.entries]
+        .reverse()
+        .find((entry) => entry.role === 'assistant' && entry.text.trim().length > 0);
+      return {
+        sessionId: session.id,
+        title: session.title,
+        ...(session.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+        ...(session.forkedAtEntryId ? { forkedAtEntryId: session.forkedAtEntryId } : {}),
+        estimatedTokens: view.estimatedTokens,
+        contextWindow: view.contextWindow,
+        usage: sumConversationUsage(usageDoc),
+        entryCount: view.entries.length,
+        inContextCount,
+        toolCallCount,
+        readFiles: [...view.touchedFiles.read],
+        modifiedFiles: [...view.touchedFiles.modified],
+        lastOutput: (lastAssistant?.text ?? '').slice(0, 4000),
+      };
+    };
+
+    const left = buildMetrics(leftSession, leftView, leftUsageDoc);
+    const right = buildMetrics(rightSession, rightView, rightUsageDoc);
+
+    const leftMod = new Set(left.modifiedFiles);
+    const rightMod = new Set(right.modifiedFiles);
+    const leftRead = new Set(left.readFiles);
+    const rightRead = new Set(right.readFiles);
+
+    return {
+      left,
+      right,
+      sharedPrefixCount,
+      divergedLeft: leftView.entries.slice(sharedPrefixCount),
+      divergedRight: rightView.entries.slice(sharedPrefixCount),
+      filesDiff: {
+        modifiedOnlyLeft: left.modifiedFiles.filter((file) => !rightMod.has(file)),
+        modifiedOnlyRight: right.modifiedFiles.filter((file) => !leftMod.has(file)),
+        modifiedBoth: left.modifiedFiles.filter((file) => rightMod.has(file)),
+        readOnlyLeft: left.readFiles.filter((file) => !rightRead.has(file)),
+        readOnlyRight: right.readFiles.filter((file) => !leftRead.has(file)),
+      },
+      tokenDelta: right.usage.totalTokens - left.usage.totalTokens,
+      costDelta: Number((right.usage.costTotal - left.usage.costTotal).toFixed(6)),
+    };
+  };
+
   return {
     list,
     get,
@@ -1470,6 +1562,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     editContext,
     compact,
     decideTool,
+    compare,
     watch,
   };
 }

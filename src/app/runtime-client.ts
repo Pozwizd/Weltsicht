@@ -19,6 +19,7 @@ import type {
 import type { HarnessBundle } from '../../shared/pi-export';
 import type {
   CompactionStrategy,
+  SessionBranchComparison,
   SessionContextView,
   SessionJson,
   SessionState,
@@ -216,4 +217,8 @@ export const runtimeApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  compareSessions: (id: string, otherId: string) =>
+    api<SessionBranchComparison>(
+      `/sessions/${encodeURIComponent(id)}/compare?other=${encodeURIComponent(otherId)}`,
+    ),
 };
