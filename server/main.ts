@@ -1,5 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { resolve, dirname } from 'node:path';
 import { createApi } from './http.js';
@@ -15,10 +15,22 @@ try {
 const database = resolve(process.env['WELTSICHT_DATABASE'] ?? '.weltsicht/runtime.sqlite');
 await mkdir(dirname(database), { recursive: true });
 const runtime = await openRuntime(database);
-const server = createApi(runtime);
+const configuredStatic = process.env['WELTSICHT_STATIC_DIR']?.trim();
+const defaultStatic = resolve('dist/weltsicht/browser');
+const staticDir =
+  process.env['WELTSICHT_SERVE_STATIC'] === '0'
+    ? undefined
+    : configuredStatic
+      ? resolve(configuredStatic)
+      : existsSync(resolve(defaultStatic, 'index.html'))
+        ? defaultStatic
+        : undefined;
+const server = createApi(runtime, staticDir ? { staticDir } : undefined);
 const port = Number(process.env['WELTSICHT_PORT'] ?? 3001);
 server.listen(port, '127.0.0.1', () =>
-  console.log(`Weltsicht · Pi Durable 1.4.0 · http://127.0.0.1:${port}`),
+  console.log(
+    `Weltsicht · Pi Durable 1.4.0 · http://127.0.0.1:${port}${staticDir ? ' (UI + API)' : ' (API)'}`,
+  ),
 );
 let closing = false;
 const close = async () => {
