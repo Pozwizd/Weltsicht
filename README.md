@@ -74,6 +74,18 @@ npm run cli -- run template:perspectives --input "Разобрать архит�
 
 Готовые примеры находятся в каталоге [examples/](examples/README.md).
 
+## История версий и публикация HTTP API
+
+- **История ревизий и откат (M4-1):** каждое сохранение графа записывает снимок в `WorkflowHistoryDoc` (хранятся последние 30 версий). При снятом выделении на холсте панель **«История версий»** показывает структурный diff (`diffWorkflows`: добавленные/удалённые/изменённые узлы и связи) относительно текущего холста и позволяет откатиться к любой версии в один клик с созданием новой ревизии и optimistic-блокировкой (`expectedRevision`). Маршруты: `GET /api/workflows/:id/revisions`, `POST /api/workflows/:id/revisions/:rev/restore`.
+- **Публикация графов как HTTP API (M4-2):** любой сохранённый граф без узлов `approval` с неограниченным таймаутом (`seconds: 0`) можно опубликовать через панель **«HTTP API графа»** или `PUT /api/published/:slug` с опциональной фиксацией `pinnedRevision` и SHA-256 хешированным Bearer-токеном (открытый токен возвращается ровно один раз при выпуске/ротации и никогда не раскрывается через `GET /api/published`). Поддерживаются синхронный (`200`), асинхронный (`async: true`, `202`) и идемпотентный (`requestId`) режимы:
+
+```bash
+curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <BEARER_TOKEN>" \
+  -d '{"input":"Разобрать задачу","requestId":"req-1"}'
+```
+
 ## Проверки и структура репозитория
 
 ```powershell
@@ -86,7 +98,11 @@ npx ng build
 
 - `shared/`: `workflow.ts`, `node-registry.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`.
 - `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `sessions.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `http.ts`, `cli.ts`.
-- `src/app/`: редактор холста и панели (`providers-auth`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
+- `src/app/`: редактор холста и lazy-панели на `@defer` (`providers-auth`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
 - `examples/`: переносимый пакет [examples/verify-fix.harness.json](examples/verify-fix.harness.json) и расширение [examples/extensions/project-info.mjs](examples/extensions/project-info.mjs).
 
-Подробный архитектурный контракт: [docs/architecture/thinking-graph-v3.md](docs/architecture/thinking-graph-v3.md).
+## Лицензия и участие
+
+- Лицензия: [MIT License](LICENSE)
+- Руководство контрибьютора: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Архитектурный контракт: [docs/architecture/thinking-graph-v3.md](docs/architecture/thinking-graph-v3.md).
