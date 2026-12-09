@@ -744,6 +744,17 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         const origin = `http://${request.headers.host ?? '127.0.0.1:3001'}`;
         return send(response, 200, await runtime.publishedOpenApiSpec(origin));
       }
+      if (url.pathname === '/api/published/mcp' && request.method === 'POST') {
+        const payload = await body(request);
+        const auth =
+          typeof request.headers.authorization === 'string' ? request.headers.authorization : undefined;
+        const result = await runtime.handlePublishedMcp(null, payload, auth);
+        if (result.kind === 'accepted') {
+          response.writeHead(202).end();
+          return;
+        }
+        return send(response, 200, result.body);
+      }
       if (parts[1] === 'published' && parts.length === 3 && request.method === 'PUT') {
         const data = await body(request);
         if (typeof data['workflowId'] !== 'string') {
@@ -842,6 +853,17 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         });
         void stream.watch.closed.then(finish);
         return;
+      }
+      if (parts[1] === 'published' && parts[3] === 'mcp' && parts.length === 4 && request.method === 'POST') {
+        const payload = await body(request);
+        const auth =
+          typeof request.headers.authorization === 'string' ? request.headers.authorization : undefined;
+        const result = await runtime.handlePublishedMcp(decodeURIComponent(parts[2]), payload, auth);
+        if (result.kind === 'accepted') {
+          response.writeHead(202).end();
+          return;
+        }
+        return send(response, 200, result.body);
       }
       if (parts[1] === 'published' && parts[3] === 'run' && parts.length === 4 && request.method === 'POST') {
         const data = await body(request);

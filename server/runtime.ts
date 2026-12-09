@@ -112,6 +112,7 @@ import {
 } from './sessions.js';
 import { extractFragment } from '../shared/fragments.js';
 import type { WorkflowFragment } from '../shared/fragments.js';
+import { handlePublishedMcpRequest, type PublishedMcpDescriptor } from './published-mcp.js';
 export { ApiError } from './errors.js';
 
 const context = BACKGROUND_CONTEXT;
@@ -1861,6 +1862,48 @@ export async function openRuntime(
     }, context);
     return { launched, ref: await getRunRef(launched.id) };
   };
+  const invokePublished = async (
+    rawSlug: string,
+    input: {
+      input?: string;
+      payload?: unknown;
+      requestId?: string;
+      async?: boolean;
+      authorization?: string;
+    },
+  ): Promise<{ statusCode: 200 | 202; body: PublishedRunResponse }> => {
+    const ep = await resolveAuthorizedPublishedEndpoint(rawSlug, input.authorization);
+    const { resolvedInput, matched } = resolvePublishedWebhookInput(ep, input);
+    if (!matched) {
+      return {
+        statusCode: 200,
+        body: {
+          slug: ep.slug,
+          runId: '',
+          workflowId: ep.workflowId,
+          revision: ep.pinnedRevision ?? 0,
+          status: 'completed',
+          output: '',
+          skipped: true,
+          skipReason: 'Событие отфильтровано условием webhook-триггера.',
+          steps: [],
+        },
+      };
+    }
+    const { launched, ref } = await launchPublishedRun(ep, {
+      input: resolvedInput,
+      requestId: input.requestId,
+    });
+    if (input.async) {
+      return { statusCode: 202, body: formatPublishedRun(ep.slug, launched) };
+    }
+    if (launched.status === 'completed' || launched.status === 'failed' || launched.status === 'aborted') {
+      return { statusCode: 200, body: formatPublishedRun(ep.slug, launched) };
+    }
+    await harness.waitForTask(ref.taskId, context);
+    const finalRun = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+    return { statusCode: 200, body: formatPublishedRun(ep.slug, finalRun) };
+  };
   const activeScheduleRuns = new Set<string>();
   let closed = false;
   const executeScheduleById = async (
@@ -2625,47 +2668,45 @@ export async function openRuntime(
         delete pubDoc.endpoints[slug];
       }, context);
     },
-    invokePublished: async (
-      rawSlug: string,
-      input: {
-        input?: string;
-        payload?: unknown;
-        requestId?: string;
-        async?: boolean;
-        authorization?: string;
-      },
-    ): Promise<{ statusCode: 200 | 202; body: PublishedRunResponse }> => {
-      const ep = await resolveAuthorizedPublishedEndpoint(rawSlug, input.authorization);
-      const { resolvedInput, matched } = resolvePublishedWebhookInput(ep, input);
-      if (!matched) {
-        return {
-          statusCode: 200,
-          body: {
-            slug: ep.slug,
-            runId: '',
-            workflowId: ep.workflowId,
-            revision: ep.pinnedRevision ?? 0,
-            status: 'completed',
-            output: '',
-            skipped: true,
-            skipReason: 'Событие отфильтровано условием webhook-триггера.',
-            steps: [],
-          },
-        };
-      }
-      const { launched, ref } = await launchPublishedRun(ep, {
-        input: resolvedInput,
-        requestId: input.requestId,
+    invokePublished,
+    handlePublishedMcp: async (rawSlug: string | null, payload: unknown, authorization?: string) => {
+      const toDescriptor = (
+        ep: Pick<StoredPublishedEndpoint, 'slug' | 'title' | 'pinnedRevision' | 'requireAuth' | 'workflowId'>,
+        titles?: Map<string, string>,
+      ): PublishedMcpDescriptor => ({
+        slug: ep.slug,
+        title: titles?.get(ep.workflowId) ?? ep.title,
+        pinnedRevision: ep.pinnedRevision,
+        requireAuth: ep.requireAuth,
       });
-      if (input.async) {
-        return { statusCode: 202, body: formatPublishedRun(ep.slug, launched) };
-      }
-      if (launched.status === 'completed' || launched.status === 'failed' || launched.status === 'aborted') {
-        return { statusCode: 200, body: formatPublishedRun(ep.slug, launched) };
-      }
-      await harness.waitForTask(ref.taskId, context);
-      const finalRun = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
-      return { statusCode: 200, body: formatPublishedRun(ep.slug, finalRun) };
+      return handlePublishedMcpRequest(
+        { slug: rawSlug, payload, authorization },
+        {
+          authorizeSingle: async (slug, authHeader) => {
+            const ep = await resolveAuthorizedPublishedEndpoint(slug, authHeader);
+            const titles = new Map(
+              ((await workspace()).workflowIndex ?? []).map((item) => [item.id, item.title]),
+            );
+            return toDescriptor(ep, titles);
+          },
+          listAccessible: async (authHeader) => {
+            const index = (await workspace()).workflowIndex ?? [];
+            const titles = new Map(index.map((item) => [item.id, item.title]));
+            const pubSnapshot = await harness.snapshot(PublishedApiDoc, context);
+            const match = authHeader?.match(/^Bearer\s+(.+)$/i);
+            const token = match?.[1]?.trim() ?? '';
+            return Object.values(pubSnapshot?.endpoints ?? {})
+              .filter(
+                (ep) =>
+                  ep.enabled &&
+                  (!ep.requireAuth || (Boolean(token) && verifyBearerToken(token, ep.tokenHash ?? ''))),
+              )
+              .sort((a, b) => b.updatedAt - a.updatedAt)
+              .map((ep) => toDescriptor(ep, titles));
+          },
+          invoke: (slug, args) => invokePublished(slug, args),
+        },
+      );
     },
     getPublishedRun: async (
       rawSlug: string,
@@ -2697,9 +2738,35 @@ export async function openRuntime(
     },
     publishedOpenApiSpec: async (serverOrigin: string): Promise<Record<string, unknown>> => {
       const endpoints = (await listPublishedEndpoints()).filter((ep) => ep.enabled);
-      const paths: Record<string, unknown> = {};
+      const paths: Record<string, unknown> = {
+        '/api/published/mcp': {
+          post: {
+            summary: 'Streamable HTTP MCP server exposing all accessible published workflows',
+            operationId: 'mcp_catalog',
+            responses: {
+              '200': { description: 'JSON-RPC 2.0 MCP response' },
+              '202': { description: 'JSON-RPC notification accepted' },
+            },
+          },
+        },
+      };
       for (const ep of endpoints) {
         const security = ep.requireAuth ? [{ bearerAuth: [] }] : [];
+        paths[`/api/published/${ep.slug}/mcp`] = {
+          post: {
+            summary: `Streamable HTTP MCP server for "${ep.title}"`,
+            operationId: `mcp_${ep.slug}`,
+            security,
+            responses: {
+              '200': { description: 'JSON-RPC 2.0 MCP response' },
+              '202': { description: 'JSON-RPC notification accepted' },
+              '401': {
+                description: 'Unauthorized (missing or invalid Bearer token)',
+                content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } },
+              },
+            },
+          },
+        };
         paths[`/api/published/${ep.slug}/run`] = {
           post: {
             summary: `Run published workflow "${ep.title}"`,
@@ -2802,8 +2869,8 @@ export async function openRuntime(
         openapi: '3.1.0',
         info: {
           title: 'Weltsicht Published Workflows API',
-          version: '0.5.0',
-          description: 'Локальный HTTP API опубликованных графов Weltsicht.',
+          version: '0.9.0',
+          description: 'Локальный HTTP API и Streamable HTTP MCP опубликованных графов Weltsicht.',
         },
         servers: [{ url: serverOrigin }],
         components: {
