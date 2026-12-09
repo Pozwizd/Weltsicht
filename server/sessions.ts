@@ -847,6 +847,7 @@ export function resolveConversationTooling(
   mode: ToolExecutionModeChoice,
   codemodeExt?: Extension,
   toolSearchExt?: Extension,
+  extraTools: readonly ToolRegistration[] = [],
 ): {
   tools: ToolRegistration[];
   modelTools: ToolRegistration[] | null;
@@ -861,9 +862,17 @@ export function resolveConversationTooling(
         !entry.tool.name.startsWith('pi.codemode.'),
     );
   const selectedSet = new Set(selectedNames);
-  const selectedTools = domainEntries
+  const baseSelectedTools = domainEntries
     .filter((entry) => selectedSet.has(entry.tool.name))
     .map((entry) => entry.tool);
+  const seenToolNames = new Set(baseSelectedTools.map((t) => t.name));
+  const selectedTools = [...baseSelectedTools];
+  for (const extra of extraTools) {
+    if (!seenToolNames.has(extra.name)) {
+      seenToolNames.add(extra.name);
+      selectedTools.push(extra);
+    }
+  }
   const mcpTools = domainEntries
     .filter((entry) => entry.extension.name.startsWith('weltsicht-mcp'))
     .map((entry) => entry.tool);

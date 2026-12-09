@@ -275,6 +275,32 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         await readBody(request);
         return send(response, 200, await runtime.deleteMcpServer(decodeURIComponent(parts[2])));
       }
+      if (url.pathname === '/api/memory-connections' && request.method === 'GET') {
+        return send(response, 200, runtime.memoryConnections());
+      }
+      if (parts[1] === 'memory-connections' && parts.length === 3) {
+        const connId = decodeURIComponent(parts[2]);
+        if (request.method === 'PUT') {
+          const data = await body(request);
+          if (typeof data['backend'] !== 'string' || typeof data['url'] !== 'string') {
+            throw new ApiError(400, 'Укажите backend и url подключения памяти.');
+          }
+          return send(
+            response,
+            200,
+            await runtime.saveMemoryConnection(connId, {
+              backend: data['backend'],
+              url: data['url'],
+              ...(typeof data['namespace'] === 'string' ? { namespace: data['namespace'] } : {}),
+              ...(typeof data['secret'] === 'string' ? { secret: data['secret'] } : {}),
+            }),
+          );
+        }
+        if (request.method === 'DELETE') {
+          await readBody(request);
+          return send(response, 200, await runtime.deleteMemoryConnection(connId));
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/extensions')
         return send(response, 200, runtime.extensionsStatus());
       if (request.method === 'POST' && url.pathname === '/api/extensions/load') {

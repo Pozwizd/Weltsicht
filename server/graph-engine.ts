@@ -1,6 +1,7 @@
+import type { Context } from '@earendil-works/chord/context';
 import { defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId, TaskId, PhaseHandler } from '@earendil-works/pi-durable';
-import { evaluateCondition, interpolate, nodeDefinition } from '../shared/workflow.js';
+import { evaluateCondition, interpolate, isMemoryNode, nodeDefinition } from '../shared/workflow.js';
 import type {
   Artifact,
   CanvasNode,
@@ -14,6 +15,7 @@ import type {
   ToolCallTrace,
   WorkflowStopPolicy,
 } from '../shared/workflow.js';
+import type { MemoryBinding } from './memory-engine.js';
 import type { RunDoc, ThinkingNode } from './runtime.js';
 import type { SubworkflowContextState } from './sessions.js';
 
@@ -45,16 +47,18 @@ type ChildWait = { child: TaskId<NodeResult>; nodeId: string; inputs: Artifact[]
 type Phase =
   | (Ledger & { phase: 'dispatch' })
   | (Ledger & { phase: 'result'; children: ChildWait[] })
-  | (Ledger & { phase: 'human'; nodeId: string; stepId: string; inputs: Artifact[]; values: Values });
+  | (Ledger & { phase: 'human'; nodeId: string; stepId: string; inputs: Artifact[]; values: Values })
+  | { phase: 'consolidate' };
 
 function loopBodyNodes(graph: Diagram, loopLink: Diagram['links'][number]): Set<string> {
+  const flowLinks = graph.links.filter((link) => link.targetPort !== 'memory');
   const forwardFromTarget = new Set<string>();
   const stackF = [loopLink.to];
   while (stackF.length) {
     const id = stackF.pop()!;
     if (forwardFromTarget.has(id)) continue;
     forwardFromTarget.add(id);
-    for (const link of graph.links) if (!link.loop && link.from === id) stackF.push(link.to);
+    for (const link of flowLinks) if (!link.loop && link.from === id) stackF.push(link.to);
   }
   const backwardFromSource = new Set<string>();
   const stackB = [loopLink.from];
@@ -62,7 +66,7 @@ function loopBodyNodes(graph: Diagram, loopLink: Diagram['links'][number]): Set<
     const id = stackB.pop()!;
     if (backwardFromSource.has(id)) continue;
     backwardFromSource.add(id);
-    for (const link of graph.links) if (!link.loop && link.to === id) stackB.push(link.from);
+    for (const link of flowLinks) if (!link.loop && link.to === id) stackB.push(link.from);
   }
   const body = new Set<string>();
   for (const id of forwardFromTarget) if (backwardFromSource.has(id)) body.add(id);
@@ -72,7 +76,7 @@ function loopBodyNodes(graph: Diagram, loopLink: Diagram['links'][number]): Set<
 function allLoopBodyNodes(graph: Diagram): Set<string> {
   const all = new Set<string>();
   for (const link of graph.links) {
-    if (!link.loop) continue;
+    if (!link.loop || link.targetPort === 'memory') continue;
     for (const id of loopBodyNodes(graph, link)) all.add(id);
   }
   return all;
@@ -88,13 +92,14 @@ function route(
 ): { ledger: Ledger; limitExceeded?: string } {
   const edges = { ...ledger.edges };
   const iterations = { ...(ledger.iterations ?? {}) };
-  for (const link of graph.links) {
+  const flowLinks = graph.links.filter((edge) => edge.targetPort !== 'memory');
+  for (const link of flowLinks) {
     if (link.loop && link.to === nodeId && edges[link.id]?.status === 'active') {
       edges[link.id] = { status: 'pending', artifact: null };
     }
   }
   const loopEdge = artifact
-    ? graph.links.find((edge) => edge.from === nodeId && edge.output === branch && edge.loop)
+    ? flowLinks.find((edge) => edge.from === nodeId && edge.output === branch && edge.loop)
     : undefined;
   if (loopEdge) {
     if (stopPolicy?.maxLoops) {
@@ -117,7 +122,7 @@ function route(
     }
     const body = loopBodyNodes(graph, loopEdge);
     iterations[nodeId] = used + 1;
-    for (const edge of graph.links) {
+    for (const edge of flowLinks) {
       if (!edge.loop && body.has(edge.from)) {
         edges[edge.id] = { status: 'pending', artifact: null };
       } else if (edge.loop && body.has(edge.from) && edge.id !== loopEdge.id) {
@@ -135,7 +140,7 @@ function route(
       },
     };
   }
-  for (const link of graph.links.filter((edge) => edge.from === nodeId)) {
+  for (const link of flowLinks.filter((edge) => edge.from === nodeId)) {
     edges[link.id] =
       artifact && link.output === branch
         ? { status: 'active', artifact }
@@ -213,9 +218,19 @@ function sumRunUsage(steps: RunStep[]): StepUsage | undefined {
   return counted ? totals : undefined;
 }
 
+export type GraphEngineHooksRef = {
+  current?: {
+    onCycleComplete?: (graph: Diagram, run: Readonly<RunState>, ctx: Context) => Promise<void>;
+  };
+};
+
 // Each run has its own durable ledger. Every edge is resolved exactly once, including inactive branches.
 // A collector is runnable only after all its predecessors resolve, and consumes all active inputs once.
-export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof ThinkingNode) {
+export function createGraphEngine(
+  runDoc: typeof RunDoc,
+  nodeTask: typeof ThinkingNode,
+  hooksRef?: GraphEngineHooksRef,
+) {
   const guarded =
     <P extends Phase['phase']>(
       handler: PhaseHandler<Input, Extract<Phase, { phase: P }>, Phase, string, object>,
@@ -260,8 +275,16 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
         .at(-1)?.output ?? ''
     );
   };
+  const hasCycleCompleteHooks = (graph: Diagram): boolean =>
+    Boolean(
+      hooksRef?.current?.onCycleComplete &&
+        graph.links.some(
+          (link) => link.targetPort === 'memory' && (link.memorySlots ?? []).includes('onCycleComplete'),
+        ),
+    );
   const finishWithStopReason = (
     run: RunState,
+    graph: Diagram,
     policy: WorkflowStopPolicy | undefined,
     reason: RunStopReason,
     now: number,
@@ -281,8 +304,12 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
     const output = collectFinalOutput(run, mode === 'completed');
     if (output) run.output = output;
     if (mode === 'completed') {
-      run.status = 'completed';
       run.error = '';
+      if (hasCycleCompleteHooks(graph)) {
+        run.status = 'running';
+        return { status: 'running' as const, checkpoint: { phase: 'consolidate' as const } };
+      }
+      run.status = 'completed';
       return { status: 'terminal' as const, outcome: { status: 'completed' as const, result: run.output } };
     }
     run.status = 'failed';
@@ -351,7 +378,9 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
     initial: ({ graph, reused }) => {
       let ledger: Ledger = {
         edges: Object.fromEntries(
-          graph.links.map((link) => [link.id, { status: 'pending', artifact: null }]),
+          graph.links
+            .filter((link) => link.targetPort !== 'memory')
+            .map((link) => [link.id, { status: 'pending', artifact: null }]),
         ),
         done: [],
         count: 0,
@@ -372,11 +401,13 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             iterations: { ...(task.state.checkpoint.iterations ?? {}) },
           };
           const graph = task.input.graph;
+          const flowNodes = graph.nodes.filter((node) => !isMemoryNode(node.type));
+          const flowLinks = graph.links.filter((link) => link.targetPort !== 'memory');
           const loopNodes = allLoopBodyNodes(graph);
           const nextIteration = (nodeId: string) =>
             loopNodes.has(nodeId) ? run.steps.filter((item) => item.nodeId === nodeId).length + 1 : undefined;
           const inputsFor = (nodeId: string) => {
-            const activeLoops = graph.links.filter(
+            const activeLoops = flowLinks.filter(
               (link) => link.loop && link.to === nodeId && ledger.edges[link.id]?.status === 'active',
             );
             if (activeLoops.length) {
@@ -384,18 +415,19 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
                 ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : [],
               );
             }
-            return graph.links
+            return flowLinks
               .filter((link) => !link.loop && link.to === nodeId)
               .flatMap((link) => (ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : []));
           };
           const policy = graph.stopPolicy;
-          while (ledger.done.length < graph.nodes.length) {
+          while (ledger.done.length < flowNodes.length) {
             if (
               policy?.maxDurationSeconds &&
               runtime.now() - run.startedAt >= policy.maxDurationSeconds * 1000
             ) {
               return finishWithStopReason(
                 run,
+                graph,
                 policy,
                 {
                   kind: 'max_duration',
@@ -404,13 +436,13 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
                 runtime.now(),
               );
             }
-            const ready = graph.nodes.filter((candidate) => {
+            const ready = flowNodes.filter((candidate) => {
               if (ledger.done.includes(candidate.id)) return false;
-              const hasActiveLoop = graph.links.some(
+              const hasActiveLoop = flowLinks.some(
                 (link) => link.loop && link.to === candidate.id && ledger.edges[link.id]?.status === 'active',
               );
               if (hasActiveLoop) return true;
-              return graph.links
+              return flowLinks
                 .filter((link) => !link.loop && link.to === candidate.id)
                 .every((link) => ledger.edges[link.id].status !== 'pending');
             });
@@ -489,6 +521,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               ) {
                 return finishWithStopReason(
                   run,
+                  graph,
                   policy,
                   { kind: 'goal_reached', message: 'Достигнуто стоп-условие агента по ответу.' },
                   runtime.now(),
@@ -500,6 +533,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
                 if (policy) {
                   return finishWithStopReason(
                     run,
+                    graph,
                     policy,
                     { kind: 'max_loops', message: routed.limitExceeded },
                     runtime.now(),
@@ -535,11 +569,26 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               for (const node of batch) {
                 const inputs = inputsFor(node.id);
                 const values = valuesFor(task.input.input, inputs);
+                const memoryBindings: MemoryBinding[] = graph.links
+                  .filter((l) => l.to === node.id && l.targetPort === 'memory')
+                  .flatMap((l) => {
+                    const src = graph.nodes.find((n) => n.id === l.from);
+                    return src && isMemoryNode(src.type)
+                      ? [
+                          {
+                            node: JSON.parse(JSON.stringify(src)) as CanvasNode,
+                            slots: [...(l.memorySlots ?? [])],
+                          },
+                        ]
+                      : [];
+                  });
                 const child = await tx.createTask(
                   nodeTask,
                   {
                     node,
                     values,
+                    workflowId: graph.id,
+                    ...(memoryBindings.length ? { memoryBindings } : {}),
                     ...(task.input.sessionId ? { sessionId: task.input.sessionId } : {}),
                     ...(task.input.sessionConversationId
                       ? { sessionConversationId: task.input.sessionConversationId }
@@ -599,9 +648,13 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             .join('\n\n');
           const usage = sumRunUsage(run.steps);
           if (usage) run.usage = usage;
-          run.status = 'completed';
           run.finishedAt = runtime.now();
           run.pending = null;
+          if (hasCycleCompleteHooks(graph)) {
+            run.status = 'running';
+            return { status: 'running', checkpoint: { phase: 'consolidate' } };
+          }
+          run.status = 'completed';
           return { status: 'terminal', outcome: { status: 'completed', result: run.output } };
         }, ctx);
       }),
@@ -680,6 +733,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               if (policy && !failureError && !abortedError) {
                 return finishWithStopReason(
                   run,
+                  task.input.graph,
                   policy,
                   { kind: 'max_loops', message: routed.limitExceeded },
                   runtime.now(),
@@ -701,19 +755,22 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
           if (goalStopReached) {
             return finishWithStopReason(
               run,
+              task.input.graph,
               policy,
               { kind: 'goal_reached', message: 'Достигнуто стоп-условие агента по ответу.' },
               runtime.now(),
               'completed',
             );
           }
-          if (ledger.done.length < task.input.graph.nodes.length && policy) {
+          const flowNodeCount = task.input.graph.nodes.filter((node) => !isMemoryNode(node.type)).length;
+          if (ledger.done.length < flowNodeCount && policy) {
             if (
               policy.maxDurationSeconds &&
               runtime.now() - run.startedAt >= policy.maxDurationSeconds * 1000
             ) {
               return finishWithStopReason(
                 run,
+                task.input.graph,
                 policy,
                 {
                   kind: 'max_duration',
@@ -725,6 +782,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             if (policy.maxTokens && (usage?.totalTokens ?? 0) >= policy.maxTokens) {
               return finishWithStopReason(
                 run,
+                task.input.graph,
                 policy,
                 {
                   kind: 'max_tokens',
@@ -741,6 +799,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               if (toolErrors >= policy.maxToolErrors) {
                 return finishWithStopReason(
                   run,
+                  task.input.graph,
                   policy,
                   {
                     kind: 'max_tool_errors',
@@ -826,6 +885,7 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               if (task.input.graph.stopPolicy) {
                 return finishWithStopReason(
                   run,
+                  task.input.graph,
                   task.input.graph.stopPolicy,
                   { kind: 'max_loops', message: routed.limitExceeded },
                   runtime.now(),
@@ -849,6 +909,20 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
           if (abort) runtime.signal.removeEventListener('abort', abort);
           await watch.stop();
         }
+      }),
+      consolidate: guarded<'consolidate'>(async (task, runtime, ctx) => {
+        const snap = await runtime.snapshot(runDoc, runtime.conversationId, ctx);
+        if (snap && hooksRef?.current?.onCycleComplete) {
+          await hooksRef.current.onCycleComplete(task.input.graph, snap, ctx).catch(() => undefined);
+        }
+        await runtime.commit(async (tx) => {
+          const run = await tx.doc(runDoc, runtime.conversationId);
+          run.status = 'completed';
+          run.error = '';
+          run.pending = null;
+          if (!run.finishedAt) run.finishedAt = runtime.now();
+          return { status: 'terminal', outcome: { status: 'completed', result: run.output } };
+        }, ctx);
       }),
     },
     abort: (_task, runtime, ctx) =>
@@ -885,17 +959,20 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
       config: node.config,
       incoming: diagram.links
         .filter((link) => link.to === node.id)
-        .map(({ id, from, output, targetPort, loop }) => ({
+        .map(({ id, from, output, targetPort, loop, memorySlots }) => ({
           id,
           from,
           output,
           targetPort,
           loop: Boolean(loop),
+          memorySlots: memorySlots ?? null,
+          memConfig:
+            targetPort === 'memory' ? (diagram.nodes.find((n) => n.id === from)?.config ?? null) : null,
         }))
         .sort((a, b) => a.id.localeCompare(b.id)),
     });
   const dirty = new Set([restartNodeId]);
-  for (const node of graph.nodes) {
+  for (const node of graph.nodes.filter((item) => !isMemoryNode(item.type))) {
     const before = previous.nodes.find((item) => item.id === node.id);
     const matchingSteps = source.steps.filter((item) => item.nodeId === node.id);
     const step = matchingSteps[0];
@@ -915,7 +992,7 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
   while (changed) {
     changed = false;
     for (const edge of graph.links)
-      if (!edge.loop && dirty.has(edge.from) && !dirty.has(edge.to)) {
+      if (!edge.loop && edge.targetPort !== 'memory' && dirty.has(edge.from) && !dirty.has(edge.to)) {
         dirty.add(edge.to);
         changed = true;
       }

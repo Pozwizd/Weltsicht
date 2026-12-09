@@ -3,52 +3,76 @@ import type { Extension, Harness } from '@earendil-works/pi-durable';
 import type { Models } from '@earendil-works/pi-ai/models';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
+  collectLoopBodyNodes,
   defaultInputPort,
+  defaultMemorySlots,
   emptyDiagram,
+  formatMemorySlotsLabel,
   isBranchNode,
+  isMemoryNode,
   isValidProviderId,
   layoutDiagram,
   makeLink,
+  makeMemoryLink,
   makeNode,
+  MAX_MEMORY_PUSH_TOKENS,
+  MEMORY_SLOTS,
   nodeDefinition,
   NODE_TYPES,
   parseDiagram,
   validateWorkflow,
 } from '../shared/workflow.js';
-import type { CanvasLink, CanvasNode, Diagram, NodeType, RuntimeHealth } from '../shared/workflow.js';
+import type {
+  CanvasLink,
+  CanvasNode,
+  Diagram,
+  MemorySlot,
+  NodeType,
+  RuntimeHealth,
+} from '../shared/workflow.js';
 import { ApiError } from './errors.js';
 
 const context = BACKGROUND_CONTEXT;
 
-const SYSTEM_PROMPT = `Ты проектируешь исполняемые графы мышления Weltsicht версии 3.
+const SYSTEM_PROMPT = `Ты — Агент-Архитектор исполняемых графов мышления Weltsicht версии 3.
 Верни ТОЛЬКО валидный JSON без пояснений и markdown-обёртки в формате:
 {
   "title": "Краткое название графа",
   "nodes": [
     {
       "id": "короткий_id",
-      "type": "input | context | agent | condition | output | wait | collect | transform | approval",
+      "type": "input | context | agent | condition | output | wait | collect | transform | approval | memory_canon | memory_state | memory_wiki | memory_rag | memory_experiential",
       "label": "Название шага",
       "instructions": "только для agent",
       "prompt": "только для agent, можно {{input}}, {{previous}}, {{context}}",
-      "text": "для context, transform, output, approval",
+      "text": "для context, transform, output, approval, memory_canon, memory_wiki",
       "source": "previous или input (для condition)",
       "operator": "contains или equals (для condition)",
       "value": "строка условия (для condition)",
-      "seconds": 0
+      "seconds": 0,
+      "memoryBackend": "опц. для узлов памяти (markdown_inline, sqlite_local, markdown_wiki, local_bm25, hindsight, qdrant, postgres)",
+      "memorySourcePath": "опц. SOUL.md / AGENTS.md / wiki / bankId",
+      "memoryPushTokens": 500,
+      "memoryStreamScope": "dialogue | repo_docs | user_profile"
     }
   ],
   "links": [
-    { "from": "id_источника", "to": "id_цели", "output": "default | true | false", "label": "" }
+    { "from": "id_источника", "to": "id_цели", "output": "default | true | false", "targetPort": "input | memory", "loop": false, "memorySlots": ["onCycleBoot", "onBeforeStep", "stepTools", "onAfterStep", "onCycleComplete"], "label": "" }
   ]
 }
 
-Правила графа:
-- Ровно один узел type="input" в начале и минимум один узел type="output" в конце.
-- Граф без циклов, все узлы достижимы от "input".
+Правила графа и архитектуры памяти (5 ортогональных модулей + 4 слота):
+- Ровно один узел type="input" в начале и минимум один узел type="output" в конце. Все узлы потока достижимы от "input". Циклы допускаются только через loop=true от "condition"/"approval".
 - Если две и более ветвей сходятся в один шаг, обязательно ставь перед ним узел type="collect".
 - Для condition и approval обязательно подключай оба выхода: output="true" (Да) и output="false" (Нет).
-- У output нет исходящих связей. У input нет входящих связей.`;
+- Модули памяти (memory_*) подключаются к AI-узлам (type="agent") через targetPort="memory" и слоты memorySlots:
+  1. Canon/Rules (memory_canon): onCycleBoot (SOUL.md/AGENTS.md — без подключений).
+  2. State & Ledger (memory_state): onBeforeStep + stepTools + onAfterStep (SQLite/raw_events).
+  3. Living Wiki (memory_wiki): stepTools или onCycleComplete (репозиторий/ADR, scope="repo_docs").
+  4. Reference RAG (memory_rag): stepTools (Pull поиск по корпусу/коду).
+  5. Experiential Memory (memory_experiential): onBeforeStep + stepTools + onCycleComplete (Hindsight/опыт).
+- Матрица выбора по архетипу: Личность = Canon+State+Experiential; Код-воркер = Canon+State+Living Wiki(+RAG); Гибрид = Canon+State+Experiential(user_profile)+Wiki/RAG(repo_docs); Исследователь = Canon+State+RAG+Living Wiki.
+- 4 жёстких правила: не смешивай авто-запись Wiki и Experiential в одном scope; при подключении Experiential обязательно подключай State & Ledger (onAfterStep); внутри loop-цикла Experiential пишет только в onCycleComplete; сумма memoryPushTokens в onBeforeStep на одном agent <= 2500.`;
 
 type RawDraft = {
   title?: unknown;
@@ -124,6 +148,42 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
     }
     if (typeof n['seconds'] === 'number' && Number.isFinite(n['seconds']))
       node.config.seconds = Math.max(0, Math.min(86400, n['seconds']));
+    if (isMemoryNode(node.type)) {
+      const allowedBackends = nodeDefinition(node.type)
+        .fields.find((f) => f.key === 'memoryBackend')
+        ?.options?.map((o) => o.value);
+      if (typeof n['memoryBackend'] === 'string' && allowedBackends?.includes(n['memoryBackend'])) {
+        node.config.memoryBackend = n['memoryBackend'] as CanvasNode['config']['memoryBackend'];
+      }
+      if (
+        typeof n['memoryConnectionId'] === 'string' &&
+        /^[a-zA-Z0-9_-]{1,80}$/.test(n['memoryConnectionId'].trim())
+      ) {
+        node.config.memoryConnectionId = n['memoryConnectionId'].trim();
+      }
+      if (
+        typeof n['memorySourcePath'] === 'string' &&
+        !n['memorySourcePath'].includes('..') &&
+        !n['memorySourcePath'].includes('\0')
+      ) {
+        node.config.memorySourcePath = n['memorySourcePath'].trim().slice(0, 200);
+      }
+      if (typeof n['memoryPushTokens'] === 'number' && Number.isFinite(n['memoryPushTokens'])) {
+        node.config.memoryPushTokens = Math.max(
+          0,
+          Math.min(MAX_MEMORY_PUSH_TOKENS, Math.round(n['memoryPushTokens'])),
+        );
+      }
+      if (n['memoryRawLedger'] === 'on' || n['memoryRawLedger'] === 'off') {
+        node.config.memoryRawLedger = n['memoryRawLedger'];
+      }
+      const allowedScopes = nodeDefinition(node.type)
+        .fields.find((f) => f.key === 'memoryStreamScope')
+        ?.options?.map((o) => o.value);
+      if (typeof n['memoryStreamScope'] === 'string' && allowedScopes?.includes(n['memoryStreamScope'])) {
+        node.config.memoryStreamScope = n['memoryStreamScope'] as CanvasNode['config']['memoryStreamScope'];
+      }
+    }
 
     idMap.set(rawId, node.id);
     nodes.push(node);
@@ -139,6 +199,24 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
     if (!from || !to || from === to) continue;
     const sourceNode = nodes.find((node) => node.id === from)!;
     const targetNode = nodes.find((node) => node.id === to)!;
+    if (isMemoryNode(sourceNode.type)) {
+      if (targetNode.type !== 'agent') continue;
+      const rawSlots = Array.isArray(l['memorySlots'])
+        ? l['memorySlots'].filter(
+            (slot): slot is MemorySlot =>
+              typeof slot === 'string' && (MEMORY_SLOTS as readonly string[]).includes(slot),
+          )
+        : [];
+      links.push(
+        makeMemoryLink(
+          from,
+          to,
+          sourceNode.type,
+          rawSlots.length ? rawSlots : defaultMemorySlots(sourceNode.type),
+        ),
+      );
+      continue;
+    }
     let output: CanvasLink['output'] = 'default';
     if (isBranchNode(sourceNode.type)) {
       if (l['output'] === 'true' || l['output'] === 'false') output = l['output'];
@@ -149,14 +227,21 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
       }
     }
     const link = makeLink(from, to, output, defaultInputPort(targetNode.type));
+    if (l['loop'] === true && isBranchNode(sourceNode.type)) {
+      link.loop = true;
+      link.dashed = true;
+    }
     if (typeof l['label'] === 'string' && l['label'].trim()) link.label = l['label'].trim().slice(0, 120);
     links.push(link);
   }
 
   for (const node of [...nodes]) {
+    if (isMemoryNode(node.type)) continue;
     const def = nodeDefinition(node.type);
     if (!def.inputs.length || def.inputs[0].multiple) continue;
-    const incoming = links.filter((link) => link.to === node.id);
+    const incoming = links.filter(
+      (link) => link.to === node.id && !link.loop && link.targetPort !== 'memory',
+    );
     if (incoming.length <= 1) continue;
     const collector = makeNode('collect', 0, 0, 'Сбор результатов');
     nodes.push(collector);
@@ -165,6 +250,51 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
       incomingIds.has(link.id) ? { ...link, to: collector.id, targetPort: 'items' } : link,
     );
     links.push(makeLink(collector.id, node.id, 'default', defaultInputPort(node.type)));
+  }
+
+  // Enforce the 4 memory architecture rules gracefully on LLM-generated drafts
+  const loopNodes = collectLoopBodyNodes({ ...diagram, nodes, links });
+  const expAgents = new Set(
+    links
+      .filter(
+        (l) =>
+          l.targetPort === 'memory' && nodes.find((n) => n.id === l.from)?.type === 'memory_experiential',
+      )
+      .map((l) => l.to),
+  );
+  if (expAgents.size) {
+    const hasRawLedger = links.some(
+      (l) =>
+        l.targetPort === 'memory' &&
+        nodes.find((n) => n.id === l.from)?.type === 'memory_state' &&
+        l.memorySlots?.includes('onAfterStep'),
+    );
+    if (!hasRawLedger) {
+      const stateNode = makeNode('memory_state', 0, 0, 'State & Ledger (страховка)');
+      nodes.push(stateNode);
+      const firstAgentId = [...expAgents][0];
+      links.push(
+        makeMemoryLink(stateNode.id, firstAgentId, 'memory_state', [
+          'onBeforeStep',
+          'stepTools',
+          'onAfterStep',
+        ]),
+      );
+    }
+  }
+  for (const link of links) {
+    if (link.targetPort !== 'memory') continue;
+    const src = nodes.find((n) => n.id === link.from);
+    if (
+      src?.type === 'memory_experiential' &&
+      loopNodes.has(link.to) &&
+      link.memorySlots?.includes('onAfterStep')
+    ) {
+      const fixed = link.memorySlots.filter((s) => s !== 'onAfterStep');
+      if (!fixed.includes('onCycleComplete')) fixed.push('onCycleComplete');
+      link.memorySlots = fixed;
+      link.label = formatMemorySlotsLabel(fixed);
+    }
   }
 
   diagram.nodes = nodes;
