@@ -1,6 +1,7 @@
 import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
 import type {
   EvalCase,
+  EvalModelOverride,
   KnowledgeDocSummary,
   McpServerStatus,
   OpenAIAuthStatus,
@@ -257,15 +258,21 @@ export class RunExecutionStore {
     return saved;
   }
 
-  async runEvalSuite(cases?: EvalCase[]): Promise<WorkflowEvalSuite | undefined> {
+  async runEvalSuite(
+    payload?: EvalCase[] | { cases?: EvalCase[]; revision?: number; modelOverride?: EvalModelOverride },
+  ): Promise<WorkflowEvalSuite | undefined> {
     if (this.evalBusy() || this.saveBusy()) return undefined;
+    const cases = Array.isArray(payload) ? payload : payload?.cases;
+    const requestedRevision = Array.isArray(payload) ? undefined : payload?.revision;
+    const modelOverride = Array.isArray(payload) ? undefined : payload?.modelOverride;
     this.evalBusy.set(true);
     this.evalError.set('');
     try {
       const saved = await this.saveWorkflow();
       if (!saved) return undefined;
       if (cases) await this.saveEvalCases(cases);
-      const result = await runtimeApi.evalsRun(saved.workflow.id, saved.revision);
+      const targetRevision = requestedRevision && requestedRevision > 0 ? requestedRevision : saved.revision;
+      const result = await runtimeApi.evalsRun(saved.workflow.id, targetRevision, modelOverride);
       this.evalSuite.set(result);
       void this.refreshRuns();
       return result;

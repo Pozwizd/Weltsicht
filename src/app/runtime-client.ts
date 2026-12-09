@@ -3,6 +3,7 @@ import type {
   ConditionOperator,
   Diagram,
   EvalCase,
+  EvalModelOverride,
   KnowledgeDocSummary,
   McpServerStatus,
   NodeConfig,
@@ -210,11 +211,11 @@ export const runtimeApi = {
       method: 'PUT',
       body: JSON.stringify({ cases }),
     }),
-  evalsRun: (workflowId: string, revision: number) =>
+  evalsRun: (workflowId: string, revision: number, modelOverride?: EvalModelOverride) =>
     api<WorkflowEvalSuite>(`/workflows/${workflowId}/evals/run`, {
       method: 'POST',
       signal: AbortSignal.timeout(120000),
-      body: JSON.stringify({ revision }),
+      body: JSON.stringify({ revision, ...(modelOverride ? { modelOverride } : {}) }),
     }),
   sessions: () => api<SessionState[]>('/sessions'),
   createSession: (body: {

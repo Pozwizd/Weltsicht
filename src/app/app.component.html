@@ -1021,6 +1021,7 @@
                   <app-eval-panel
                     [workflowId]="diagram().id"
                     [suite]="evalSuite()"
+                    [revisions]="revisions()"
                     [busy]="evalBusy()"
                     [error]="evalError()"
                     (saveCases)="saveEvalCases($event)"

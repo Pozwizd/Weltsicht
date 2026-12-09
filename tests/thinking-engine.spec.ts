@@ -385,3 +385,41 @@ test('supports json_path condition operator in UI inspector and runtime executio
   await page.getByRole('button', { name: 'Шаги', exact: true }).click();
   await expect(page.locator('.step-list')).toContainText('Нужен анализ');
 });
+
+test('supports Evals v2 json_schema rule and A/B comparison across saved workflow revisions', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  const graph = templateDiagram('starter');
+  graph.nodes[2].config.text = '{"ok":true,"task":"{{input}}"}';
+  await importGraph(page, graph);
+
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+
+  await page.getByRole('textbox', { name: 'Название графа' }).fill('Eval v2 v2');
+  await page.getByRole('textbox', { name: 'Название графа' }).press('Tab');
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+
+  await page.getByRole('button', { name: 'Журнал выполнения' }).click();
+  await page.getByRole('button', { name: 'Проверка', exact: true }).click();
+
+  await page.getByRole('button', { name: '+ Добавить кейс' }).click();
+  await page.getByLabel('Входная задача кейса').fill('test-payload');
+  await page.getByLabel('Правило проверки').selectOption('json_schema');
+  await page.getByLabel('Ожидаемое значение проверки').fill('{"type":"object","required":["ok","task"]}');
+  await page.getByRole('button', { name: 'Прогнать набор' }).click();
+  await expect(page.locator('.eval-batch-header').first()).toContainText('Пройдено 1 из 1');
+
+  await page.locator('.eval-panel details.schedule-advanced summary').click();
+  await page.getByLabel('Версия графа для проверки').selectOption('1');
+  await page.getByRole('button', { name: 'Прогнать набор' }).click();
+
+  const matrix = page.getByLabel('Сравнение прогонов A/B');
+  await expect(matrix).toBeVisible();
+  await expect(matrix).toContainText('v1');
+  await expect(matrix).toContainText('v2');
+  await expect(matrix).toContainText('A: ✓');
+  await expect(matrix).toContainText('B: ✓');
+});

@@ -27,6 +27,7 @@ import {
   edge,
   emptyDiagram,
   EvalCase,
+  EvalModelOverride,
   evaluateAgentReadiness,
   generatePiExtensionTs,
   isBranchNode,
@@ -2115,7 +2116,7 @@ export class AppComponent {
   }
 
   async refreshEvals(): Promise<void> {
-    await this.runStore.refreshEvals();
+    await Promise.all([this.runStore.refreshEvals(), this.loadRevisions()]);
   }
 
   async saveEvalCases(cases: EvalCase[]): Promise<void> {
@@ -2127,9 +2128,11 @@ export class AppComponent {
     }
   }
 
-  async runEvalSuite(cases: EvalCase[]): Promise<void> {
+  async runEvalSuite(
+    payload: EvalCase[] | { cases: EvalCase[]; revision?: number; modelOverride?: EvalModelOverride },
+  ): Promise<void> {
     try {
-      const result = await this.runStore.runEvalSuite(cases);
+      const result = await this.runStore.runEvalSuite(payload);
       const latest = result?.batches[0];
       if (latest) {
         this.notify(`Проверка завершена: пройдено ${latest.passedCount} из ${latest.totalCount}.`);

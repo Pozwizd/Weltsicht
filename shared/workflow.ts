@@ -151,13 +151,36 @@ export type McpServerStatus = {
   hasHeaders?: boolean;
   error?: string;
 };
-export type EvalAssertionType = 'not_empty' | 'contains';
+export type EvalAssertionType =
+  | 'not_empty'
+  | 'contains'
+  | 'not_contains'
+  | 'equals'
+  | 'regex'
+  | 'json_path'
+  | 'json_schema'
+  | 'llm_judge';
+export const EVAL_ASSERTION_TYPES: readonly EvalAssertionType[] = [
+  'not_empty',
+  'contains',
+  'not_contains',
+  'equals',
+  'regex',
+  'json_path',
+  'json_schema',
+  'llm_judge',
+];
+export type EvalModelOverride = { provider: string; model: string };
 export type EvalCase = {
   id: string;
   label: string;
   input: string;
   assertion: EvalAssertionType;
   expected: string;
+  maxTokens?: number;
+  maxDurationMs?: number;
+  judgeProvider?: string;
+  judgeModel?: string;
 };
 export type EvalCaseResult = {
   caseId: string;
@@ -171,6 +194,8 @@ export type EvalCaseResult = {
   durationMs: number;
   totalTokens: number;
   error?: string;
+  reason?: string;
+  judgeVerdict?: string;
 };
 export type EvalBatchResult = {
   id: string;
@@ -178,6 +203,9 @@ export type EvalBatchResult = {
   createdAt: number;
   passedCount: number;
   totalCount: number;
+  totalTokens?: number;
+  totalDurationMs?: number;
+  modelOverride?: EvalModelOverride;
   results: EvalCaseResult[];
 };
 export type WorkflowEvalSuite = {

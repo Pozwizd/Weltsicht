@@ -420,7 +420,32 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         const data = await body(request);
         if (!Number.isSafeInteger(data['revision']) || Number(data['revision']) < 1)
           throw new ApiError(400, 'Укажите сохранённую версию графа.');
-        return send(response, 200, await runtime.runEvals(parts[2], Number(data['revision'])));
+        let modelOverride: { provider: string; model: string } | undefined;
+        if (data['modelOverride'] !== undefined && data['modelOverride'] !== null) {
+          const mo = data['modelOverride'];
+          if (
+            !mo ||
+            typeof mo !== 'object' ||
+            Array.isArray(mo) ||
+            typeof (mo as Record<string, unknown>)['provider'] !== 'string' ||
+            typeof (mo as Record<string, unknown>)['model'] !== 'string'
+          ) {
+            throw new ApiError(400, 'Некорректное поле modelOverride.');
+          }
+          modelOverride = {
+            provider: (mo as Record<string, unknown>)['provider'] as string,
+            model: (mo as Record<string, unknown>)['model'] as string,
+          };
+        }
+        return send(
+          response,
+          200,
+          await runtime.runEvals(
+            parts[2],
+            Number(data['revision']),
+            modelOverride ? { modelOverride } : undefined,
+          ),
+        );
       }
       if (parts[1] === 'workflows' && parts[3] === 'runs' && parts.length === 4) {
         if (request.method === 'GET') return send(response, 200, await runtime.runs(parts[2]));

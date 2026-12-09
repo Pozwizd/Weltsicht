@@ -36,9 +36,11 @@ import type { CompactionStrategy } from '../shared/session.js';
 import { buildHarnessBundle, generatePiExtensionTs } from '../shared/pi-export.js';
 import {
   CONDITION_OPERATORS,
+  EVAL_ASSERTION_TYPES,
   evaluateAgentReadiness,
   evaluateCondition,
   extractAgentRequirements,
+  extractJsonCandidate,
   interpolate,
   isValidProviderId,
   isWithinScheduleWindow,
@@ -52,9 +54,11 @@ import type {
   CanvasNode,
   ConditionOperator,
   Diagram,
+  EvalAssertionType,
   EvalBatchResult,
   EvalCase,
   EvalCaseResult,
+  EvalModelOverride,
   KnowledgeDocSummary,
   McpServerStatus,
   ProviderAuthMethod,
@@ -1278,8 +1282,17 @@ export async function openRuntime(
     requestId: string,
     replay?: { runId: string; nodeId: string },
     sessionLink?: { sessionId: string; sessionConversationId: ConversationId },
-    options?: { allowPinnedRevision?: boolean },
+    options?: { allowPinnedRevision?: boolean; modelOverride?: EvalModelOverride },
   ): Promise<RunState> => {
+    if (options?.modelOverride) {
+      if (
+        !isValidProviderId(options.modelOverride.provider) ||
+        !options.modelOverride.model.trim() ||
+        options.modelOverride.model.length > 150
+      ) {
+        throw new ApiError(400, 'Некорректная модель переопределения прогона.');
+      }
+    }
     const providerStatus = !injectedModels ? await health() : null;
     let ref!: RunRef;
     await harness.commit(async (tx) => {
@@ -1313,6 +1326,16 @@ export async function openRuntime(
         if (saved.revision !== revision)
           throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
         graph = parseDiagram(JSON.parse(JSON.stringify(saved.workflow)));
+      }
+      if (options?.modelOverride) {
+        const overrideProvider = options.modelOverride.provider;
+        const overrideModel = options.modelOverride.model.trim();
+        for (const node of graph.nodes) {
+          if (node.type === 'agent') {
+            node.config.provider = overrideProvider;
+            node.config.model = overrideModel;
+          }
+        }
       }
       const issues = validateWorkflow(graph);
       if (issues.length) throw new ApiError(422, issues.map((i) => i.message).join('\n'));
@@ -2599,13 +2622,71 @@ export async function openRuntime(
         if (!input.trim() || input.length > 20000)
           throw new ApiError(400, `Кейс ${index + 1}: укажите входной текст до 20 000 символов.`);
         const assertion = item['assertion'];
-        if (assertion !== 'not_empty' && assertion !== 'contains')
+        if (typeof assertion !== 'string' || !EVAL_ASSERTION_TYPES.includes(assertion as EvalAssertionType))
           throw new ApiError(400, `Кейс ${index + 1}: неизвестный тип проверки.`);
         const expected = typeof item['expected'] === 'string' ? item['expected'] : '';
-        if (expected.length > 2000)
-          throw new ApiError(400, `Кейс ${index + 1}: ожидаемый текст превышает 2000 символов.`);
-        if (assertion === 'contains' && !expected.trim())
-          throw new ApiError(400, `Кейс ${index + 1}: укажите подстроку для проверки «Содержит подстроку».`);
+        if (expected.length > 8000)
+          throw new ApiError(400, `Кейс ${index + 1}: ожидаемое значение превышает 8000 символов.`);
+        if (assertion !== 'not_empty' && !expected.trim())
+          throw new ApiError(400, `Кейс ${index + 1}: укажите ожидаемое значение или критерий проверки.`);
+        if (assertion === 'regex') {
+          if (expected.trim().length > 500) {
+            throw new ApiError(
+              400,
+              `Кейс ${index + 1}: регулярное выражение не должно превышать 500 символов.`,
+            );
+          }
+          try {
+            new RegExp(expected.trim(), 'i');
+          } catch {
+            throw new ApiError(400, `Кейс ${index + 1}: некорректное регулярное выражение.`);
+          }
+        }
+        if (assertion === 'json_schema') {
+          try {
+            const parsed: unknown = JSON.parse(expected);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+          } catch {
+            throw new ApiError(400, `Кейс ${index + 1}: JSON Schema должна быть корректным JSON-объектом.`);
+          }
+        }
+        let maxTokens: number | undefined;
+        if (item['maxTokens'] !== undefined && item['maxTokens'] !== null && item['maxTokens'] !== 0) {
+          const val = item['maxTokens'];
+          if (typeof val !== 'number' || !Number.isInteger(val) || val < 1 || val > 10_000_000) {
+            throw new ApiError(400, `Кейс ${index + 1}: лимит токенов должен быть от 1 до 10 000 000.`);
+          }
+          maxTokens = val;
+        }
+        let maxDurationMs: number | undefined;
+        if (
+          item['maxDurationMs'] !== undefined &&
+          item['maxDurationMs'] !== null &&
+          item['maxDurationMs'] !== 0
+        ) {
+          const val = item['maxDurationMs'];
+          if (typeof val !== 'number' || !Number.isInteger(val) || val < 1 || val > 3_600_000) {
+            throw new ApiError(
+              400,
+              `Кейс ${index + 1}: лимит длительности должен быть от 1 до 3 600 000 мс.`,
+            );
+          }
+          maxDurationMs = val;
+        }
+        let judgeProvider: string | undefined;
+        if (typeof item['judgeProvider'] === 'string' && item['judgeProvider'].trim()) {
+          if (!isValidProviderId(item['judgeProvider'].trim())) {
+            throw new ApiError(400, `Кейс ${index + 1}: некорректный провайдер LLM-судьи.`);
+          }
+          judgeProvider = item['judgeProvider'].trim();
+        }
+        let judgeModel: string | undefined;
+        if (typeof item['judgeModel'] === 'string' && item['judgeModel'].trim()) {
+          if (item['judgeModel'].trim().length > 150) {
+            throw new ApiError(400, `Кейс ${index + 1}: имя модели LLM-судьи превышает 150 символов.`);
+          }
+          judgeModel = item['judgeModel'].trim();
+        }
         const label =
           typeof item['label'] === 'string' && item['label'].trim()
             ? item['label'].trim().slice(0, 120)
@@ -2614,7 +2695,17 @@ export async function openRuntime(
           typeof item['id'] === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(item['id'])
             ? item['id']
             : crypto.randomUUID();
-        return { id, label, input, assertion, expected };
+        return {
+          id,
+          label,
+          input,
+          assertion: assertion as EvalAssertionType,
+          expected,
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
+          ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
+          ...(judgeProvider ? { judgeProvider } : {}),
+          ...(judgeModel ? { judgeModel } : {}),
+        };
       });
       await harness.commit(async (tx) => {
         const doc = await tx.doc(EvalSuiteDoc, workflowId, workflowId);
@@ -2623,17 +2714,35 @@ export async function openRuntime(
       }, context);
       return (await harness.snapshot(EvalSuiteDoc, workflowId, context))!;
     },
-    runEvals: async (workflowId: string, revision: number): Promise<WorkflowEvalSuite> => {
+    runEvals: async (
+      workflowId: string,
+      revision: number,
+      options?: { modelOverride?: EvalModelOverride },
+    ): Promise<WorkflowEvalSuite> => {
       if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId))
         throw new ApiError(400, 'Некорректный идентификатор графа.');
+      if (options?.modelOverride) {
+        if (
+          !isValidProviderId(options.modelOverride.provider) ||
+          !options.modelOverride.model.trim() ||
+          options.modelOverride.model.length > 150
+        ) {
+          throw new ApiError(400, 'Некорректное переопределение модели для прогона.');
+        }
+      }
       const indexed = (await workspace()).workflowIndex?.find((item) => item.id === workflowId);
       if (!indexed) throw new ApiError(404, 'Сначала сохраните граф.');
-      if (indexed.revision !== revision)
-        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
       const saved = await harness.snapshot(WorkflowDoc, workflowId, context);
-      if (!saved || saved.revision !== revision)
-        throw new ApiError(409, 'Версия графа изменилась. Сохраните текущий черновик.');
-      const graph = parseDiagram(saved.workflow);
+      let rawGraph: unknown;
+      if (saved && saved.revision === revision) {
+        rawGraph = saved.workflow;
+      } else {
+        const history = await harness.snapshot(WorkflowHistoryDoc, workflowId, context);
+        rawGraph = history?.revisions?.find((item) => item.revision === revision)?.workflow;
+      }
+      if (!rawGraph)
+        throw new ApiError(409, 'Указанная версия графа не найдена. Сохраните текущий черновик.');
+      const graph = parseDiagram(JSON.parse(JSON.stringify(rawGraph)));
       const issues = validateWorkflow(graph);
       if (issues.length) throw new ApiError(422, issues.map((item) => item.message).join('\n'));
       if (graph.nodes.some((node) => node.type === 'approval' && node.config.seconds === 0))
@@ -2649,17 +2758,152 @@ export async function openRuntime(
       if (!existing.cases.length)
         throw new ApiError(400, 'Добавьте хотя бы один тестовый случай перед запуском проверки.');
 
+      const resolveJudgeModel = async (
+        evalCase: EvalCase,
+      ): Promise<{ provider: string; modelId: string }> => {
+        const firstAgent = graph.nodes.find((node) => node.type === 'agent');
+        const provider =
+          evalCase.judgeProvider ||
+          options?.modelOverride?.provider ||
+          firstAgent?.config.provider ||
+          models.getModels()[0]?.provider ||
+          'openai';
+        const modelId =
+          evalCase.judgeModel ||
+          (options?.modelOverride?.model ? options.modelOverride.model.trim() : '') ||
+          firstAgent?.config.model ||
+          models.getModels(provider)[0]?.id ||
+          'gpt-6-sol';
+        if (!injectedModels) {
+          const provList = await providers();
+          if (!provList.find((item) => item.id === provider)?.configured) {
+            throw new ApiError(422, `Подключите провайдера ${provider} для оценки LLM-судьи.`);
+          }
+        }
+        return { provider, modelId };
+      };
+
+      const runJudge = async (
+        evalCase: EvalCase,
+        candidateOutput: string,
+      ): Promise<{ pass: boolean; reason: string }> => {
+        const model = await resolveJudgeModel(evalCase);
+        const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
+        await conv.configure(
+          {
+            model,
+            instructions:
+              'Ты строгий судья качества ответа AI-агента. Верни ТОЛЬКО JSON без комментариев и markdown-блоков в формате: {"pass": true|false, "reason": "краткое объяснение"}',
+            tools: [],
+          },
+          context,
+        );
+        const submission = await conv.submit(
+          {
+            type: 'input',
+            content: `Входная задача:\n${evalCase.input}\n\nКритерий / рубрика оценки:\n${evalCase.expected}\n\nОтвет кандидата:\n${candidateOutput}`,
+          },
+          context,
+        );
+        const settled = await submission.wait(context);
+        if (settled.status !== 'done' || settled.type !== 'input' || settled.answer === undefined) {
+          return { pass: false, reason: 'LLM-судья не смог оценить ответ.' };
+        }
+        const page = await conv.entries({ order: 'descending' }, 5, undefined, context);
+        const entry = page.items.find((item) => item.id === settled.answer);
+        const assistant = entry && AssistantEntry.is(entry) ? entry.model?.[0] : undefined;
+        const rawText =
+          assistant?.role === 'assistant'
+            ? assistant.content
+                .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+                .map((part) => part.text)
+                .join('\n')
+            : '';
+        if (!rawText.trim()) return { pass: false, reason: 'LLM-судья вернул пустой ответ.' };
+        const candidate = extractJsonCandidate(rawText);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(candidate);
+        } catch {
+          const s = candidate.indexOf('{');
+          const e = candidate.lastIndexOf('}');
+          if (s >= 0 && e > s) {
+            try {
+              parsed = JSON.parse(candidate.slice(s, e + 1));
+            } catch {
+              return { pass: false, reason: 'LLM-судья вернул некорректный JSON.' };
+            }
+          } else {
+            return { pass: false, reason: 'LLM-судья вернул некорректный JSON.' };
+          }
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return {
+            pass: false,
+            reason: 'LLM-судья должен вернуть JSON-объект {"pass":boolean,"reason":string}.',
+          };
+        }
+        const rec = parsed as Record<string, unknown>;
+        return {
+          pass: rec['pass'] === true,
+          reason: typeof rec['reason'] === 'string' ? rec['reason'].slice(0, 500) : '',
+        };
+      };
+
+      const normalizedOverride = options?.modelOverride
+        ? { provider: options.modelOverride.provider, model: options.modelOverride.model.trim() }
+        : undefined;
       const results: EvalCaseResult[] = [];
       for (const evalCase of existing.cases) {
-        const launched = await startRun(workflowId, revision, evalCase.input, crypto.randomUUID());
+        const launched = await startRun(
+          workflowId,
+          revision,
+          evalCase.input,
+          crypto.randomUUID(),
+          undefined,
+          undefined,
+          {
+            allowPinnedRevision: true,
+            ...(normalizedOverride ? { modelOverride: normalizedOverride } : {}),
+          },
+        );
         const ref = await getRunRef(launched.id);
         await harness.waitForTask(ref.taskId, context);
         const finalRun = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
-        const passed =
-          finalRun.status === 'completed' &&
-          (evalCase.assertion === 'not_empty'
-            ? finalRun.output.trim().length > 0
-            : finalRun.output.toLocaleLowerCase().includes(evalCase.expected.trim().toLocaleLowerCase()));
+        const durationMs = Math.max(0, (finalRun.finishedAt || Date.now()) - finalRun.startedAt);
+        const totalTokens = finalRun.usage?.totalTokens ?? 0;
+
+        let passed = false;
+        let reason = '';
+        let judgeVerdict: string | undefined;
+        if (finalRun.status !== 'completed') {
+          passed = false;
+          reason = finalRun.error || `Запуск завершился со статусом ${finalRun.status}.`;
+        } else if (evalCase.assertion === 'not_empty') {
+          passed = finalRun.output.trim().length > 0;
+          if (!passed) reason = 'Получен пустой ответ.';
+        } else if (evalCase.assertion === 'json_schema') {
+          const check = validateJsonOutput(finalRun.output, evalCase.expected);
+          passed = check.ok;
+          if (!check.ok) reason = check.error;
+        } else if (evalCase.assertion === 'llm_judge') {
+          const judge = await runJudge(evalCase, finalRun.output);
+          passed = judge.pass;
+          judgeVerdict = judge.reason;
+          if (!passed) reason = judge.reason || 'Не прошёл оценку LLM-судьи.';
+        } else {
+          passed = evaluateCondition(evalCase.assertion, finalRun.output, evalCase.expected);
+          if (!passed) reason = `Ответ не удовлетворяет правилу «${evalCase.assertion}».`;
+        }
+
+        if (passed && evalCase.maxTokens && totalTokens > evalCase.maxTokens) {
+          passed = false;
+          reason = `Превышен бюджет токенов кейса (${totalTokens} > ${evalCase.maxTokens}).`;
+        } else if (passed && evalCase.maxDurationMs && durationMs > evalCase.maxDurationMs) {
+          passed = false;
+          reason = `Превышен лимит времени кейса (${durationMs} мс > ${evalCase.maxDurationMs} мс).`;
+        }
+
         results.push({
           caseId: evalCase.id,
           label: evalCase.label,
@@ -2669,9 +2913,11 @@ export async function openRuntime(
           output: finalRun.output.slice(0, 2000),
           expected: evalCase.expected,
           assertion: evalCase.assertion,
-          durationMs: Math.max(0, (finalRun.finishedAt || Date.now()) - finalRun.startedAt),
-          totalTokens: finalRun.usage?.totalTokens ?? 0,
+          durationMs,
+          totalTokens,
           ...(finalRun.error ? { error: finalRun.error } : {}),
+          ...(reason ? { reason } : {}),
+          ...(judgeVerdict !== undefined ? { judgeVerdict } : {}),
         });
       }
 
@@ -2681,6 +2927,9 @@ export async function openRuntime(
         createdAt: Date.now(),
         passedCount: results.filter((item) => item.passed).length,
         totalCount: results.length,
+        totalTokens: results.reduce((sum, item) => sum + item.totalTokens, 0),
+        totalDurationMs: results.reduce((sum, item) => sum + item.durationMs, 0),
+        ...(normalizedOverride ? { modelOverride: normalizedOverride } : {}),
         results,
       };
       await harness.commit(async (tx) => {
