@@ -1,5 +1,5 @@
-import { isValidProviderId, parseDiagram } from './workflow';
-import type { Diagram, NodeConfig } from './workflow';
+import { extractAgentRequirements, isValidProviderId, parseDiagram } from './workflow';
+import type { AgentRequirements, Diagram, NodeConfig } from './workflow';
 import type { CompactionStrategy, SessionState, ToolPolicy, ToolPolicyRule, ToolRuleEffect } from './session';
 
 export type HarnessSessionSpec = {
@@ -21,6 +21,7 @@ export type HarnessBundle = {
   workflow: Diagram;
   compactionWorkflow?: Diagram;
   session?: HarnessSessionSpec;
+  requirements?: AgentRequirements;
 };
 
 function sanitizeRule(raw: unknown): ToolPolicyRule | null {
@@ -66,6 +67,12 @@ export function buildHarnessBundle(input: {
       }
     : undefined;
 
+  const requirements = extractAgentRequirements(
+    workflow,
+    compactionWorkflow ? [compactionWorkflow] : [],
+    session ? { provider: session.provider, tools: session.tools } : undefined,
+  );
+
   return {
     version: 1,
     kind: 'weltsicht.harness-bundle',
@@ -73,6 +80,7 @@ export function buildHarnessBundle(input: {
     workflow,
     ...(compactionWorkflow ? { compactionWorkflow } : {}),
     ...(session ? { session } : {}),
+    requirements,
   };
 }
 
@@ -135,6 +143,12 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
     };
   }
 
+  const requirements = extractAgentRequirements(
+    workflow,
+    compactionWorkflow ? [compactionWorkflow] : [],
+    session ? { provider: session.provider, tools: session.tools } : undefined,
+  );
+
   return {
     version: 1,
     kind: 'weltsicht.harness-bundle',
@@ -142,6 +156,7 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
     workflow,
     ...(compactionWorkflow ? { compactionWorkflow } : {}),
     ...(session ? { session } : {}),
+    requirements,
   };
 }
 

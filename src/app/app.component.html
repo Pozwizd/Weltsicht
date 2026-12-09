@@ -888,6 +888,23 @@
             </div>
           }
           <div class="run-panel-body">
+            @if (agentReadiness(); as readiness) {
+              @if (!readiness.ready) {
+                <div class="readiness-banner" aria-label="Недостающие подключения агента">
+                  <strong>Перед запуском подключите зависимости агента:</strong>
+                  @for (issue of readiness.missing; track issue.kind + ':' + issue.targetId) {
+                    <div class="readiness-row">
+                      <span>{{ issue.message }}</span>
+                      @if (issue.kind !== 'compaction_workflow') {
+                        <button type="button" class="show-skipped" (click)="resolveReadinessIssue(issue)">
+                          Подключить
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            }
             <form class="run-form" (submit)="$event.preventDefault(); launch()">
               <label for="run-input">Входная задача</label
               ><textarea
@@ -1520,6 +1537,47 @@
               </div>
             </div>
           </div>
+          @if (hasAgentDependencies() && agentReadiness(); as readiness) {
+            <section class="inspector-section readiness-panel" aria-label="Готовность агента">
+              <div class="publish-header">
+                <h2>Готовность агента</h2>
+                <span class="readiness-badge" [class.ok]="readiness.ready">
+                  {{ readiness.ready ? 'Готов к запуску' : 'Нужна настройка: ' + readiness.missing.length }}
+                </span>
+              </div>
+              @for (providerId of readiness.requirements.providers; track providerId) {
+                <div class="readiness-row">
+                  <span>Провайдер: {{ providerLabel(providerId) }}</span>
+                  @if (isProviderReady(providerId)) {
+                    <span class="readiness-ok">✓</span>
+                  } @else {
+                    <button type="button" class="show-skipped" (click)="openProvidersAuth(providerId)">
+                      Подключить
+                    </button>
+                  }
+                </div>
+              }
+              @for (srv of readiness.requirements.mcpServers; track srv) {
+                <div class="readiness-row">
+                  <span>MCP: {{ srv }}</span>
+                  @if (isMcpReady(srv)) {
+                    <span class="readiness-ok">✓</span>
+                  } @else {
+                    <button type="button" class="show-skipped" (click)="openMcpManager(srv)">
+                      Подключить
+                    </button>
+                  }
+                </div>
+              }
+              @for (issue of readiness.missing; track issue.kind + ':' + issue.targetId) {
+                @if (issue.kind === 'compaction_workflow') {
+                  <div class="readiness-row">
+                    <span class="schedule-error">{{ issue.message }}</span>
+                  </div>
+                }
+              }
+            </section>
+          }
           @if (revision() > 0) {
             <section class="inspector-section revisions-panel" aria-label="История версий графа">
               <div class="revisions-header">
@@ -1845,13 +1903,7 @@
                 }
               </span>
               <div class="mcp-status-actions">
-                <button
-                  type="button"
-                  class="show-skipped"
-                  (click)="mcpError.set(''); mcpManagerOpen.set(true)"
-                >
-                  Настроить MCP
-                </button>
+                <button type="button" class="show-skipped" (click)="openMcpManager()">Настроить MCP</button>
                 <button type="button" class="show-skipped" (click)="reloadMcp()">Обновить MCP</button>
               </div>
             </div>
@@ -1966,12 +2018,13 @@
   @if (mcpManagerOpen()) {
     <app-mcp-manager
       [servers]="mcpServers()"
+      [initialName]="mcpManagerInitialName()"
       [busy]="mcpBusy()"
       [error]="mcpError()"
       (saveServer)="saveMcpServer($event)"
       (deleteServer)="deleteMcpServer($event)"
       (reload)="reloadMcp()"
-      (closed)="mcpManagerOpen.set(false)"
+      (closed)="closeMcpManager()"
     />
   }
 }

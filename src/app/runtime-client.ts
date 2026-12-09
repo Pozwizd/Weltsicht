@@ -1,4 +1,5 @@
 import type {
+  AgentReadinessReport,
   Diagram,
   EvalCase,
   KnowledgeDocSummary,
@@ -102,6 +103,8 @@ export const runtimeApi = {
     }),
   workflowRevisions: (id: string) =>
     api<WorkflowRevisionSnapshot[]>(`/workflows/${encodeURIComponent(id)}/revisions`),
+  preflightWorkflow: (id: string) =>
+    api<AgentReadinessReport>(`/workflows/${encodeURIComponent(id)}/preflight`),
   restoreWorkflowRevision: (id: string, revision: number, expectedRevision?: number) =>
     api<SavedWorkflow>(`/workflows/${encodeURIComponent(id)}/revisions/${revision}/restore`, {
       method: 'POST',

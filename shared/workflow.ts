@@ -891,3 +891,135 @@ export function diffWorkflows(before: Diagram, after: Diagram): WorkflowDiff {
     changedLinks,
   };
 }
+
+export type AgentRequirements = {
+  providers: string[];
+  mcpServers: string[];
+  knowledgeToolsUsed: boolean;
+  codingToolsUsed: boolean;
+  compactionWorkflowIds: string[];
+};
+export type AgentReadinessIssue = {
+  kind: 'provider' | 'mcp' | 'compaction_workflow';
+  targetId: string;
+  label: string;
+  message: string;
+};
+export type AgentReadinessReport = {
+  ready: boolean;
+  requirements: AgentRequirements;
+  missing: AgentReadinessIssue[];
+};
+
+const CODING_TOOL_SET = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
+const KNOWLEDGE_TOOL_SET = new Set(['knowledge_read', 'knowledge_list']);
+
+export function extractAgentRequirements(
+  graph: Diagram,
+  extraGraphs: Diagram[] = [],
+  extraSession?: { provider?: string; tools?: string[] },
+): AgentRequirements {
+  const providers = new Set<string>();
+  const mcpServers = new Set<string>();
+  const compactionWorkflowIds = new Set<string>();
+  let knowledgeToolsUsed = false;
+  let codingToolsUsed = false;
+
+  const inspectTool = (toolName: string) => {
+    const mcpMatch = toolName.match(/^mcp__([a-zA-Z0-9_-]{1,40})__/);
+    if (mcpMatch) mcpServers.add(mcpMatch[1]);
+    if (KNOWLEDGE_TOOL_SET.has(toolName)) knowledgeToolsUsed = true;
+    if (CODING_TOOL_SET.has(toolName)) codingToolsUsed = true;
+  };
+
+  for (const wf of [graph, ...extraGraphs]) {
+    for (const node of wf.nodes) {
+      if (node.type === 'agent') {
+        const prov = node.config.provider.trim();
+        if (prov && isValidProviderId(prov)) providers.add(prov);
+        for (const toolName of node.config.tools) inspectTool(toolName);
+      } else if (node.type === 'compact' && node.config.compactionStrategy === 'workflow') {
+        const compId = node.config.compactionWorkflowId?.trim();
+        if (compId) compactionWorkflowIds.add(compId);
+      }
+    }
+  }
+  if (extraSession?.provider && isValidProviderId(extraSession.provider)) {
+    providers.add(extraSession.provider);
+  }
+  for (const toolName of extraSession?.tools ?? []) {
+    inspectTool(toolName);
+  }
+
+  return {
+    providers: [...providers],
+    mcpServers: [...mcpServers],
+    knowledgeToolsUsed,
+    codingToolsUsed,
+    compactionWorkflowIds: [...compactionWorkflowIds],
+  };
+}
+
+export function evaluateAgentReadiness(
+  graph: Diagram,
+  env: {
+    providers: Pick<ProviderSummary, 'id' | 'name' | 'configured'>[];
+    mcpServers: Pick<McpServerStatus, 'name' | 'connected' | 'error'>[];
+    savedWorkflowIds?: string[];
+    extraGraphs?: Diagram[];
+  },
+): AgentReadinessReport {
+  const requirements = extractAgentRequirements(graph, env.extraGraphs ?? []);
+  const missing: AgentReadinessIssue[] = [];
+
+  for (const providerId of requirements.providers) {
+    const info = env.providers.find((item) => item.id === providerId);
+    if (!info || !info.configured) {
+      const label = info?.name ?? providerId;
+      missing.push({
+        kind: 'provider',
+        targetId: providerId,
+        label,
+        message: `Подключите ключ или OAuth для провайдера ${label}.`,
+      });
+    }
+  }
+
+  for (const serverName of requirements.mcpServers) {
+    const srv = env.mcpServers.find((item) => item.name === serverName);
+    if (!srv) {
+      missing.push({
+        kind: 'mcp',
+        targetId: serverName,
+        label: `MCP: ${serverName}`,
+        message: `Добавьте и подключите MCP-сервер «${serverName}».`,
+      });
+    } else if (!srv.connected) {
+      missing.push({
+        kind: 'mcp',
+        targetId: serverName,
+        label: `MCP: ${serverName}`,
+        message: `MCP-сервер «${serverName}» недоступен${srv.error ? ': ' + srv.error : '.'}`,
+      });
+    }
+  }
+
+  if (env.savedWorkflowIds) {
+    for (const wfId of requirements.compactionWorkflowIds) {
+      if (!env.savedWorkflowIds.includes(wfId) && !(env.extraGraphs ?? []).some((item) => item.id === wfId)) {
+        missing.push({
+          kind: 'compaction_workflow',
+          targetId: wfId,
+          label: `Граф сжатия: ${wfId}`,
+          message: `Сохраните граф-компрессор «${wfId}» в библиотеке.`,
+        });
+      }
+    }
+  }
+
+  return {
+    ready: missing.length === 0,
+    requirements,
+    missing,
+  };
+}

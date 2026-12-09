@@ -35,6 +35,8 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import type { CompactionStrategy } from '../shared/session.js';
 import { buildHarnessBundle, generatePiExtensionTs } from '../shared/pi-export.js';
 import {
+  evaluateAgentReadiness,
+  extractAgentRequirements,
   interpolate,
   isValidProviderId,
   parseDiagram,
@@ -42,6 +44,7 @@ import {
   validateWorkflow,
 } from '../shared/workflow.js';
 import type {
+  AgentReadinessReport,
   CanvasNode,
   Diagram,
   EvalBatchResult,
@@ -1595,6 +1598,42 @@ export async function openRuntime(
     providerAuth,
     providers,
     providerModels,
+    preflightWorkflow: async (workflowId: string): Promise<AgentReadinessReport> => {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId)) {
+        throw new ApiError(400, 'Некорректный идентификатор графа.');
+      }
+      const index = (await workspace()).workflowIndex ?? [];
+      if (!index.some((item) => item.id === workflowId)) {
+        throw new ApiError(404, 'Граф не найден.');
+      }
+      const saved = await harness.snapshot(WorkflowDoc, workflowId, context);
+      if (!saved || !saved.revision) {
+        throw new ApiError(404, 'Граф не найден.');
+      }
+      const graph = parseDiagram(JSON.parse(JSON.stringify(saved.workflow)));
+      const initialReqs = extractAgentRequirements(graph);
+      const extraGraphs: Diagram[] = [];
+      for (const compId of initialReqs.compactionWorkflowIds) {
+        if (compId !== workflowId && index.some((item) => item.id === compId)) {
+          const compDoc = await harness.snapshot(WorkflowDoc, compId, context);
+          if (compDoc?.revision) {
+            extraGraphs.push(parseDiagram(JSON.parse(JSON.stringify(compDoc.workflow))));
+          }
+        }
+      }
+      const providerList = injectedModels
+        ? extractAgentRequirements(graph, extraGraphs).providers.map((id) => {
+            const prov = models.getProvider(id);
+            return { id, name: prov?.name ?? id, configured: Boolean(prov) };
+          })
+        : await providers();
+      return evaluateAgentReadiness(graph, {
+        providers: providerList,
+        mcpServers: mcp.status(),
+        savedWorkflowIds: index.map((item) => item.id),
+        extraGraphs,
+      });
+    },
     sessions,
     startSessionTurn,
     health,

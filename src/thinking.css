@@ -2619,6 +2619,51 @@ app-run-comparison {
   color: #efb0b8;
   font-size: 11px;
 }
+.readiness-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.readiness-badge {
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #47252b;
+  color: #efb0b8;
+}
+.readiness-badge.ok {
+  background: #273722;
+  color: #cfe9a7;
+}
+.readiness-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid #2e3e29;
+  border-radius: 6px;
+  background: #131b14;
+  font-size: 11px;
+  color: #dce9d3;
+}
+.readiness-ok {
+  color: #b7e576;
+  font-weight: 700;
+}
+.readiness-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border: 1px solid #6b434b;
+  border-radius: 8px;
+  background: #221619;
+  font-size: 11px;
+  color: #f0ccd1;
+}
 .providers-connect {
   display: flex;
   gap: 7px;

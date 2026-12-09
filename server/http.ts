@@ -379,6 +379,14 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
       }
       if (
         parts[1] === 'workflows' &&
+        parts[3] === 'preflight' &&
+        parts.length === 4 &&
+        request.method === 'GET'
+      ) {
+        return send(response, 200, await runtime.preflightWorkflow(parts[2]));
+      }
+      if (
+        parts[1] === 'workflows' &&
         parts[3] === 'revisions' &&
         parts[5] === 'restore' &&
         parts.length === 6 &&

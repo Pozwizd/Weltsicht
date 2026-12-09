@@ -12,6 +12,8 @@ import {
   viewChild,
 } from '@angular/core';
 import {
+  AgentReadinessIssue,
+  AgentReadinessReport,
   buildHarnessBundle,
   CanvasLink,
   CanvasNode,
@@ -24,6 +26,7 @@ import {
   edge,
   emptyDiagram,
   EvalCase,
+  evaluateAgentReadiness,
   generatePiExtensionTs,
   isBranchNode,
   connectionIssue,
@@ -108,6 +111,7 @@ export class AppComponent {
     () => this.providers().filter((item) => item.configured).length,
   );
   readonly mcpManagerOpen = signal(false);
+  readonly mcpManagerInitialName = signal<string | undefined>(undefined);
   readonly mcpBusy = signal(false);
   readonly mcpError = signal('');
   private drag: {
@@ -216,6 +220,23 @@ export class AppComponent {
   readonly currentSchedules = computed(() =>
     this.schedules().filter((item) => item.workflowId === this.diagram().id),
   );
+  readonly agentReadiness = computed<AgentReadinessReport | null>(() => {
+    if (!this.health() || !this.nodes().length) return null;
+    return evaluateAgentReadiness(this.diagram(), {
+      providers: this.providers(),
+      mcpServers: this.mcpServers(),
+      savedWorkflowIds: this.library().map((item) => item.workflow.id),
+    });
+  });
+  readonly hasAgentDependencies = computed(() => {
+    const report = this.agentReadiness();
+    if (!report) return false;
+    return (
+      report.requirements.providers.length > 0 ||
+      report.requirements.mcpServers.length > 0 ||
+      report.missing.length > 0
+    );
+  });
   readonly currentPublished = computed(
     () => this.publishedEndpoints().find((ep) => ep.workflowId === this.diagram().id) ?? null,
   );
@@ -2090,6 +2111,37 @@ export class AppComponent {
       this.notify(message);
     } finally {
       this.mcpBusy.set(false);
+    }
+  }
+
+  openMcpManager(serverName?: string): void {
+    this.mcpError.set('');
+    this.mcpManagerInitialName.set(serverName);
+    this.mcpManagerOpen.set(true);
+  }
+
+  closeMcpManager(): void {
+    this.mcpManagerOpen.set(false);
+    this.mcpManagerInitialName.set(undefined);
+  }
+
+  providerLabel(providerId: string): string {
+    return this.providers().find((item) => item.id === providerId)?.name ?? providerId;
+  }
+
+  isProviderReady(providerId: string): boolean {
+    return Boolean(this.providers().find((item) => item.id === providerId)?.configured);
+  }
+
+  isMcpReady(serverName: string): boolean {
+    return Boolean(this.mcpServers().find((item) => item.name === serverName)?.connected);
+  }
+
+  resolveReadinessIssue(issue: AgentReadinessIssue): void {
+    if (issue.kind === 'provider') {
+      this.openProvidersAuth(issue.targetId);
+    } else if (issue.kind === 'mcp') {
+      this.openMcpManager(issue.targetId);
     }
   }
 

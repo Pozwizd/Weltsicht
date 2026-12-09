@@ -456,3 +456,118 @@ test('creates a workflow schedule, triggers it manually, persists across reload,
   await reloadedItem.getByRole('button', { name: 'Удалить', exact: true }).click();
   await expect(reloadedItem).toHaveCount(0);
 });
+
+test('shows agent readiness checklist and resolves missing provider API key & MCP connection from onboarding buttons', async ({
+  page,
+}) => {
+  const mcpServer = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: number; method: string };
+    if (payload.method === 'notifications/initialized') {
+      res.writeHead(202).end();
+      return;
+    }
+    if (payload.method === 'initialize') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: payload.id,
+          result: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            serverInfo: { name: 'crm', version: '1' },
+          },
+        }),
+      );
+      return;
+    }
+    if (payload.method === 'tools/list') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: payload.id,
+          result: {
+            tools: [
+              { name: 'lookup', description: 'Lookup CRM', inputSchema: { type: 'object', properties: {} } },
+            ],
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => mcpServer.listen(0, '127.0.0.1', r));
+  const addr = mcpServer.address();
+  if (!addr || typeof addr === 'string') throw new Error('No MCP addr');
+
+  try {
+    const graph = templateDiagram('starter');
+    const agent = makeNode('agent', 440, 240, 'CRM Агент');
+    agent.config.provider = 'anthropic';
+    agent.config.model = 'claude-sonnet-4-5';
+    agent.config.tools = ['mcp__crm__lookup'];
+    graph.nodes[1] = agent;
+    graph.links = [makeLink(graph.nodes[0].id, agent.id), makeLink(agent.id, graph.nodes[2].id)];
+
+    await page.setViewportSize({ width: 1600, height: 960 });
+    await page.goto('/');
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'crm-agent.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(graph)),
+    });
+
+    const readiness = page.getByLabel('Готовность агента');
+    await expect(readiness).toBeVisible();
+    await expect(readiness).toContainText('Нужна настройка: 2');
+    await expect(readiness).toContainText('Anthropic');
+    await expect(readiness).toContainText('MCP: crm');
+
+    // Connect missing Anthropic API key via one-click button
+    await readiness
+      .locator('.readiness-row', { hasText: 'Anthropic' })
+      .getByRole('button', { name: 'Подключить', exact: true })
+      .click();
+    const provDialog = page.locator('dialog.providers-dialog');
+    await expect(provDialog).toBeVisible();
+    await provDialog.getByLabel('API-ключ провайдера').fill('sk-ant-e2e-readiness-test');
+    await provDialog.getByRole('button', { name: 'Сохранить API-ключ' }).click();
+    await expect(provDialog.locator('.auth-status-banner')).toContainText('Подключён (API-ключ)');
+    await provDialog.getByRole('button', { name: 'Закрыть окно провайдеров' }).click();
+    await expect(readiness).toContainText('Нужна настройка: 1');
+
+    // Connect missing MCP server 'crm' via one-click button (name prefilled!)
+    await readiness
+      .locator('.readiness-row', { hasText: 'MCP: crm' })
+      .getByRole('button', { name: 'Подключить', exact: true })
+      .click();
+    const mcpDialog = page.locator('dialog.mcp-dialog');
+    await expect(mcpDialog).toBeVisible();
+    await expect(mcpDialog.getByRole('textbox', { name: 'Имя MCP-сервера' })).toHaveValue('crm');
+    await mcpDialog
+      .getByRole('textbox', { name: 'URL MCP-сервера' })
+      .fill(`http://127.0.0.1:${addr.port}/mcp`);
+    await mcpDialog.getByRole('button', { name: 'Сохранить и подключить', exact: true }).click();
+    await expect(mcpDialog.locator('[data-mcp-server="crm"]')).toContainText('Подключён');
+    await mcpDialog.getByRole('button', { name: 'Закрыть окно MCP', exact: true }).click();
+
+    await expect(readiness).toContainText('Готов к запуску');
+
+    // Clean up credentials & MCP server
+    await page.getByRole('button', { name: 'Настроить MCP', exact: true }).click();
+    await mcpDialog
+      .locator('[data-mcp-server="crm"]')
+      .getByRole('button', { name: 'Удалить', exact: true })
+      .click();
+    await mcpDialog.getByRole('button', { name: 'Закрыть окно MCP', exact: true }).click();
+    await page.getByRole('button', { name: 'Провайдеры и подписки' }).click();
+    await provDialog.locator('[data-provider-id="anthropic"]').click();
+    await provDialog.getByRole('button', { name: 'Отключить', exact: true }).click();
+    await provDialog.getByRole('button', { name: 'Закрыть окно провайдеров' }).click();
+  } finally {
+    mcpServer.close();
+    mcpServer.closeAllConnections();
+  }
+});

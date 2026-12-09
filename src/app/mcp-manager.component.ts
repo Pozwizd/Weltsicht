@@ -312,6 +312,7 @@ import type { McpServerStatus } from './diagram.model';
 })
 export class McpManagerComponent {
   readonly servers = input.required<McpServerStatus[]>();
+  readonly initialName = input<string | undefined>(undefined);
   readonly busy = input(false);
   readonly error = input('');
 
@@ -328,7 +329,15 @@ export class McpManagerComponent {
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>('dialog');
 
   constructor() {
-    afterNextRender(() => this.dialog().nativeElement.showModal());
+    afterNextRender(() => {
+      const preset = this.initialName()?.trim();
+      if (preset) {
+        this.serverName.set(preset);
+        const existing = this.servers().find((srv) => srv.name === preset);
+        if (existing?.url) this.serverUrl.set(existing.url);
+      }
+      this.dialog().nativeElement.showModal();
+    });
   }
 
   close(): void {
