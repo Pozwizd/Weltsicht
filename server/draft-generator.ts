@@ -1,5 +1,5 @@
 import { AssistantEntry } from '@earendil-works/pi-durable';
-import type { Harness } from '@earendil-works/pi-durable';
+import type { Extension, Harness } from '@earendil-works/pi-durable';
 import type { Models } from '@earendil-works/pi-ai/models';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import {
@@ -214,7 +214,7 @@ export async function generateWorkflowDraft(
   models: Models,
   health: () => Promise<RuntimeHealth>,
   injectedModels: boolean,
-  input: { prompt: string; provider?: string; model?: string },
+  input: { prompt: string; provider?: string; model?: string; excludeExtensions?: Extension[] },
 ): Promise<Diagram> {
   const prompt = input.prompt.trim();
   if (!prompt || prompt.length > 10000)
@@ -222,7 +222,15 @@ export async function generateWorkflowDraft(
 
   const model = await resolveModel(models, health, injectedModels, input.provider, input.model);
   const conversation = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
-  await conversation.configure({ model, instructions: SYSTEM_PROMPT, tools: [] }, context);
+  await conversation.configure(
+    {
+      model,
+      instructions: SYSTEM_PROMPT,
+      tools: [],
+      ...(input.excludeExtensions?.length ? { extensions: { remove: input.excludeExtensions } } : {}),
+    },
+    context,
+  );
 
   const ask = async (message: string): Promise<string> => {
     const submission = await conversation.submit({ type: 'input', content: message }, context);

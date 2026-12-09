@@ -33,10 +33,12 @@ import type {
   EntryDraft,
   EntryId,
   EntryRecord,
+  Extension,
   Harness,
   JsonObject,
   LiveState,
   Registry,
+  RegistrySnapshot,
   SessionDocToken,
   TaskId,
   ToolRegistration,
@@ -62,7 +64,7 @@ import type {
 } from '../shared/session.js';
 import { evaluateToolPolicy } from '../shared/tool-policy.js';
 import { isValidProviderId } from '../shared/workflow.js';
-import type { NodeConfig, StepUsage } from '../shared/workflow.js';
+import type { NodeConfig, StepUsage, ToolExecutionModeChoice } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
 
 const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
@@ -702,6 +704,63 @@ function snapshotFromView(session: SessionState, view: ConversationView | undefi
   };
 }
 
+export function resolveConversationTooling(
+  registrySnapshot: RegistrySnapshot,
+  selectedNames: readonly string[],
+  mode: ToolExecutionModeChoice,
+  codemodeExt?: Extension,
+  toolSearchExt?: Extension,
+): {
+  tools: ToolRegistration[];
+  modelTools: ToolRegistration[] | null;
+  extensions: { remove: Extension[] };
+} {
+  const domainEntries = registrySnapshot
+    .tools()
+    .filter(
+      (entry) =>
+        entry.extension.name !== 'codemode' &&
+        entry.extension.name !== 'tool-search' &&
+        !entry.tool.name.startsWith('pi.codemode.'),
+    );
+  const selectedSet = new Set(selectedNames);
+  const selectedTools = domainEntries
+    .filter((entry) => selectedSet.has(entry.tool.name))
+    .map((entry) => entry.tool);
+  const mcpTools = domainEntries
+    .filter((entry) => entry.extension.name.startsWith('weltsicht-mcp'))
+    .map((entry) => entry.tool);
+  const codemodeTool = codemodeExt?.tools?.find((t) => t.name === 'codemode');
+  const toolSearchTool = toolSearchExt?.tools?.find((t) => t.name === 'tool_search');
+
+  if (mode === 'codemode') {
+    const callablePool = selectedTools.length > 0 ? selectedTools : mcpTools;
+    return {
+      tools: codemodeTool ? [...callablePool, codemodeTool] : callablePool,
+      modelTools: codemodeTool ? [codemodeTool] : [],
+      extensions: { remove: toolSearchExt ? [toolSearchExt] : [] },
+    };
+  }
+  if (mode === 'tool_search') {
+    const hasSelectedDeferred = selectedTools.some((t) => t.deferred === true);
+    const searchPool = hasSelectedDeferred
+      ? selectedTools
+      : [...selectedTools, ...mcpTools.filter((t) => !selectedTools.some((s) => s.name === t.name))];
+    return {
+      tools: toolSearchTool ? [...searchPool, toolSearchTool] : searchPool,
+      modelTools: null,
+      extensions: { remove: codemodeExt ? [codemodeExt] : [] },
+    };
+  }
+  return {
+    tools: selectedTools,
+    modelTools: selectedTools,
+    extensions: {
+      remove: [codemodeExt, toolSearchExt].filter((ext): ext is Extension => Boolean(ext)),
+    },
+  };
+}
+
 export function createSessionManager<TWorkspace extends JsonObject & { sessionIndex?: string[] }>(deps: {
   harness: Harness;
   models: Models;
@@ -709,6 +768,8 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
   workspaceDoc: SessionDocToken<TWorkspace>;
   runCompactionWorkflow: CompactionWorkflowRunner;
   compactionSettings?: CompactionSettings;
+  codemodeExtension?: Extension;
+  toolSearchExtension?: Extension;
   context?: Context;
 }) {
   const ctx = deps.context ?? BACKGROUND_CONTEXT;
@@ -727,7 +788,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
 
   const validateTools = (rawTools: unknown): string[] => {
     if (rawTools === undefined) return [];
-    if (!Array.isArray(rawTools) || rawTools.length > 50)
+    if (!Array.isArray(rawTools) || rawTools.length > 200)
       throw new ApiError(400, 'Некорректный список инструментов сессии.');
     const seen = new Set<string>();
     for (const entry of rawTools) {
@@ -870,13 +931,22 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
 
     const id = crypto.randomUUID();
     const now = Date.now();
+    const tooling = resolveConversationTooling(
+      deps.registry.snapshot(),
+      tools,
+      'direct',
+      deps.codemodeExtension,
+      deps.toolSearchExtension,
+    );
     await deps.harness.commit(async (tx) => {
       const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
       await configure(tx, conversation.id, {
         model: { provider, modelId: model },
         thinkingLevel,
         instructions,
-        tools: selectedToolRegistrations(tools),
+        tools: tooling.tools,
+        modelTools: tooling.modelTools,
+        extensions: tooling.extensions,
         ...(cwd ? { cwd } : {}),
       });
       const ctxDoc = await tx.doc(SessionCtxDoc, conversation.id);
@@ -989,12 +1059,21 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     }, ctx);
 
     const conversation = await requireConversation(current);
+    const tooling = resolveConversationTooling(
+      deps.registry.snapshot(),
+      tools,
+      'direct',
+      deps.codemodeExtension,
+      deps.toolSearchExtension,
+    );
     await conversation.configure(
       {
         model: { provider, modelId: model },
         thinkingLevel,
         instructions,
-        tools: selectedToolRegistrations(tools),
+        tools: tooling.tools,
+        modelTools: tooling.modelTools,
+        extensions: tooling.extensions,
         cwd: cwd || null,
       },
       ctx,

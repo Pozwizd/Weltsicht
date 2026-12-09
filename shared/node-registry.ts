@@ -112,6 +112,17 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
       {
+        key: 'toolExecutionMode',
+        name: 'Режим инструментов',
+        label: 'Режим вызова инструментов',
+        editor: 'select',
+        options: [
+          { value: 'direct', label: 'Прямой вызов (стандартно)' },
+          { value: 'codemode', label: 'Code Mode (QuickJS-скрипт)' },
+          { value: 'tool_search', label: 'Поиск инструментов (tool_search)' },
+        ],
+      },
+      {
         key: 'responseFormat',
         name: 'Формат ответа',
         label: 'Формат ответа AI-узла',

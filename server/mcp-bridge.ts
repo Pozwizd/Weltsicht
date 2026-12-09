@@ -8,6 +8,7 @@ import { ApiError } from './errors.js';
 import { validatePublicHttpsUrl } from './tools.js';
 
 const MCP_EXTENSION_NAME = 'weltsicht-mcp';
+const MCP_EXTENSION_PREFIX = 'weltsicht-mcp:';
 const SERVER_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,40}$/;
 
 type RawServerConfig = {
@@ -176,6 +177,15 @@ function parseServerConfigFile(rawText: string): Record<string, RawServerConfig>
 
 export function createMcpBridge(configPath: string, registry: Registry) {
   let latestStatus: McpServerStatus[] = [];
+  const installedExtensions = new Set<string>();
+
+  const uninstallAll = () => {
+    registry.uninstall({ name: MCP_EXTENSION_NAME });
+    for (const extName of installedExtensions) {
+      registry.uninstall({ name: extName });
+    }
+    installedExtensions.clear();
+  };
 
   const connectServer = async (
     name: string,
@@ -224,7 +234,7 @@ export function createMcpBridge(configPath: string, registry: Registry) {
       const toolNames: string[] = [];
       let rpcCounter = 10;
 
-      for (const item of rawTools.slice(0, 50)) {
+      for (const item of rawTools.slice(0, 150)) {
         if (!isPlainObject(item) || typeof item['name'] !== 'string' || !item['name'].trim()) continue;
         const remoteTool: McpToolDescriptor = {
           name: item['name'].trim(),
@@ -245,6 +255,7 @@ export function createMcpBridge(configPath: string, registry: Registry) {
           description: (remoteTool.description || `MCP ${name}: ${remoteTool.name}`).slice(0, 500),
           parameters: schema,
           replay: 'unsafe',
+          deferred: true,
           outputLimits: { maxBytes: 32_000, maxLines: 800, retain: 'head' },
           execute: async (args) => {
             try {
@@ -317,7 +328,7 @@ export function createMcpBridge(configPath: string, registry: Registry) {
       servers = parseServerConfigFile(raw);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        registry.uninstall({ name: MCP_EXTENSION_NAME });
+        uninstallAll();
         latestStatus = [];
         return latestStatus;
       }
@@ -331,7 +342,7 @@ export function createMcpBridge(configPath: string, registry: Registry) {
           error: error instanceof Error ? error.message : 'Ошибка чтения конфигурации MCP.',
         },
       ];
-      registry.uninstall({ name: MCP_EXTENSION_NAME });
+      uninstallAll();
       return latestStatus;
     }
 
@@ -339,22 +350,34 @@ export function createMcpBridge(configPath: string, registry: Registry) {
       registry
         .snapshot()
         .tools()
-        .filter((entry) => entry.extension.name !== MCP_EXTENSION_NAME)
+        .filter(
+          (entry) =>
+            entry.extension.name !== MCP_EXTENSION_NAME &&
+            !entry.extension.name.startsWith(MCP_EXTENSION_PREFIX),
+        )
         .map((entry) => entry.tool.name),
     );
 
-    const allTools: ToolRegistration[] = [];
+    uninstallAll();
     const statuses: McpServerStatus[] = [];
     for (const [name, cfg] of Object.entries(servers)) {
       const connected = await connectServer(name, cfg, existingNames);
       statuses.push(connected.status);
-      allTools.push(...connected.tools);
-    }
-
-    if (allTools.length > 0) {
-      registry.install(defineExtension({ name: MCP_EXTENSION_NAME, tools: allTools }));
-    } else {
-      registry.uninstall({ name: MCP_EXTENSION_NAME });
+      if (connected.tools.length > 0) {
+        const extName = `${MCP_EXTENSION_PREFIX}${name}`;
+        registry.install(
+          defineExtension({
+            name: extName,
+            namespace: {
+              name,
+              description: `MCP-сервер ${name} (${connected.tools.length} инстр.)`,
+              instructions: `Инструменты MCP-сервера «${name}» (${connected.status.url}).`,
+            },
+            tools: connected.tools,
+          }),
+        );
+        installedExtensions.add(extName);
+      }
     }
     latestStatus = statuses;
     return latestStatus;

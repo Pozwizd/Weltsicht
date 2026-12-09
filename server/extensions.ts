@@ -11,6 +11,8 @@ const RESERVED_EXTENSIONS = new Set([
   'weltsicht-coding',
   'weltsicht-harness-hooks',
   'weltsicht-mcp',
+  'codemode',
+  'tool-search',
 ]);
 const FILE_PATTERN = /^[a-zA-Z0-9_-]{1,80}\.(mjs|js|ts)$/;
 const MAX_EXTENSION_FILES = 20;
@@ -61,7 +63,10 @@ export function createExtensionLoader(registry: Registry) {
       registry
         .snapshot()
         .tools()
-        .filter((entry) => RESERVED_EXTENSIONS.has(entry.extension.name))
+        .filter(
+          (entry) =>
+            RESERVED_EXTENSIONS.has(entry.extension.name) || entry.extension.name.startsWith('weltsicht-mcp'),
+        )
         .map((entry) => entry.tool.name),
     );
 
@@ -107,7 +112,7 @@ export function createExtensionLoader(registry: Registry) {
         }
         const ext = raw as Extension;
         const name = ext.name.trim();
-        if (RESERVED_EXTENSIONS.has(name)) {
+        if (RESERVED_EXTENSIONS.has(name) || name.startsWith('weltsicht-mcp')) {
           results.push({
             name,
             file,

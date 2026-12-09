@@ -4,6 +4,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Message } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import {
   AssistantEntry,
   CompactionEntry,
@@ -19,6 +20,8 @@ import {
   ToolResultEntry,
   UsageDoc,
 } from '@earendil-works/pi-durable';
+import { createCodemodeExtension, type CodemodeToolDetails } from '@earendil-works/pi-durable/codemode';
+import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import type {
   CompactionInput,
   CompactionResult,
@@ -95,6 +98,7 @@ import {
   createHarnessHooksExtension,
   createSessionManager,
   formatCompressorInput,
+  resolveConversationTooling,
   SessionCtxDoc,
   SessionDoc,
 } from './sessions.js';
@@ -361,11 +365,13 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           ? (node.config.sessionMode ?? 'isolated')
           : 'isolated';
         await runtime.commit(async (tx) => {
-          const enabledTools = new Set(node.config.tools ?? []);
-          const selectedTools = runtime.registry
-            .tools()
-            .filter((entry) => enabledTools.has(entry.tool.name))
-            .map((entry) => entry.tool);
+          const tooling = resolveConversationTooling(
+            runtime.registry,
+            node.config.tools ?? [],
+            node.config.toolExecutionMode ?? 'direct',
+            runtime.registry.extension('codemode'),
+            runtime.registry.extension('tool-search'),
+          );
           const schemaText = node.config.outputSchema?.trim() ?? '';
           const wantsJson = node.config.responseFormat === 'json' || Boolean(schemaText);
           const instructions =
@@ -417,7 +423,9 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
             model: { provider: node.config.provider, modelId: node.config.model },
             thinkingLevel: node.config.thinkingLevel,
             instructions,
-            tools: selectedTools,
+            tools: tooling.tools,
+            modelTools: tooling.modelTools,
+            extensions: tooling.extensions,
             ...extraConfig,
           });
           return {
@@ -552,15 +560,36 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           .slice(0, 100000);
       };
       const extractTools = (live: Readonly<LiveState> | null | undefined): ToolCallTrace[] => {
-        if (!Array.isArray(live?.tools) || !live.tools.length) return [];
-        return live.tools.map((slot) => ({
-          id: slot.callId,
-          name: slot.name,
-          args: '',
-          status: slot.status,
-          output: typeof slot.output === 'string' ? slot.output.slice(0, 8000) : '',
-          ...(slot.diagnostics?.some((item) => item.severity === 'error') ? { isError: true } : {}),
-        }));
+        const traces: ToolCallTrace[] = [];
+        if (Array.isArray(live?.tools)) {
+          for (const slot of live.tools) {
+            traces.push({
+              id: slot.callId,
+              name: slot.name,
+              args: '',
+              status: slot.status,
+              output: typeof slot.output === 'string' ? slot.output.slice(0, 8000) : '',
+              ...(slot.diagnostics?.some((item) => item.severity === 'error') ? { isError: true } : {}),
+            });
+          }
+        }
+        if (Array.isArray(live?.nestedTools)) {
+          for (const slot of live.nestedTools) {
+            traces.push({
+              id: slot.callId,
+              name: `codemode → ${slot.name}`,
+              args: JSON.stringify(slot.arguments ?? {}).slice(0, 2000),
+              status: slot.status,
+              output:
+                typeof slot.output === 'string' ? slot.output.slice(0, 4000) : (slot.summary?.error ?? ''),
+              ...(slot.summary?.isError || slot.diagnostics?.some((item) => item.severity === 'error')
+                ? { isError: true }
+                : {}),
+              ...(slot.summary?.durationMs !== undefined ? { durationMs: slot.summary.durationMs } : {}),
+            });
+          }
+        }
+        return traces;
       };
       const pushLive = (partial: string, tools: ToolCallTrace[]) => {
         const signature = `${partial}\0${JSON.stringify(tools)}`;
@@ -725,6 +754,24 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
                   isError: resultMsg.isError,
                   ...(resultMsg.durationMs !== undefined ? { durationMs: resultMsg.durationMs } : {}),
                 });
+              }
+              if (resultMsg.toolName === 'codemode') {
+                const details = (resultMsg as { details?: unknown }).details as
+                  | Partial<CodemodeToolDetails>
+                  | undefined;
+                if (Array.isArray(details?.calls)) {
+                  for (const nested of details.calls) {
+                    toolCalls.push({
+                      id: `${resultMsg.toolCallId}/c${nested.id}`,
+                      name: `codemode → ${nested.name}`,
+                      args: nested.args,
+                      status: 'done',
+                      output: nested.error ?? '',
+                      isError: nested.status === 'error',
+                      ...(nested.durationMs !== undefined ? { durationMs: nested.durationMs } : {}),
+                    });
+                  }
+                }
               }
             }
           }
@@ -1131,6 +1178,9 @@ export async function openRuntime(
   const builtinTools = createBuiltinTools(knowledge, options);
   const harnessRef: { current?: Harness } = {};
   const compactionRunnerRef: { current?: CompactionWorkflowRunner } = {};
+  const codemodeSandbox = new CodemodeSandbox();
+  const codemodeExtension = createCodemodeExtension({ sandbox: codemodeSandbox, models: false });
+  const toolSearchExtension = createToolSearchExtension();
   const registry = createRegistry();
   registry.install(
     defineExtension({
@@ -1140,6 +1190,8 @@ export async function openRuntime(
     }),
   );
   registry.install(createCodingExtension());
+  registry.install(codemodeExtension);
+  registry.install(toolSearchExtension);
   registry.install(createHarnessHooksExtension(harnessRef, compactionRunnerRef));
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
@@ -1474,6 +1526,8 @@ export async function openRuntime(
     registry,
     workspaceDoc: WorkspaceDoc,
     runCompactionWorkflow,
+    codemodeExtension,
+    toolSearchExtension,
     ...(options?.compaction ? { compactionSettings: options.compaction } : {}),
     context,
   });
@@ -1827,11 +1881,17 @@ export async function openRuntime(
       registry
         .snapshot()
         .tools()
+        .filter(
+          (entry) =>
+            entry.extension.name !== 'codemode' &&
+            entry.extension.name !== 'tool-search' &&
+            !entry.tool.name.startsWith('pi.codemode.'),
+        )
         .map((entry) => ({
           name: entry.tool.name,
           description: entry.tool.description,
           source:
-            entry.extension.name === 'weltsicht-mcp'
+            entry.extension.name === 'weltsicht-mcp' || entry.extension.name.startsWith('weltsicht-mcp:')
               ? 'mcp'
               : entry.extension.name === 'weltsicht-coding'
                 ? 'coding'
@@ -1844,7 +1904,10 @@ export async function openRuntime(
       knowledge.save(name, content),
     deleteKnowledge: (name: string): Promise<void> => knowledge.remove(name),
     generateDraft: (input: { prompt: string; provider?: string; model?: string }) =>
-      generateWorkflowDraft(harness, models, health, Boolean(injectedModels), input),
+      generateWorkflowDraft(harness, models, health, Boolean(injectedModels), {
+        ...input,
+        excludeExtensions: [codemodeExtension, toolSearchExtension],
+      }),
     fragments: async () => (await workspace()).fragments ?? [],
     saveFragment: async (graph: Diagram, nodeIds: string[], title: string) => {
       let fragment: WorkflowFragment;
@@ -2794,6 +2857,7 @@ export async function openRuntime(
             instructions:
               'Ты строгий судья качества ответа AI-агента. Верни ТОЛЬКО JSON без комментариев и markdown-блоков в формате: {"pass": true|false, "reason": "краткое объяснение"}',
             tools: [],
+            extensions: { remove: [codemodeExtension, toolSearchExtension] },
           },
           context,
         );
@@ -3021,6 +3085,7 @@ export async function openRuntime(
       if (scheduleTimer) clearInterval(scheduleTimer);
       await providerAuth.close();
       await harness.close(context);
+      await codemodeSandbox.close().catch(() => undefined);
     },
   };
 }

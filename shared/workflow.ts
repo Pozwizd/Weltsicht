@@ -16,6 +16,8 @@ export type NodeType =
   | 'approval'
   | 'compact';
 export type SessionMode = 'isolated' | 'shared' | 'forked';
+export type ToolExecutionModeChoice = 'direct' | 'codemode' | 'tool_search';
+export const TOOL_EXECUTION_MODES: readonly ToolExecutionModeChoice[] = ['direct', 'codemode', 'tool_search'];
 export type ConditionOperator = 'contains' | 'not_contains' | 'equals' | 'not_equals' | 'regex' | 'json_path';
 export const CONDITION_OPERATORS: readonly ConditionOperator[] = [
   'contains',
@@ -52,6 +54,7 @@ export type NodeConfig = {
   model: string;
   thinkingLevel: 'off' | 'low' | 'medium' | 'high';
   sessionMode: SessionMode;
+  toolExecutionMode: ToolExecutionModeChoice;
   responseFormat: 'text' | 'json';
   outputSchema: string;
   compactionStrategy: 'default' | 'prune_tools' | 'structured_memory' | 'workflow';
@@ -456,6 +459,7 @@ export function defaultConfig(): NodeConfig {
     model: 'gpt-6-sol',
     thinkingLevel: 'off',
     sessionMode: 'isolated',
+    toolExecutionMode: 'direct',
     responseFormat: 'text',
     outputSchema: '',
     compactionStrategy: 'default',
@@ -771,7 +775,7 @@ export function parseDiagram(value: unknown): Diagram {
         if (rawConfig['tools'] === undefined) {
           config.tools = [];
         } else {
-          if (!Array.isArray(rawConfig['tools']) || rawConfig['tools'].length > 50)
+          if (!Array.isArray(rawConfig['tools']) || rawConfig['tools'].length > 200)
             throw new Error('Некорректный список инструментов узла.');
           const seen = new Set<string>();
           for (const entry of rawConfig['tools']) {
@@ -977,7 +981,7 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
       !/^[a-zA-Z0-9_-]{1,100}$/.test(node.config.compactionWorkflowId)
     )
       add(node.id, 'Некорректный идентификатор графа-компрессора.');
-    if (node.config.tools.length > 50) add(node.id, 'Слишком много инструментов у одного узла (до 50).');
+    if (node.config.tools.length > 200) add(node.id, 'Слишком много инструментов у одного узла (до 200).');
     for (const toolName of node.config.tools) {
       if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(toolName)) {
         add(node.id, 'Некорректное имя инструмента: ' + toolName);
