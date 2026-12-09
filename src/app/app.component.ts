@@ -19,6 +19,7 @@ import {
   CanvasNode,
   COLORS,
   CompactionStrategy,
+  ConditionOperator,
   Diagram,
   defaultInputPort,
   diagramSvg,
@@ -40,11 +41,13 @@ import {
   NodeConfig,
   NodeType,
   nodeDefinition,
+  normalizeStopPolicy,
   parseDiagram,
   parseHarnessBundle,
   PublishedEndpoint,
   SavedWorkflow,
   SessionJson,
+  StopOutcomeMode,
   TemplateKind,
   templateDiagram,
   ToolPolicy,
@@ -52,6 +55,7 @@ import {
   WorkflowDiff,
   WorkflowRevisionSnapshot,
   WorkflowSchedule,
+  WorkflowStopPolicy,
   WORLD_H,
   WORLD_W,
 } from './diagram.model';
@@ -212,9 +216,18 @@ export class AppComponent {
   readonly publishError = signal('');
   readonly publishedToken = signal<string | null>(null);
   readonly publishSnippetMode = signal<'run' | 'stream'>('run');
+  readonly publishTriggerOperator = signal<ConditionOperator>('contains');
+  readonly publishTriggerValue = signal('');
+  readonly publishInputTemplate = signal('');
   readonly schedules = signal<WorkflowSchedule[]>([]);
   readonly scheduleInput = signal('');
   readonly scheduleInterval = signal(60);
+  readonly scheduleWindowStart = signal('');
+  readonly scheduleWindowEnd = signal('');
+  readonly scheduleMaxRuns = signal('');
+  readonly scheduleMaxFailures = signal('');
+  readonly scheduleStopOperator = signal<ConditionOperator>('contains');
+  readonly scheduleStopMatch = signal('');
   readonly scheduleBusy = signal(false);
   readonly scheduleError = signal('');
   readonly currentSchedules = computed(() =>
@@ -1846,11 +1859,52 @@ export class AppComponent {
       this.publishSlug.set(ep.slug);
       this.publishPinned.set(ep.pinnedRevision !== null);
       this.publishRequireAuth.set(ep.requireAuth);
+      this.publishTriggerOperator.set(ep.triggerOperator ?? 'contains');
+      this.publishTriggerValue.set(ep.triggerValue ?? '');
+      this.publishInputTemplate.set(ep.inputTemplate ?? '');
       return;
     }
     this.publishSlug.set(this.defaultSlug(this.diagram().id));
     this.publishPinned.set(false);
     this.publishRequireAuth.set(true);
+    this.publishTriggerOperator.set('contains');
+    this.publishTriggerValue.set('');
+    this.publishInputTemplate.set('');
+  }
+
+  conditionOperatorValue(event: Event): ConditionOperator {
+    return (event.target as HTMLSelectElement).value as ConditionOperator;
+  }
+
+  stopOutcomeValue(event: Event): StopOutcomeMode {
+    return (event.target as HTMLSelectElement).value === 'failed' ? 'failed' : 'completed';
+  }
+
+  optionalIntOrUndefined(raw: string): number | undefined {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : undefined;
+  }
+
+  updateStopPolicy(patch: Partial<WorkflowStopPolicy>): void {
+    const base = this.diagram();
+    const candidate = { ...(base.stopPolicy ?? {}), ...patch };
+    let normalized: WorkflowStopPolicy | undefined;
+    try {
+      normalized = normalizeStopPolicy(candidate);
+    } catch {
+      return;
+    }
+    const { stopPolicy: _prev, ...rest } = base;
+    this.docStore.commit(normalized ? { ...rest, stopPolicy: normalized } : rest);
+  }
+
+  scheduleStopLabel(reason: WorkflowSchedule['stoppedReason']): string {
+    if (reason === 'max_runs') return 'Авто-стоп: лимит запусков';
+    if (reason === 'consecutive_failures') return 'Авто-стоп: ошибки подряд';
+    if (reason === 'goal_reached') return 'Авто-стоп: цель достигнута';
+    return '';
   }
 
   private defaultSlug(workflowId: string): string {
@@ -1880,6 +1934,9 @@ export class AppComponent {
         pinnedRevision: this.publishPinned() ? this.revision() : null,
         requireAuth: this.publishRequireAuth(),
         rotateToken,
+        triggerOperator: this.publishTriggerOperator(),
+        triggerValue: this.publishTriggerValue(),
+        inputTemplate: this.publishInputTemplate(),
       });
       this.publishedEndpoints.update((all) => [
         result.endpoint,
@@ -1951,13 +2008,36 @@ export class AppComponent {
     this.scheduleBusy.set(true);
     this.scheduleError.set('');
     try {
+      const windowStartHour = this.optionalIntOrUndefined(this.scheduleWindowStart());
+      const windowEndHour = this.optionalIntOrUndefined(this.scheduleWindowEnd());
+      const maxRuns = this.optionalIntOrUndefined(this.scheduleMaxRuns());
+      const stopOnConsecutiveFailures = this.optionalIntOrUndefined(this.scheduleMaxFailures());
+      const stopWhenOutputMatches = this.scheduleStopMatch().trim();
       const created = await runtimeApi.createSchedule({
         workflowId: this.diagram().id,
         input,
         intervalMinutes,
+        ...(windowStartHour !== undefined && windowEndHour !== undefined
+          ? { windowStartHour, windowEndHour }
+          : {}),
+        ...(maxRuns !== undefined && maxRuns > 0 ? { maxRuns } : {}),
+        ...(stopOnConsecutiveFailures !== undefined && stopOnConsecutiveFailures > 0
+          ? { stopOnConsecutiveFailures }
+          : {}),
+        ...(stopWhenOutputMatches
+          ? {
+              stopOutputOperator: this.scheduleStopOperator(),
+              stopWhenOutputMatches,
+            }
+          : {}),
       });
       this.schedules.update((all) => [created, ...all.filter((item) => item.id !== created.id)]);
       this.scheduleInput.set('');
+      this.scheduleWindowStart.set('');
+      this.scheduleWindowEnd.set('');
+      this.scheduleMaxRuns.set('');
+      this.scheduleMaxFailures.set('');
+      this.scheduleStopMatch.set('');
       this.notify(`Расписание добавлено (каждые ${created.intervalMinutes} мин).`);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Не удалось создать расписание.';

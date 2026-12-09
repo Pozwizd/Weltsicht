@@ -35,11 +35,13 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import type { CompactionStrategy } from '../shared/session.js';
 import { buildHarnessBundle, generatePiExtensionTs } from '../shared/pi-export.js';
 import {
+  CONDITION_OPERATORS,
   evaluateAgentReadiness,
   evaluateCondition,
   extractAgentRequirements,
   interpolate,
   isValidProviderId,
+  isWithinScheduleWindow,
   parseDiagram,
   templateDiagram,
   validateJsonOutput,
@@ -48,6 +50,7 @@ import {
 import type {
   AgentReadinessReport,
   CanvasNode,
+  ConditionOperator,
   Diagram,
   EvalBatchResult,
   EvalCase,
@@ -193,6 +196,9 @@ type StoredPublishedEndpoint = {
   updatedAt: number;
   callCount: number;
   lastCalledAt?: number;
+  triggerOperator?: ConditionOperator;
+  triggerValue?: string;
+  inputTemplate?: string;
 };
 type PublishedApiState = { endpoints: Record<string, StoredPublishedEndpoint> };
 export const PublishedApiDoc = defineDoc<PublishedApiState>({
@@ -235,6 +241,9 @@ function toPublicEndpoint(stored: StoredPublishedEndpoint, liveTitle?: string): 
     updatedAt: stored.updatedAt,
     callCount: stored.callCount,
     ...(stored.lastCalledAt !== undefined ? { lastCalledAt: stored.lastCalledAt } : {}),
+    ...(stored.triggerOperator !== undefined ? { triggerOperator: stored.triggerOperator } : {}),
+    ...(stored.triggerValue !== undefined ? { triggerValue: stored.triggerValue } : {}),
+    ...(stored.inputTemplate !== undefined ? { inputTemplate: stored.inputTemplate } : {}),
   };
 }
 
@@ -1502,6 +1511,7 @@ export async function openRuntime(
       output: run.output,
       ...(run.error ? { error: run.error } : {}),
       ...(run.usage ? { usage: run.usage } : {}),
+      ...(run.stopReason ? { stopReason: run.stopReason } : {}),
       steps: run.steps.map((step) => ({
         id: step.id,
         nodeId: step.nodeId,
@@ -1513,6 +1523,28 @@ export async function openRuntime(
         ...(step.error ? { error: step.error } : {}),
       })),
     };
+  };
+  const resolvePublishedWebhookInput = (
+    ep: StoredPublishedEndpoint,
+    raw: { input?: string; payload?: unknown },
+  ): { resolvedInput: string; matched: boolean } => {
+    const rawSource =
+      raw.payload !== undefined
+        ? typeof raw.payload === 'string'
+          ? raw.payload
+          : JSON.stringify(raw.payload)
+        : (raw.input ?? '');
+    if (ep.triggerValue?.trim()) {
+      const matched = evaluateCondition(ep.triggerOperator ?? 'contains', rawSource, ep.triggerValue);
+      if (!matched) return { resolvedInput: '', matched: false };
+    }
+    const baseInput = raw.input?.trim() ? raw.input : rawSource;
+    const resolvedInput = ep.inputTemplate?.trim()
+      ? ep.inputTemplate
+          .replace(/\{\{\s*payload\s*\}\}/g, rawSource)
+          .replace(/\{\{\s*input\s*\}\}/g, baseInput)
+      : baseInput;
+    return { resolvedInput, matched: true };
   };
   const launchPublishedRun = async (
     ep: StoredPublishedEndpoint,
@@ -1603,6 +1635,29 @@ export async function openRuntime(
         if (runCopy.error) current.lastError = runCopy.error;
         else delete current.lastError;
         current.runCount += 1;
+        current.consecutiveFailures =
+          runCopy.status === 'completed' ? 0 : (current.consecutiveFailures ?? 0) + 1;
+        if (
+          current.stopWhenOutputMatches?.trim() &&
+          runCopy.status === 'completed' &&
+          evaluateCondition(
+            current.stopOutputOperator ?? 'contains',
+            runCopy.output,
+            current.stopWhenOutputMatches,
+          )
+        ) {
+          current.enabled = false;
+          current.stoppedReason = 'goal_reached';
+        } else if (current.maxRuns && current.runCount >= current.maxRuns) {
+          current.enabled = false;
+          current.stoppedReason = 'max_runs';
+        } else if (
+          current.stopOnConsecutiveFailures &&
+          current.consecutiveFailures >= current.stopOnConsecutiveFailures
+        ) {
+          current.enabled = false;
+          current.stoppedReason = 'consecutive_failures';
+        }
         current.nextRunAt = now + current.intervalMinutes * 60_000;
         current.updatedAt = now;
         updatedSchedule = JSON.parse(JSON.stringify(current)) as WorkflowSchedule;
@@ -1618,6 +1673,14 @@ export async function openRuntime(
           const now = Date.now();
           current.lastRunAt = now;
           current.lastError = message;
+          current.consecutiveFailures = (current.consecutiveFailures ?? 0) + 1;
+          if (
+            current.stopOnConsecutiveFailures &&
+            current.consecutiveFailures >= current.stopOnConsecutiveFailures
+          ) {
+            current.enabled = false;
+            current.stoppedReason = 'consecutive_failures';
+          }
           current.nextRunAt = now + current.intervalMinutes * 60_000;
           current.updatedAt = now;
         }, context)
@@ -1632,7 +1695,11 @@ export async function openRuntime(
     if (closed) return 0;
     const schedSnap = await harness.snapshot(ScheduleDoc, context);
     const due = (Object.values(schedSnap?.schedules ?? {}) as WorkflowSchedule[]).filter(
-      (item) => item.enabled && item.nextRunAt <= now && !activeScheduleRuns.has(item.id),
+      (item) =>
+        item.enabled &&
+        item.nextRunAt <= now &&
+        isWithinScheduleWindow(item, now) &&
+        !activeScheduleRuns.has(item.id),
     );
     let executed = 0;
     for (const item of due) {
@@ -1950,6 +2017,13 @@ export async function openRuntime(
       input: string;
       intervalMinutes: number;
       enabled?: boolean;
+      activeDays?: number[];
+      windowStartHour?: number;
+      windowEndHour?: number;
+      maxRuns?: number;
+      stopOnConsecutiveFailures?: number;
+      stopOutputOperator?: ConditionOperator;
+      stopWhenOutputMatches?: string;
     }): Promise<WorkflowSchedule> => {
       if (!/^[a-zA-Z0-9_-]{1,100}$/.test(input.workflowId)) {
         throw new ApiError(400, 'Некорректный идентификатор графа.');
@@ -1966,6 +2040,71 @@ export async function openRuntime(
         input.intervalMinutes > 10080
       ) {
         throw new ApiError(400, 'Интервал должен быть от 1 до 10080 минут.');
+      }
+      let activeDays: number[] | undefined;
+      if (input.activeDays !== undefined) {
+        if (
+          !Array.isArray(input.activeDays) ||
+          input.activeDays.some((d) => typeof d !== 'number' || !Number.isInteger(d) || d < 0 || d > 6)
+        ) {
+          throw new ApiError(400, 'Дни недели должны быть числами от 0 до 6.');
+        }
+        const unique = [...new Set(input.activeDays)].sort((a, b) => a - b);
+        if (unique.length > 0 && unique.length < 7) activeDays = unique;
+      }
+      const checkHour = (h: unknown, label: string): number | undefined => {
+        if (h === undefined || h === null || h === '') return undefined;
+        if (typeof h !== 'number' || !Number.isInteger(h) || h < 0 || h > 23) {
+          throw new ApiError(400, `${label} должен быть целым числом от 0 до 23.`);
+        }
+        return h;
+      };
+      const windowStartHour = checkHour(input.windowStartHour, 'Начальный час окна');
+      const windowEndHour = checkHour(input.windowEndHour, 'Конечный час окна');
+      if ((windowStartHour === undefined) !== (windowEndHour === undefined)) {
+        throw new ApiError(400, 'Укажите оба часа активного окна (начало и конец).');
+      }
+      let maxRuns: number | undefined;
+      if (input.maxRuns !== undefined && input.maxRuns !== null && input.maxRuns !== 0) {
+        if (!Number.isSafeInteger(input.maxRuns) || input.maxRuns < 1 || input.maxRuns > 10000) {
+          throw new ApiError(400, 'Максимум запусков расписания должен быть от 1 до 10000.');
+        }
+        maxRuns = input.maxRuns;
+      }
+      let stopOnConsecutiveFailures: number | undefined;
+      if (
+        input.stopOnConsecutiveFailures !== undefined &&
+        input.stopOnConsecutiveFailures !== null &&
+        input.stopOnConsecutiveFailures !== 0
+      ) {
+        if (
+          !Number.isSafeInteger(input.stopOnConsecutiveFailures) ||
+          input.stopOnConsecutiveFailures < 1 ||
+          input.stopOnConsecutiveFailures > 20
+        ) {
+          throw new ApiError(400, 'Лимит ошибок подряд должен быть от 1 до 20.');
+        }
+        stopOnConsecutiveFailures = input.stopOnConsecutiveFailures;
+      }
+      let stopWhenOutputMatches: string | undefined;
+      let stopOutputOperator: ConditionOperator | undefined;
+      if (input.stopWhenOutputMatches !== undefined && input.stopWhenOutputMatches.trim()) {
+        if (input.stopWhenOutputMatches.length > 500) {
+          throw new ApiError(400, 'Условие авто-остановки расписания не должно превышать 500 символов.');
+        }
+        const op = input.stopOutputOperator ?? 'contains';
+        if (!CONDITION_OPERATORS.includes(op)) {
+          throw new ApiError(400, 'Некорректный оператор авто-остановки расписания.');
+        }
+        if (op === 'regex') {
+          try {
+            new RegExp(input.stopWhenOutputMatches.trim(), 'i');
+          } catch {
+            throw new ApiError(400, 'Некорректное регулярное выражение авто-остановки расписания.');
+          }
+        }
+        stopWhenOutputMatches = input.stopWhenOutputMatches.trim();
+        stopOutputOperator = op;
       }
       const id = input.id ?? crypto.randomUUID();
       let saved!: WorkflowSchedule;
@@ -1991,6 +2130,20 @@ export async function openRuntime(
         }
         const now = Date.now();
         const enabled = input.enabled ?? existing?.enabled ?? true;
+        const resolvedDays = input.activeDays !== undefined ? activeDays : existing?.activeDays;
+        const resolvedStart =
+          input.windowStartHour !== undefined ? windowStartHour : existing?.windowStartHour;
+        const resolvedEnd = input.windowEndHour !== undefined ? windowEndHour : existing?.windowEndHour;
+        const resolvedMaxRuns = input.maxRuns !== undefined ? maxRuns : existing?.maxRuns;
+        const resolvedConsec =
+          input.stopOnConsecutiveFailures !== undefined
+            ? stopOnConsecutiveFailures
+            : existing?.stopOnConsecutiveFailures;
+        const resolvedStopMatch =
+          input.stopWhenOutputMatches !== undefined ? stopWhenOutputMatches : existing?.stopWhenOutputMatches;
+        const resolvedStopOp =
+          input.stopWhenOutputMatches !== undefined ? stopOutputOperator : existing?.stopOutputOperator;
+        const resetStop = enabled && Boolean(existing?.stoppedReason);
         saved = {
           id,
           workflowId: input.workflowId,
@@ -2006,6 +2159,20 @@ export async function openRuntime(
           ...(existing?.lastStatus !== undefined ? { lastStatus: existing.lastStatus } : {}),
           ...(existing?.lastError !== undefined ? { lastError: existing.lastError } : {}),
           runCount: existing?.runCount ?? 0,
+          ...(resolvedDays?.length ? { activeDays: resolvedDays } : {}),
+          ...(resolvedStart !== undefined && resolvedEnd !== undefined
+            ? { windowStartHour: resolvedStart, windowEndHour: resolvedEnd }
+            : {}),
+          ...(resolvedMaxRuns !== undefined ? { maxRuns: resolvedMaxRuns } : {}),
+          ...(resolvedConsec !== undefined ? { stopOnConsecutiveFailures: resolvedConsec } : {}),
+          ...(resetStop
+            ? { consecutiveFailures: 0 }
+            : existing?.consecutiveFailures !== undefined
+              ? { consecutiveFailures: existing.consecutiveFailures }
+              : {}),
+          ...(resolvedStopMatch ? { stopWhenOutputMatches: resolvedStopMatch } : {}),
+          ...(resolvedStopMatch && resolvedStopOp ? { stopOutputOperator: resolvedStopOp } : {}),
+          ...(!resetStop && existing?.stoppedReason ? { stoppedReason: existing.stoppedReason } : {}),
         };
         schedDoc.schedules[id] = saved;
       }, context);
@@ -2038,6 +2205,9 @@ export async function openRuntime(
       requireAuth?: boolean;
       rotateToken?: boolean;
       enabled?: boolean;
+      triggerOperator?: ConditionOperator;
+      triggerValue?: string;
+      inputTemplate?: string;
     }): Promise<PublishEndpointResult> => {
       const slug = input.slug.trim().toLowerCase();
       if (!SLUG_RE.test(slug)) {
@@ -2052,6 +2222,35 @@ export async function openRuntime(
       const pinnedRevision = input.pinnedRevision ?? null;
       if (pinnedRevision !== null && (!Number.isSafeInteger(pinnedRevision) || pinnedRevision <= 0)) {
         throw new ApiError(400, 'Некорректный номер закреплённой версии графа.');
+      }
+      let nextTriggerOp: ConditionOperator | undefined;
+      let nextTriggerVal: string | undefined;
+      if (input.triggerValue !== undefined) {
+        if (input.triggerValue.length > 500) {
+          throw new ApiError(400, 'Условие webhook-триггера не должно превышать 500 символов.');
+        }
+        if (input.triggerValue.trim()) {
+          const op = input.triggerOperator ?? 'contains';
+          if (!CONDITION_OPERATORS.includes(op)) {
+            throw new ApiError(400, 'Некорректный оператор webhook-триггера.');
+          }
+          if (op === 'regex') {
+            try {
+              new RegExp(input.triggerValue.trim(), 'i');
+            } catch {
+              throw new ApiError(400, 'Некорректное регулярное выражение webhook-триггера.');
+            }
+          }
+          nextTriggerOp = op;
+          nextTriggerVal = input.triggerValue.trim();
+        }
+      }
+      let nextInputTemplate: string | undefined;
+      if (input.inputTemplate !== undefined) {
+        if (input.inputTemplate.length > 4000) {
+          throw new ApiError(400, 'Шаблон входа webhook не должен превышать 4000 символов.');
+        }
+        if (input.inputTemplate.trim()) nextInputTemplate = input.inputTemplate;
       }
       let stored!: StoredPublishedEndpoint;
       let plaintextToken: string | undefined;
@@ -2094,6 +2293,13 @@ export async function openRuntime(
         } else {
           tokenHash = undefined;
         }
+        const resolvedTrigVal = input.triggerValue !== undefined ? nextTriggerVal : existing?.triggerValue;
+        const resolvedTrigOp =
+          input.triggerValue !== undefined
+            ? nextTriggerOp
+            : (input.triggerOperator ?? existing?.triggerOperator);
+        const resolvedTemplate =
+          input.inputTemplate !== undefined ? nextInputTemplate : existing?.inputTemplate;
         const now = Date.now();
         stored = {
           slug,
@@ -2107,6 +2313,10 @@ export async function openRuntime(
           updatedAt: now,
           callCount: existing?.callCount ?? 0,
           ...(existing?.lastCalledAt !== undefined ? { lastCalledAt: existing.lastCalledAt } : {}),
+          ...(resolvedTrigVal
+            ? { triggerValue: resolvedTrigVal, triggerOperator: resolvedTrigOp ?? 'contains' }
+            : {}),
+          ...(resolvedTemplate ? { inputTemplate: resolvedTemplate } : {}),
         };
         pubDoc.endpoints[slug] = stored;
       }, context);
@@ -2126,10 +2336,36 @@ export async function openRuntime(
     },
     invokePublished: async (
       rawSlug: string,
-      input: { input: string; requestId?: string; async?: boolean; authorization?: string },
+      input: {
+        input?: string;
+        payload?: unknown;
+        requestId?: string;
+        async?: boolean;
+        authorization?: string;
+      },
     ): Promise<{ statusCode: 200 | 202; body: PublishedRunResponse }> => {
       const ep = await resolveAuthorizedPublishedEndpoint(rawSlug, input.authorization);
-      const { launched, ref } = await launchPublishedRun(ep, input);
+      const { resolvedInput, matched } = resolvePublishedWebhookInput(ep, input);
+      if (!matched) {
+        return {
+          statusCode: 200,
+          body: {
+            slug: ep.slug,
+            runId: '',
+            workflowId: ep.workflowId,
+            revision: ep.pinnedRevision ?? 0,
+            status: 'completed',
+            output: '',
+            skipped: true,
+            skipReason: 'Событие отфильтровано условием webhook-триггера.',
+            steps: [],
+          },
+        };
+      }
+      const { launched, ref } = await launchPublishedRun(ep, {
+        input: resolvedInput,
+        requestId: input.requestId,
+      });
       if (input.async) {
         return { statusCode: 202, body: formatPublishedRun(ep.slug, launched) };
       }

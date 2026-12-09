@@ -1104,6 +1104,11 @@
                 @if (runState(); as run) {
                   <div class="result-output">
                     <span class="eyebrow">{{ run.error ? 'ОШИБКА ИСПОЛНЕНИЯ' : 'РЕЗУЛЬТАТ ГРАФА' }}</span>
+                    @if (run.stopReason; as stop) {
+                      <div class="stop-reason-banner" role="status">
+                        {{ stop.message }}
+                      </div>
+                    }
                     <pre [class.error-text]="run.error">{{
                       run.error ||
                         run.output ||
@@ -1578,6 +1583,92 @@
               }
             </section>
           }
+          <section class="inspector-section" aria-label="Условия завершения агента">
+            <div class="publish-header">
+              <h2>Условия завершения агента</h2>
+              @if (diagram().stopPolicy) {
+                <span class="publish-badge">активно</span>
+              }
+            </div>
+            <div class="stop-policy-grid">
+              <label class="field"
+                >Макс. циклов агента<input
+                  type="number"
+                  aria-label="Макс. циклов агента"
+                  min="0"
+                  max="200"
+                  placeholder="без лимита"
+                  [value]="diagram().stopPolicy?.maxLoops ?? ''"
+                  (change)="updateStopPolicy({ maxLoops: optionalIntOrUndefined(textValue($event)) ?? 0 })"
+              /></label>
+              <label class="field"
+                >Бюджет токенов<input
+                  type="number"
+                  aria-label="Бюджет токенов агента"
+                  min="0"
+                  max="10000000"
+                  placeholder="без лимита"
+                  [value]="diagram().stopPolicy?.maxTokens ?? ''"
+                  (change)="updateStopPolicy({ maxTokens: optionalIntOrUndefined(textValue($event)) ?? 0 })"
+              /></label>
+              <label class="field"
+                >Макс. время (сек)<input
+                  type="number"
+                  aria-label="Макс. время агента (сек)"
+                  min="0"
+                  max="86400"
+                  placeholder="без лимита"
+                  [value]="diagram().stopPolicy?.maxDurationSeconds ?? ''"
+                  (change)="
+                    updateStopPolicy({ maxDurationSeconds: optionalIntOrUndefined(textValue($event)) ?? 0 })
+                  "
+              /></label>
+              <label class="field"
+                >Ошибок инструментов<input
+                  type="number"
+                  aria-label="Макс. ошибок инструментов"
+                  min="0"
+                  max="50"
+                  placeholder="без лимита"
+                  [value]="diagram().stopPolicy?.maxToolErrors ?? ''"
+                  (change)="
+                    updateStopPolicy({ maxToolErrors: optionalIntOrUndefined(textValue($event)) ?? 0 })
+                  "
+              /></label>
+            </div>
+            <label class="field"
+              >Оператор стоп-сигнала<select
+                aria-label="Оператор стоп-сигнала"
+                [value]="diagram().stopPolicy?.goalOperator ?? 'contains'"
+                (change)="updateStopPolicy({ goalOperator: conditionOperatorValue($event) })"
+              >
+                <option value="contains">Содержит</option>
+                <option value="not_contains">Не содержит</option>
+                <option value="equals">Равно</option>
+                <option value="not_equals">Не равно</option>
+                <option value="regex">Regex</option>
+                <option value="json_path">JSON-поле (путь=значение)</option>
+              </select></label
+            >
+            <label class="field"
+              >Стоп-сигнал в ответе<input
+                aria-label="Стоп-сигнал в ответе"
+                maxlength="2000"
+                placeholder="Например: DONE или done=true"
+                [value]="diagram().stopPolicy?.goalValue ?? ''"
+                (change)="updateStopPolicy({ goalValue: textValue($event) })"
+            /></label>
+            <label class="field"
+              >Действие при лимите<select
+                aria-label="Действие при лимите"
+                [value]="diagram().stopPolicy?.onLimit ?? 'completed'"
+                (change)="updateStopPolicy({ onLimit: stopOutcomeValue($event) })"
+              >
+                <option value="completed">Мягко завершить с последним ответом</option>
+                <option value="failed">Остановить с ошибкой</option>
+              </select></label
+            >
+          </section>
           @if (revision() > 0) {
             <section class="inspector-section revisions-panel" aria-label="История версий графа">
               <div class="revisions-header">
@@ -1691,6 +1782,42 @@
                 />
                 <span>Требовать Bearer-токен</span>
               </label>
+              <details class="schedule-advanced">
+                <summary>Webhook-фильтр и шаблон</summary>
+                <label class="field"
+                  >Оператор фильтра<select
+                    aria-label="Оператор фильтра webhook"
+                    [disabled]="publishBusy()"
+                    [value]="publishTriggerOperator()"
+                    (change)="publishTriggerOperator.set(conditionOperatorValue($event))"
+                  >
+                    <option value="contains">Содержит</option>
+                    <option value="not_contains">Не содержит</option>
+                    <option value="equals">Равно</option>
+                    <option value="not_equals">Не равно</option>
+                    <option value="regex">Regex</option>
+                    <option value="json_path">JSON-поле (путь=значение)</option>
+                  </select></label
+                >
+                <label class="field"
+                  >Фильтр события<input
+                    aria-label="Фильтр события webhook"
+                    maxlength="500"
+                    placeholder="Например: event=deploy"
+                    [disabled]="publishBusy()"
+                    [value]="publishTriggerValue()"
+                    (input)="publishTriggerValue.set(textValue($event))"
+                /></label>
+                <label class="field"
+                  >Шаблон входа<input
+                    aria-label="Шаблон входа webhook"
+                    maxlength="4000"
+                    placeholder="Событие: {{ '{{' }}payload{{ '}}' }}"
+                    [disabled]="publishBusy()"
+                    [value]="publishInputTemplate()"
+                    (input)="publishInputTemplate.set(textValue($event))"
+                /></label>
+              </details>
               @if (publishError()) {
                 <p class="publish-error" role="alert">{{ publishError() }}</p>
               }
@@ -1796,6 +1923,64 @@
                   [value]="scheduleInterval()"
                   (input)="scheduleInterval.set(numberValue($event))"
               /></label>
+              <details class="schedule-advanced">
+                <summary>Окно запуска и авто-остановка</summary>
+                <div class="stop-policy-grid">
+                  <label class="field"
+                    >Окно с (час)<input
+                      type="number"
+                      aria-label="Окно с (час)"
+                      min="0"
+                      max="23"
+                      placeholder="0..23"
+                      [disabled]="scheduleBusy()"
+                      [value]="scheduleWindowStart()"
+                      (input)="scheduleWindowStart.set(textValue($event))"
+                  /></label>
+                  <label class="field"
+                    >Окно до (час)<input
+                      type="number"
+                      aria-label="Окно до (час)"
+                      min="0"
+                      max="23"
+                      placeholder="0..23"
+                      [disabled]="scheduleBusy()"
+                      [value]="scheduleWindowEnd()"
+                      (input)="scheduleWindowEnd.set(textValue($event))"
+                  /></label>
+                  <label class="field"
+                    >Макс. запусков<input
+                      type="number"
+                      aria-label="Макс. запусков расписания"
+                      min="1"
+                      max="10000"
+                      placeholder="∞"
+                      [disabled]="scheduleBusy()"
+                      [value]="scheduleMaxRuns()"
+                      (input)="scheduleMaxRuns.set(textValue($event))"
+                  /></label>
+                  <label class="field"
+                    >Стоп после сбоев<input
+                      type="number"
+                      aria-label="Стоп после сбоев подряд"
+                      min="1"
+                      max="20"
+                      placeholder="∞"
+                      [disabled]="scheduleBusy()"
+                      [value]="scheduleMaxFailures()"
+                      (input)="scheduleMaxFailures.set(textValue($event))"
+                  /></label>
+                </div>
+                <label class="field"
+                  >Авто-стоп по ответу<input
+                    aria-label="Стоп расписания при ответе"
+                    maxlength="500"
+                    placeholder="Фрагмент ответа или статус"
+                    [disabled]="scheduleBusy()"
+                    [value]="scheduleStopMatch()"
+                    (input)="scheduleStopMatch.set(textValue($event))"
+                /></label>
+              </details>
               @if (scheduleError()) {
                 <p class="schedule-error" role="alert">{{ scheduleError() }}</p>
               }
@@ -1821,6 +2006,9 @@
                       <span>Запусков: {{ sched.runCount }}</span>
                       @if (sched.lastStatus) {
                         <span> · {{ statusLabel(sched.lastStatus) }}</span>
+                      }
+                      @if (sched.stoppedReason) {
+                        <span> · {{ scheduleStopLabel(sched.stoppedReason) }}</span>
                       }
                       @if (sched.lastError) {
                         <div class="schedule-error">{{ sched.lastError }}</div>

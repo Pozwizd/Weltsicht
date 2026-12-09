@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { makeLink, makeNode, templateDiagram } from '../shared/workflow';
+import { emptyDiagram, makeLink, makeNode, templateDiagram } from '../shared/workflow';
 
 test('shows a thinking constructor and connected Pi Durable runtime', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -570,4 +570,57 @@ test('shows agent readiness checklist and resolves missing provider API key & MC
     mcpServer.close();
     mcpServer.closeAllConnections();
   }
+});
+
+test('configures agent auto-termination stopPolicy in inspector and displays stopReason after execution', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await page.goto('/');
+  const cyclicNoAi = emptyDiagram();
+  cyclicNoAi.title = 'Циклический граф с авто-стопом';
+  const inNode = makeNode('input', 80, 220, 'Старт');
+  const workNode = makeNode('transform', 360, 220, 'Формулировка цикла');
+  workNode.config.text = 'Ответ: {{input}}';
+  const condNode = makeNode('condition', 660, 220, 'Проверка');
+  condNode.config.operator = 'equals';
+  condNode.config.value = 'NEVER_MATCH';
+  condNode.config.maxIterations = 5;
+  const outNode = makeNode('output', 960, 140, 'Итог');
+  cyclicNoAi.nodes = [inNode, workNode, condNode, outNode];
+  cyclicNoAi.links = [
+    makeLink(inNode.id, workNode.id),
+    makeLink(workNode.id, condNode.id),
+    makeLink(condNode.id, outNode.id, 'true'),
+    { ...makeLink(condNode.id, workNode.id, 'false'), loop: true, dashed: true, label: 'Повтор' },
+  ];
+
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({
+      name: 'cyclic-stop.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(cyclicNoAi)),
+    });
+  await expect(page.locator('.element')).toHaveCount(4);
+
+  await page.locator('.canvas').click({ position: { x: 20, y: 20 } });
+  const stopPanel = page.getByLabel('Условия завершения агента');
+  await expect(stopPanel).toBeVisible();
+
+  await stopPanel.getByLabel('Макс. циклов агента').fill('2');
+  await stopPanel.getByLabel('Макс. циклов агента').press('Tab');
+  await stopPanel.getByLabel('Стоп-сигнал в ответе').fill('NEVER_STOP');
+  await stopPanel.getByLabel('Стоп-сигнал в ответе').press('Tab');
+
+  await expect(stopPanel).toContainText('активно');
+
+  await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Входная задача' }).fill('Проверить авто-стоп');
+  await page.getByRole('button', { name: 'Выполнить', exact: true }).click();
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+
+  await page.getByRole('button', { name: 'Результат', exact: true }).click();
+  await expect(page.locator('.stop-reason-banner')).toContainText('Достигнут общий лимит циклов агента (2)');
 });

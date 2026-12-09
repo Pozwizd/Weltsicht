@@ -8,8 +8,11 @@ import type {
   HumanRequest,
   RunState,
   RunStep,
+  RunStopReason,
   StepUsage,
+  StopOutcomeMode,
   ToolCallTrace,
+  WorkflowStopPolicy,
 } from '../shared/workflow.js';
 import type { RunDoc, ThinkingNode } from './runtime.js';
 
@@ -79,6 +82,7 @@ function route(
   nodeId: string,
   branch: string,
   artifact: Artifact | null,
+  stopPolicy?: WorkflowStopPolicy,
 ): { ledger: Ledger; limitExceeded?: string } {
   const edges = { ...ledger.edges };
   const iterations = { ...(ledger.iterations ?? {}) };
@@ -91,6 +95,15 @@ function route(
     ? graph.links.find((edge) => edge.from === nodeId && edge.output === branch && edge.loop)
     : undefined;
   if (loopEdge) {
+    if (stopPolicy?.maxLoops) {
+      const totalUsed = Object.values(iterations).reduce((acc, count) => acc + count, 0);
+      if (totalUsed + 1 >= stopPolicy.maxLoops) {
+        return {
+          ledger: { ...ledger, edges, iterations },
+          limitExceeded: `Достигнут общий лимит циклов агента (${stopPolicy.maxLoops}).`,
+        };
+      }
+    }
     const node = graph.nodes.find((item) => item.id === nodeId);
     const limit = Math.max(1, Math.min(50, Math.floor(node?.config.maxIterations ?? 3)));
     const used = iterations[nodeId] ?? 0;
@@ -223,6 +236,60 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
         }, ctx);
       }
     };
+  const collectFinalOutput = (run: RunState, fallbackNonOutput = false): string => {
+    const fromOutputs = run.steps
+      .filter((step) => step.type === 'output' && step.status === 'completed')
+      .reduce((acc, step) => {
+        if (!step.output) return acc;
+        acc.set(step.nodeId, step.output);
+        return acc;
+      }, new Map<string, string>());
+    if (fromOutputs.size) return [...fromOutputs.values()].join('\n\n');
+    if (!fallbackNonOutput) return '';
+    return (
+      run.steps
+        .filter(
+          (step) =>
+            step.status === 'completed' &&
+            step.type !== 'input' &&
+            step.type !== 'condition' &&
+            step.output.trim().length > 0,
+        )
+        .at(-1)?.output ?? ''
+    );
+  };
+  const finishWithStopReason = (
+    run: RunState,
+    policy: WorkflowStopPolicy | undefined,
+    reason: RunStopReason,
+    now: number,
+    forceStatus?: StopOutcomeMode,
+  ) => {
+    const usage = sumRunUsage(run.steps);
+    if (usage) run.usage = usage;
+    const mode: StopOutcomeMode = forceStatus ?? policy?.onLimit ?? 'completed';
+    run.stopReason = reason;
+    run.finishedAt = now;
+    run.pending = null;
+    for (const step of run.steps) {
+      if (step.status === 'running' || step.status === 'waiting') {
+        Object.assign(step, { status: 'skipped', finishedAt: now });
+      }
+    }
+    const output = collectFinalOutput(run, mode === 'completed');
+    if (output) run.output = output;
+    if (mode === 'completed') {
+      run.status = 'completed';
+      run.error = '';
+      return { status: 'terminal' as const, outcome: { status: 'completed' as const, result: run.output } };
+    }
+    run.status = 'failed';
+    run.error = reason.message;
+    return {
+      status: 'terminal' as const,
+      outcome: { status: 'failed' as const, error: { message: reason.message } },
+    };
+  };
   const complete = (
     run: RunState,
     stepId: string,
@@ -319,7 +386,22 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               .filter((link) => !link.loop && link.to === nodeId)
               .flatMap((link) => (ledger.edges[link.id].artifact ? [ledger.edges[link.id].artifact!] : []));
           };
+          const policy = graph.stopPolicy;
           while (ledger.done.length < graph.nodes.length) {
+            if (
+              policy?.maxDurationSeconds &&
+              runtime.now() - run.startedAt >= policy.maxDurationSeconds * 1000
+            ) {
+              return finishWithStopReason(
+                run,
+                policy,
+                {
+                  kind: 'max_duration',
+                  message: `Достигнут лимит времени работы агента (${policy.maxDurationSeconds} с).`,
+                },
+                runtime.now(),
+              );
+            }
             const ready = graph.nodes.filter((candidate) => {
               if (ledger.done.includes(candidate.id)) return false;
               const hasActiveLoop = graph.links.some(
@@ -398,8 +480,29 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               }
               const artifact = artifactFor(nextFast, output, context, inputs);
               complete(run, stepId, artifact, branch, runtime.now());
-              const routed = route(graph, ledger, nextFast.id, branch, artifact);
+              if (
+                nextFast.type === 'transform' &&
+                policy?.goalValue?.trim() &&
+                evaluateCondition(policy.goalOperator ?? 'contains', output, policy.goalValue)
+              ) {
+                return finishWithStopReason(
+                  run,
+                  policy,
+                  { kind: 'goal_reached', message: 'Достигнуто стоп-условие агента по ответу.' },
+                  runtime.now(),
+                  'completed',
+                );
+              }
+              const routed = route(graph, ledger, nextFast.id, branch, artifact, policy);
               if (routed.limitExceeded) {
+                if (policy) {
+                  return finishWithStopReason(
+                    run,
+                    policy,
+                    { kind: 'max_loops', message: routed.limitExceeded },
+                    runtime.now(),
+                  );
+                }
                 const usage = sumRunUsage(run.steps);
                 if (usage) run.usage = usage;
                 run.status = 'failed';
@@ -511,8 +614,10 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             count: state.count,
             iterations: { ...(state.iterations ?? {}) },
           };
+          const policy = task.input.graph.stopPolicy;
           let failureError = '';
           let abortedError = '';
+          let goalStopReached = false;
           for (let index = 0; index < state.children.length; index++) {
             const item = state.children[index];
             const outcome = outcomes[index];
@@ -558,8 +663,25 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
               outcome.result.toolCalls,
               outcome.result.entryId,
             );
-            const routed = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact);
-            if (routed.limitExceeded) failureError ||= routed.limitExceeded;
+            if (
+              node.type === 'agent' &&
+              policy?.goalValue?.trim() &&
+              evaluateCondition(policy.goalOperator ?? 'contains', outcome.result.output, policy.goalValue)
+            ) {
+              goalStopReached = true;
+            }
+            const routed = route(task.input.graph, ledger, node.id, outcome.result.branch, artifact, policy);
+            if (routed.limitExceeded) {
+              if (policy && !failureError && !abortedError) {
+                return finishWithStopReason(
+                  run,
+                  policy,
+                  { kind: 'max_loops', message: routed.limitExceeded },
+                  runtime.now(),
+                );
+              }
+              failureError ||= routed.limitExceeded;
+            }
             ledger = routed.ledger;
           }
           const usage = sumRunUsage(run.steps);
@@ -570,6 +692,59 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             run.finishedAt = runtime.now();
             run.error = error;
             return { status: 'terminal', outcome: { status: 'failed', error: { message: error } } };
+          }
+          if (goalStopReached) {
+            return finishWithStopReason(
+              run,
+              policy,
+              { kind: 'goal_reached', message: 'Достигнуто стоп-условие агента по ответу.' },
+              runtime.now(),
+              'completed',
+            );
+          }
+          if (ledger.done.length < task.input.graph.nodes.length && policy) {
+            if (
+              policy.maxDurationSeconds &&
+              runtime.now() - run.startedAt >= policy.maxDurationSeconds * 1000
+            ) {
+              return finishWithStopReason(
+                run,
+                policy,
+                {
+                  kind: 'max_duration',
+                  message: `Достигнут лимит времени работы агента (${policy.maxDurationSeconds} с).`,
+                },
+                runtime.now(),
+              );
+            }
+            if (policy.maxTokens && (usage?.totalTokens ?? 0) >= policy.maxTokens) {
+              return finishWithStopReason(
+                run,
+                policy,
+                {
+                  kind: 'max_tokens',
+                  message: `Достигнут бюджет токенов агента (${usage?.totalTokens ?? 0} / ${policy.maxTokens}).`,
+                },
+                runtime.now(),
+              );
+            }
+            if (policy.maxToolErrors) {
+              const toolErrors = run.steps.reduce(
+                (acc, s) => acc + (s.toolCalls?.filter((t) => t.isError).length ?? 0),
+                0,
+              );
+              if (toolErrors >= policy.maxToolErrors) {
+                return finishWithStopReason(
+                  run,
+                  policy,
+                  {
+                    kind: 'max_tool_errors',
+                    message: `Превышен лимит ошибок инструментов (${toolErrors} / ${policy.maxToolErrors}).`,
+                  },
+                  runtime.now(),
+                );
+              }
+            }
           }
           return { status: 'running', checkpoint: { phase: 'dispatch', ...ledger } };
         }, ctx);
@@ -632,8 +807,23 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             complete(run, state.stepId, artifact, answer, runtime.now());
             if (edited) run.steps.find((item) => item.id === state.stepId)!.editedByHuman = true;
             run.pending = null;
-            const routed = route(task.input.graph, state, node.id, answer, artifact);
+            const routed = route(
+              task.input.graph,
+              state,
+              node.id,
+              answer,
+              artifact,
+              task.input.graph.stopPolicy,
+            );
             if (routed.limitExceeded) {
+              if (task.input.graph.stopPolicy) {
+                return finishWithStopReason(
+                  run,
+                  task.input.graph.stopPolicy,
+                  { kind: 'max_loops', message: routed.limitExceeded },
+                  runtime.now(),
+                );
+              }
               const usage = sumRunUsage(run.steps);
               if (usage) run.usage = usage;
               run.status = 'failed';

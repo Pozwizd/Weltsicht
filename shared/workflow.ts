@@ -17,6 +17,34 @@ export type NodeType =
   | 'compact';
 export type SessionMode = 'isolated' | 'shared' | 'forked';
 export type ConditionOperator = 'contains' | 'not_contains' | 'equals' | 'not_equals' | 'regex' | 'json_path';
+export const CONDITION_OPERATORS: readonly ConditionOperator[] = [
+  'contains',
+  'not_contains',
+  'equals',
+  'not_equals',
+  'regex',
+  'json_path',
+];
+export type StopOutcomeMode = 'completed' | 'failed';
+export type WorkflowStopPolicy = {
+  maxLoops?: number;
+  maxTokens?: number;
+  maxDurationSeconds?: number;
+  maxToolErrors?: number;
+  goalOperator?: ConditionOperator;
+  goalValue?: string;
+  onLimit?: StopOutcomeMode;
+};
+export type RunStopReasonKind =
+  | 'goal_reached'
+  | 'max_loops'
+  | 'max_tokens'
+  | 'max_duration'
+  | 'max_tool_errors';
+export type RunStopReason = {
+  kind: RunStopReasonKind;
+  message: string;
+};
 export type NodeConfig = {
   instructions: string;
   prompt: string;
@@ -59,7 +87,14 @@ export type CanvasLink = {
   targetPort: string;
   loop?: boolean;
 };
-export type Diagram = { version: 3; id: string; title: string; nodes: CanvasNode[]; links: CanvasLink[] };
+export type Diagram = {
+  version: 3;
+  id: string;
+  title: string;
+  nodes: CanvasNode[];
+  links: CanvasLink[];
+  stopPolicy?: WorkflowStopPolicy;
+};
 export type TemplateKind = 'research' | 'decision' | 'starter' | 'perspectives' | 'compaction' | 'verify_fix';
 export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted';
 export type StepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted' | 'skipped';
@@ -214,6 +249,7 @@ export type RunState = {
   parentRunId?: string;
   restartNodeId?: string;
   usage?: StepUsage;
+  stopReason?: RunStopReason;
 };
 export type RunSummary = Pick<
   RunState,
@@ -237,6 +273,7 @@ export type WorkflowDiff = {
   addedLinks: number;
   removedLinks: number;
   changedLinks: number;
+  stopPolicyChanged?: boolean;
 };
 export type PublishedEndpoint = {
   slug: string;
@@ -250,6 +287,9 @@ export type PublishedEndpoint = {
   updatedAt: number;
   callCount: number;
   lastCalledAt?: number;
+  triggerOperator?: ConditionOperator;
+  triggerValue?: string;
+  inputTemplate?: string;
 };
 export type PublishEndpointResult = {
   endpoint: PublishedEndpoint;
@@ -274,6 +314,9 @@ export type PublishedRunResponse = {
   output: string;
   error?: string;
   usage?: StepUsage;
+  stopReason?: RunStopReason;
+  skipped?: boolean;
+  skipReason?: string;
   steps: PublishedRunStepSummary[];
 };
 export type WorkflowSchedule = {
@@ -291,6 +334,15 @@ export type WorkflowSchedule = {
   lastStatus?: RunStatus;
   lastError?: string;
   runCount: number;
+  activeDays?: number[];
+  windowStartHour?: number;
+  windowEndHour?: number;
+  maxRuns?: number;
+  stopOnConsecutiveFailures?: number;
+  consecutiveFailures?: number;
+  stopOutputOperator?: ConditionOperator;
+  stopWhenOutputMatches?: string;
+  stoppedReason?: 'max_runs' | 'consecutive_failures' | 'goal_reached';
 };
 export type ProviderAuthMethod = 'none' | 'api_key' | 'chatgpt' | 'oauth';
 export type ProviderSummary = {
@@ -577,6 +629,83 @@ function coordinate(value: unknown, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Некорректные координаты.');
   return Math.max(0, Math.min(max, value));
 }
+export function normalizeStopPolicy(raw: unknown): WorkflowStopPolicy | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Некорректные настройки авто-остановки агента.');
+  }
+  const src = raw as Record<string, unknown>;
+  const policy: WorkflowStopPolicy = {};
+  const intField = (key: 'maxLoops' | 'maxTokens' | 'maxDurationSeconds' | 'maxToolErrors', max: number) => {
+    const val = src[key];
+    if (val === undefined || val === null || val === '') return;
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 0 || val > max) {
+      throw new Error(`Поле ${key} должно быть целым числом от 0 до ${max}.`);
+    }
+    if (val > 0) policy[key] = val;
+  };
+  intField('maxLoops', 200);
+  intField('maxTokens', 10_000_000);
+  intField('maxDurationSeconds', 86_400);
+  intField('maxToolErrors', 50);
+
+  const goalValueRaw = src['goalValue'];
+  if (goalValueRaw !== undefined && goalValueRaw !== null) {
+    if (typeof goalValueRaw !== 'string' || goalValueRaw.length > 2000) {
+      throw new Error('Стоп-сигнал агента должен быть строкой до 2000 символов.');
+    }
+    if (goalValueRaw.trim()) {
+      policy.goalValue = goalValueRaw.trim();
+      const op = src['goalOperator'] ?? 'contains';
+      if (typeof op !== 'string' || !CONDITION_OPERATORS.includes(op as ConditionOperator)) {
+        throw new Error('Некорректный оператор стоп-сигнала агента.');
+      }
+      policy.goalOperator = op as ConditionOperator;
+    }
+  }
+
+  const hasLimits =
+    policy.maxLoops !== undefined ||
+    policy.maxTokens !== undefined ||
+    policy.maxDurationSeconds !== undefined ||
+    policy.maxToolErrors !== undefined ||
+    policy.goalValue !== undefined;
+  if (!hasLimits) return undefined;
+
+  if (src['onLimit'] !== undefined && src['onLimit'] !== null) {
+    if (src['onLimit'] !== 'completed' && src['onLimit'] !== 'failed') {
+      throw new Error('Поле onLimit должно быть completed или failed.');
+    }
+    policy.onLimit = src['onLimit'];
+  }
+  return policy;
+}
+
+export function isWithinScheduleWindow(
+  schedule: Pick<WorkflowSchedule, 'activeDays' | 'windowStartHour' | 'windowEndHour'>,
+  nowMs: number,
+): boolean {
+  const date = new Date(nowMs);
+  if (schedule.activeDays?.length && schedule.activeDays.length < 7) {
+    if (!schedule.activeDays.includes(date.getDay())) return false;
+  }
+  if (
+    schedule.windowStartHour !== undefined &&
+    schedule.windowEndHour !== undefined &&
+    schedule.windowStartHour !== schedule.windowEndHour
+  ) {
+    const hour = date.getHours();
+    const start = schedule.windowStartHour;
+    const end = schedule.windowEndHour;
+    if (start < end) {
+      if (hour < start || hour >= end) return false;
+    } else if (hour < start && hour >= end) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function parseDiagram(value: unknown): Diagram {
   const data = object(value);
   const legacy = data['version'] === 2;
@@ -684,7 +813,15 @@ export function parseDiagram(value: unknown): Diagram {
       ...(link['loop'] ? { loop: true } : {}),
     };
   });
-  return { version: 3, id: id(data['id']), title: text(data['title'], 120), nodes, links };
+  const stopPolicy = normalizeStopPolicy(data['stopPolicy']);
+  return {
+    version: 3,
+    id: id(data['id']),
+    title: text(data['title'], 120),
+    nodes,
+    links,
+    ...(stopPolicy ? { stopPolicy } : {}),
+  };
 }
 
 export function connectionIssue(graph: Diagram, link: CanvasLink): string | null {
@@ -823,6 +960,17 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
   for (const link of graph.links) {
     const issue = connectionIssue(graph, link);
     if (issue) add(link.to, issue);
+  }
+  if (graph.stopPolicy?.goalOperator === 'regex' && graph.stopPolicy.goalValue?.trim()) {
+    if (graph.stopPolicy.goalValue.length > 500) {
+      add(null, 'Регулярное выражение стоп-условия агента не должно превышать 500 символов.');
+    } else {
+      try {
+        new RegExp(graph.stopPolicy.goalValue, 'i');
+      } catch {
+        add(null, 'Стоп-условие агента содержит некорректное регулярное выражение.');
+      }
+    }
   }
   if (inputs.length === 1) {
     const reached = new Set<string>();
@@ -1076,6 +1224,9 @@ export function diffWorkflows(before: Diagram, after: Diagram): WorkflowDiff {
     if (!afterLinks.has(id)) removedLinks += 1;
   }
 
+  const stopPolicyChanged =
+    JSON.stringify(before.stopPolicy ?? null) !== JSON.stringify(after.stopPolicy ?? null);
+
   return {
     titleChanged: before.title !== after.title,
     addedNodes,
@@ -1084,6 +1235,7 @@ export function diffWorkflows(before: Diagram, after: Diagram): WorkflowDiff {
     addedLinks,
     removedLinks,
     changedLinks,
+    ...(stopPolicyChanged ? { stopPolicyChanged: true } : {}),
   };
 }
 

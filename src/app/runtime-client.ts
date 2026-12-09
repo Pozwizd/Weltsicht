@@ -1,5 +1,6 @@
 import type {
   AgentReadinessReport,
+  ConditionOperator,
   Diagram,
   EvalCase,
   KnowledgeDocSummary,
@@ -119,6 +120,9 @@ export const runtimeApi = {
       requireAuth?: boolean;
       rotateToken?: boolean;
       enabled?: boolean;
+      triggerOperator?: ConditionOperator;
+      triggerValue?: string;
+      inputTemplate?: string;
     },
   ) =>
     api<PublishEndpointResult>(`/published/${encodeURIComponent(slug)}`, {
@@ -136,6 +140,13 @@ export const runtimeApi = {
     input: string;
     intervalMinutes: number;
     enabled?: boolean;
+    activeDays?: number[];
+    windowStartHour?: number;
+    windowEndHour?: number;
+    maxRuns?: number;
+    stopOnConsecutiveFailures?: number;
+    stopOutputOperator?: ConditionOperator;
+    stopWhenOutputMatches?: string;
   }) =>
     api<WorkflowSchedule>('/schedules', {
       method: 'POST',
@@ -143,7 +154,19 @@ export const runtimeApi = {
     }),
   updateSchedule: (
     id: string,
-    payload: { workflowId: string; input: string; intervalMinutes: number; enabled?: boolean },
+    payload: {
+      workflowId: string;
+      input: string;
+      intervalMinutes: number;
+      enabled?: boolean;
+      activeDays?: number[];
+      windowStartHour?: number;
+      windowEndHour?: number;
+      maxRuns?: number;
+      stopOnConsecutiveFailures?: number;
+      stopOutputOperator?: ConditionOperator;
+      stopWhenOutputMatches?: string;
+    },
   ) =>
     api<WorkflowSchedule>(`/schedules/${encodeURIComponent(id)}`, {
       method: 'PUT',

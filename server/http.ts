@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import type { CompactionStrategy, SessionJson } from '../shared/session.js';
-import { isValidProviderId, parseDiagram } from '../shared/workflow.js';
+import { isValidProviderId, parseDiagram, type ConditionOperator } from '../shared/workflow.js';
 import { ApiError, openRuntime } from './runtime.js';
 
 type Runtime = Awaited<ReturnType<typeof openRuntime>>;
@@ -724,6 +724,11 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
             ...(typeof data['requireAuth'] === 'boolean' ? { requireAuth: data['requireAuth'] } : {}),
             ...(typeof data['rotateToken'] === 'boolean' ? { rotateToken: data['rotateToken'] } : {}),
             ...(typeof data['enabled'] === 'boolean' ? { enabled: data['enabled'] } : {}),
+            ...(typeof data['triggerOperator'] === 'string'
+              ? { triggerOperator: data['triggerOperator'] as ConditionOperator }
+              : {}),
+            ...(typeof data['triggerValue'] === 'string' ? { triggerValue: data['triggerValue'] } : {}),
+            ...(typeof data['inputTemplate'] === 'string' ? { inputTemplate: data['inputTemplate'] } : {}),
           }),
         );
       }
@@ -799,14 +804,15 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
       }
       if (parts[1] === 'published' && parts[3] === 'run' && parts.length === 4 && request.method === 'POST') {
         const data = await body(request);
-        if (typeof data['input'] !== 'string') {
-          throw new ApiError(400, 'Укажите входной текст (input).');
+        if (typeof data['input'] !== 'string' && data['payload'] === undefined) {
+          throw new ApiError(400, 'Укажите входной текст (input) или payload.');
         }
         if (data['requestId'] !== undefined && typeof data['requestId'] !== 'string') {
           throw new ApiError(400, 'Некорректный requestId.');
         }
         const res = await runtime.invokePublished(decodeURIComponent(parts[2]), {
-          input: data['input'],
+          ...(typeof data['input'] === 'string' ? { input: data['input'] } : {}),
+          ...(data['payload'] !== undefined ? { payload: data['payload'] } : {}),
           ...(typeof data['requestId'] === 'string' ? { requestId: data['requestId'] } : {}),
           async: data['async'] === true,
           authorization:
@@ -835,6 +841,21 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
               input: data['input'],
               intervalMinutes: data['intervalMinutes'],
               ...(typeof data['enabled'] === 'boolean' ? { enabled: data['enabled'] } : {}),
+              ...(Array.isArray(data['activeDays']) ? { activeDays: data['activeDays'] as number[] } : {}),
+              ...(typeof data['windowStartHour'] === 'number'
+                ? { windowStartHour: data['windowStartHour'] }
+                : {}),
+              ...(typeof data['windowEndHour'] === 'number' ? { windowEndHour: data['windowEndHour'] } : {}),
+              ...(typeof data['maxRuns'] === 'number' ? { maxRuns: data['maxRuns'] } : {}),
+              ...(typeof data['stopOnConsecutiveFailures'] === 'number'
+                ? { stopOnConsecutiveFailures: data['stopOnConsecutiveFailures'] }
+                : {}),
+              ...(typeof data['stopOutputOperator'] === 'string'
+                ? { stopOutputOperator: data['stopOutputOperator'] as ConditionOperator }
+                : {}),
+              ...(typeof data['stopWhenOutputMatches'] === 'string'
+                ? { stopWhenOutputMatches: data['stopWhenOutputMatches'] }
+                : {}),
             }),
           );
         }
@@ -858,6 +879,21 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
               input: data['input'],
               intervalMinutes: data['intervalMinutes'],
               ...(typeof data['enabled'] === 'boolean' ? { enabled: data['enabled'] } : {}),
+              ...(Array.isArray(data['activeDays']) ? { activeDays: data['activeDays'] as number[] } : {}),
+              ...(typeof data['windowStartHour'] === 'number'
+                ? { windowStartHour: data['windowStartHour'] }
+                : {}),
+              ...(typeof data['windowEndHour'] === 'number' ? { windowEndHour: data['windowEndHour'] } : {}),
+              ...(typeof data['maxRuns'] === 'number' ? { maxRuns: data['maxRuns'] } : {}),
+              ...(typeof data['stopOnConsecutiveFailures'] === 'number'
+                ? { stopOnConsecutiveFailures: data['stopOnConsecutiveFailures'] }
+                : {}),
+              ...(typeof data['stopOutputOperator'] === 'string'
+                ? { stopOutputOperator: data['stopOutputOperator'] as ConditionOperator }
+                : {}),
+              ...(typeof data['stopWhenOutputMatches'] === 'string'
+                ? { stopWhenOutputMatches: data['stopWhenOutputMatches'] }
+                : {}),
             }),
           );
         }
