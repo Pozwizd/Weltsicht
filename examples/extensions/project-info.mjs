@@ -1,14 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { Type } from '@earendil-works/pi-ai';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { bool, obj, opt } from '@earendil-works/pi-schema';
 
 const projectSummaryTool = defineTool({
   name: 'project_summary',
   label: 'Project Summary',
   description: 'Читает package.json в рабочем каталоге и возвращает краткую сводку о проекте и скриптах.',
-  parameters: Type.Object({
-    includeScripts: Type.Optional(Type.Boolean()),
+  parameters: obj({
+    includeScripts: opt(bool()),
   }),
   async execute(args) {
     try {
@@ -24,10 +24,10 @@ const projectSummaryTool = defineTool({
           lines.push(`- ${key}: ${cmd}`);
         }
       }
-      return { content: [{ type: 'text', text: lines.join('\n') }] };
+      return { output: [{ type: 'text', text: lines.join('\n') }] };
     } catch {
       return {
-        content: [{ type: 'text', text: 'Файл package.json не найден в рабочем каталоге.' }],
+        output: [{ type: 'text', text: 'Файл package.json не найден в рабочем каталоге.' }],
       };
     }
   },

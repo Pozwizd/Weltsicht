@@ -457,8 +457,9 @@ test(
       const started = await runtime.start(graph.id, 1, 'Стриминг ответа', 'stream-test');
       const watch = await runtime.watch(started.id);
       const partials: string[] = [];
-      watch.start(async (value) => {
-        const agentStep = value?.steps.find((step) => step.type === 'agent');
+      watch.start(async (call) => {
+        if (call.kind !== 'value' || call.retired) return;
+        const agentStep = call.value.steps.find((step) => step.type === 'agent');
         if (agentStep?.status === 'running' && agentStep.output) partials.push(agentStep.output);
       });
       try {

@@ -296,7 +296,7 @@ export default defineExtension({
             })
             .filter(Boolean);
           if (compaction.instructions?.trim()) lines.push('Instructions: ' + compaction.instructions.trim());
-          return { summary: ['[Compaction: prune_tools]', ...lines].join('\\n') };
+          return { kind: 'summary', summary: ['[Compaction: prune_tools]', ...lines].join('\\n') };
         }
         const goals = compaction.messages
           .filter((msg) => msg.role === 'user')
@@ -319,7 +319,7 @@ export default defineExtension({
         if (compaction.instructions?.trim()) {
           sections.push('## Instructions', compaction.instructions.trim());
         }
-        return { summary: sections.join('\\n\\n') };
+        return { kind: 'summary', summary: sections.join('\\n\\n') };
       },
     }),
   ],

@@ -532,9 +532,12 @@ export function createHarnessHooksExtension(
               compaction.instructions,
               context,
             );
-            return { summary };
+            return { kind: 'summary', summary };
           }
-          return { summary: buildCompactionSummary(strategy, compaction.messages, compaction.instructions) };
+          return {
+            kind: 'summary',
+            summary: buildCompactionSummary(strategy, compaction.messages, compaction.instructions),
+          };
         },
       }),
     ],
@@ -1425,20 +1428,28 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       return convEnd;
     };
 
-    const start = (listener: (snapshot: SessionEventSnapshot) => Promise<void>) => {
+    const start = (
+      listener: (
+        call:
+          | { readonly kind: 'value'; readonly value: SessionEventSnapshot; readonly retired?: boolean }
+          | { readonly kind: 'failed'; readonly error: unknown },
+      ) => Promise<void>,
+    ) => {
       let queue = Promise.resolve();
       const emit = () => {
         if (stopped) return;
         const snapshot = currentSnapshot();
-        queue = queue.then(() => listener(snapshot)).catch(() => undefined);
+        queue = queue.then(() => listener({ kind: 'value', value: snapshot })).catch(() => undefined);
       };
-      convWatch.start(async (nextView) => {
-        latestConv = nextView;
+      convWatch.start(async (call) => {
+        if (call.kind !== 'value') return;
+        latestConv = call.value;
         emit();
       });
-      docWatch?.start(async (nextDoc) => {
-        if (nextDoc) {
-          latestSession = structuredClone(nextDoc) as SessionState;
+      docWatch?.start(async (call) => {
+        if (call.kind !== 'value') return;
+        if (!call.retired) {
+          latestSession = JSON.parse(JSON.stringify(call.value)) as SessionState;
           emit();
         } else {
           await stop();

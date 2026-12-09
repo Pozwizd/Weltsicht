@@ -763,7 +763,7 @@ export class SessionPanelComponent {
       id: string;
       name: string;
       args: string;
-      status: 'pending' | 'running' | 'done' | 'error';
+      status: 'pending' | 'running' | 'sleeping' | 'waiting' | 'done' | 'error';
       output: string;
     }[] = [];
 
@@ -798,7 +798,9 @@ export class SessionPanelComponent {
     }
 
     for (const live of snap.activeTools) {
-      const status: 'pending' | 'running' | 'done' | 'error' = live.isError ? 'error' : live.status;
+      const status: 'pending' | 'running' | 'sleeping' | 'waiting' | 'done' | 'error' = live.isError
+        ? 'error'
+        : live.status;
       const existing = items.find((item) => item.id === live.id);
       if (existing) {
         existing.status = status;
@@ -817,9 +819,9 @@ export class SessionPanelComponent {
     return [...items].reverse().slice(0, 30);
   });
 
-  toolStatusLabel(status: 'pending' | 'running' | 'done' | 'error'): string {
+  toolStatusLabel(status: 'pending' | 'running' | 'sleeping' | 'waiting' | 'done' | 'error'): string {
     if (status === 'running') return 'выполняется';
-    if (status === 'pending') return 'ожидает';
+    if (status === 'pending' || status === 'sleeping' || status === 'waiting') return 'ожидает';
     if (status === 'error') return 'ошибка';
     return 'готово';
   }

@@ -118,7 +118,7 @@ export type ToolCallTrace = {
   id: string;
   name: string;
   args: string;
-  status: 'pending' | 'running' | 'done';
+  status: 'pending' | 'running' | 'sleeping' | 'waiting' | 'done';
   output: string;
   isError?: boolean;
   durationMs?: number;

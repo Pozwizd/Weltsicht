@@ -57,7 +57,13 @@ function streamSse<T>(
   response: ServerResponse,
   watch: {
     readonly value: T;
-    start(listener: (value: T) => Promise<void>): void;
+    start(
+      listener: (
+        call:
+          | { readonly kind: 'value'; readonly value: T; readonly retired?: boolean }
+          | { readonly kind: 'failed'; readonly error: unknown },
+      ) => Promise<void>,
+    ): void;
     stop(): Promise<unknown>;
     readonly closed: Promise<unknown>;
   },
@@ -74,8 +80,9 @@ function streamSse<T>(
     clearInterval(heartbeat);
     void watch.stop();
   });
-  watch.start(async (value) => {
-    if (!response.destroyed && !response.write(`data: ${JSON.stringify(value)}\n\n`))
+  watch.start(async (call) => {
+    if (call.kind !== 'value' || call.retired) return;
+    if (!response.destroyed && !response.write(`data: ${JSON.stringify(call.value)}\n\n`))
       await Promise.race([once(response, 'drain'), once(response, 'close')]);
   });
   void watch.closed.then(() => {
@@ -816,9 +823,9 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
           if (!response.destroyed) response.write(': keepalive\n\n');
         }, 15000);
         response.on('close', finish);
-        stream.watch.start(async (rawRun) => {
-          if (!rawRun || closed || response.destroyed) return;
-          const payload = stream.format(rawRun);
+        stream.watch.start(async (call) => {
+          if (call.kind !== 'value' || call.retired || closed || response.destroyed) return;
+          const payload = stream.format(call.value);
           if (!response.write(`data: ${JSON.stringify(payload)}\n\n`)) {
             await Promise.race([once(response, 'drain'), once(response, 'close')]);
           }

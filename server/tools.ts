@@ -3,9 +3,9 @@ import type { LookupAddress } from 'node:dns';
 import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { resolve, sep } from 'node:path';
-import { Type } from '@earendil-works/pi-ai';
 import { defineTool } from '@earendil-works/pi-durable';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
+import { obj, str } from '@earendil-works/pi-schema';
 import type { KnowledgeDocSummary } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
 
@@ -266,7 +266,7 @@ export function createBuiltinTools(
   const knowledgeList = defineTool({
     name: 'knowledge_list',
     description: 'Показывает список файлов, доступных в локальной базе знаний проекта Weltsicht.',
-    parameters: Type.Object({}),
+    parameters: obj({}),
     replay: 'safe',
     execute: async () => {
       const docs = await knowledge.list();
@@ -281,8 +281,8 @@ export function createBuiltinTools(
   const knowledgeRead = defineTool({
     name: 'knowledge_read',
     description: 'Читает содержимое указанного документа из локальной базы знаний по точному имени файла.',
-    parameters: Type.Object({
-      name: Type.String({ description: 'Имя файла из базы знаний (например, policy.md).' }),
+    parameters: obj({
+      name: str({ description: 'Имя файла из базы знаний (например, policy.md).' }),
     }),
     replay: 'safe',
     outputLimits: { maxBytes: 32_000, maxLines: 800, retain: 'head' },
@@ -302,8 +302,8 @@ export function createBuiltinTools(
   const webFetch = defineTool({
     name: 'web_fetch',
     description: 'Загружает текстовое содержимое или JSON по публичной HTTPS-ссылке.',
-    parameters: Type.Object({
-      url: Type.String({ description: 'Публичный HTTPS URL для чтения.' }),
+    parameters: obj({
+      url: str({ description: 'Публичный HTTPS URL для чтения.' }),
     }),
     replay: 'safe',
     outputLimits: { maxBytes: 32_000, maxLines: 800, retain: 'head' },

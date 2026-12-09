@@ -1,7 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { Type } from '@earendil-works/pi-ai';
-import type { TSchema } from '@earendil-works/pi-ai';
+import { unsafe } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { Registry, ToolRegistration } from '@earendil-works/pi-durable';
 import type { McpServerStatus } from '../shared/workflow.js';
@@ -237,9 +236,9 @@ export function createMcpBridge(configPath: string, registry: Registry) {
         if (existingNames.has(fullName)) continue;
         existingNames.add(fullName);
 
-        const schema = Type.Unsafe<Record<string, unknown>>(
+        const schema = unsafe<Record<string, unknown>>(
           (remoteTool.inputSchema ?? { type: 'object', properties: {} }) as Record<string, unknown>,
-        ) as unknown as TSchema;
+        );
 
         const callServerTool = defineTool({
           name: fullName,

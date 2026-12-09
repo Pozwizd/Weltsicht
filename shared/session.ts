@@ -133,7 +133,7 @@ export type SessionContextView = {
 export type SessionActiveTool = {
   id: string;
   name: string;
-  status: 'pending' | 'running' | 'done';
+  status: 'pending' | 'running' | 'sleeping' | 'waiting' | 'done';
   output: string;
   isError?: boolean;
 };

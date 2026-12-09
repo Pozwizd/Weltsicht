@@ -583,8 +583,10 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           })
           .catch(() => undefined);
       };
-      liveWatch?.start(async (live) => {
-        pushLive(extractText(live), extractTools(live));
+      liveWatch?.start(async (call) => {
+        if (call.kind === 'value' && !call.retired) {
+          pushLive(extractText(call.value), extractTools(call.value));
+        }
       });
       let currentSettled = await (async () => {
         try {
@@ -1148,7 +1150,7 @@ export async function openRuntime(
       registry,
       env: (target) => (target.cwd ? new NodeExecutionEnv({ cwd: target.cwd }) : undefined),
       ...(options?.compaction ? { settings: { compaction: options.compaction } } : {}),
-      onReport: (_error, info) => console.error(`Pi Durable: ${info.type}`),
+      onReport: (report) => console.error(`Pi Durable: ${report.kind}`),
     },
     context,
   );
@@ -1270,7 +1272,7 @@ export async function openRuntime(
     }
     return {
       runtime: 'pi-durable',
-      version: '1.4.0',
+      version: '1.8.0',
       storage: 'sqlite',
       providers: summary,
     };

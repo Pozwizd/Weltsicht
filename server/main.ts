@@ -29,7 +29,7 @@ const server = createApi(runtime, staticDir ? { staticDir } : undefined);
 const port = Number(process.env['WELTSICHT_PORT'] ?? 3001);
 server.listen(port, '127.0.0.1', () =>
   console.log(
-    `Weltsicht · Pi Durable 1.4.0 · http://127.0.0.1:${port}${staticDir ? ' (UI + API)' : ' (API)'}`,
+    `Weltsicht · Pi Durable 1.8.0 · http://127.0.0.1:${port}${staticDir ? ' (UI + API)' : ' (API)'}`,
   ),
 );
 let closing = false;

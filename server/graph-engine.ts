@@ -776,7 +776,9 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
             const deadline = watch.value!.pending!.expiresAt;
             if (deadline)
               stopTimer = runtime.setTimer(() => inspect(watch.value), Math.max(0, deadline - runtime.now()));
-            watch.start(async (value) => inspect(value));
+            watch.start(async (call) => {
+              if (call.kind === 'value') inspect(call.retired ? null : call.value);
+            });
             inspect(watch.value);
             void watch.closed.then(() => {
               if (!runtime.signal.aborted) reject(new Error('Наблюдение за подтверждением закрыто.'));
