@@ -19,17 +19,39 @@ export type NodeType =
   | 'memory_state'
   | 'memory_wiki'
   | 'memory_rag'
-  | 'memory_experiential';
+  | 'memory_experiential'
+  | 'memory_custom'
+  | 'compaction_sliding'
+  | 'compaction_structured'
+  | 'compaction_llm'
+  | 'compaction_custom';
 export const MEMORY_NODE_TYPES = [
   'memory_canon',
   'memory_state',
   'memory_wiki',
   'memory_rag',
   'memory_experiential',
+  'memory_custom',
 ] as const;
 export type MemoryNodeType = (typeof MEMORY_NODE_TYPES)[number];
 export function isMemoryNode(type: NodeType): type is MemoryNodeType {
   return (MEMORY_NODE_TYPES as readonly string[]).includes(type);
+}
+export const COMPACTION_NODE_TYPES = [
+  'compaction_sliding',
+  'compaction_structured',
+  'compaction_llm',
+  'compaction_custom',
+] as const;
+export type CompactionNodeType = (typeof COMPACTION_NODE_TYPES)[number];
+export function isCompactionNode(type: NodeType): type is CompactionNodeType {
+  return (COMPACTION_NODE_TYPES as readonly string[]).includes(type);
+}
+export function isAttachmentNode(type: NodeType): boolean {
+  return isMemoryNode(type) || isCompactionNode(type);
+}
+export function isAttachmentPort(targetPort: string): boolean {
+  return targetPort === 'memory' || targetPort === 'compaction';
 }
 export const MEMORY_SLOTS = [
   'onCycleBoot',
@@ -39,7 +61,14 @@ export const MEMORY_SLOTS = [
   'onCycleComplete',
 ] as const;
 export type MemorySlot = (typeof MEMORY_SLOTS)[number];
-export const EXTERNAL_MEMORY_BACKENDS = ['postgres', 'qdrant', 'pgvector', 'hindsight', 'graphiti'] as const;
+export const EXTERNAL_MEMORY_BACKENDS = [
+  'postgres',
+  'qdrant',
+  'pgvector',
+  'hindsight',
+  'graphiti',
+  'http_webhook',
+] as const;
 export type ExternalMemoryBackend = (typeof EXTERNAL_MEMORY_BACKENDS)[number];
 export const LOCAL_MEMORY_BACKENDS = [
   'markdown_inline',
@@ -108,8 +137,13 @@ export type NodeConfig = {
   outputSchema: string;
   yieldCheckOperator: ConditionOperator;
   yieldCheckValue: string;
-  compactionStrategy: 'default' | 'prune_tools' | 'structured_memory' | 'workflow';
+  compactionStrategy: 'default' | 'prune_tools' | 'structured_memory' | 'custom_prompt' | 'workflow';
   compactionWorkflowId?: string;
+  compactionReserveTokens: number;
+  compactionKeepRecentTokens: number;
+  compactionBackgroundTokens: number;
+  compactionFlushToMemory: 'on' | 'off';
+  customTypeId?: string;
   text: string;
   source: 'input' | 'previous';
   operator: ConditionOperator;
@@ -517,6 +551,38 @@ export function isValidProviderId(value: string): boolean {
   return PROVIDER_ID_PATTERN.test(value);
 }
 
+export type CustomMemoryTypeSpec = {
+  id: string;
+  name: string;
+  description: string;
+  color: NodeColor;
+  backend: MemoryBackend;
+  connectionId: string;
+  sourcePath: string;
+  defaultSlots: MemorySlot[];
+  pushTokens: number;
+  rawLedger: 'on' | 'off';
+  streamScope: 'dialogue' | 'repo_docs' | 'user_profile';
+  templateText: string;
+  createdAt: number;
+  updatedAt: number;
+};
+export type CustomCompactionTypeSpec = {
+  id: string;
+  name: string;
+  description: string;
+  color: NodeColor;
+  strategy: 'default' | 'prune_tools' | 'structured_memory' | 'custom_prompt' | 'workflow';
+  reserveTokens: number;
+  keepRecentTokens: number;
+  backgroundTokens: number;
+  flushToMemory: 'on' | 'off';
+  compactionWorkflowId: string;
+  promptText: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export const NODE_W = 208;
 export const NODE_H = 104;
 export const WORLD_W = 4800;
@@ -533,11 +599,19 @@ export const COLORS: { id: NodeColor; name: string; hex: string; fill: string }[
 export function resolveMemoryConnectionId(node: Pick<CanvasNode, 'config'>): string {
   return node.config.memoryConnectionId.trim() || `${node.config.memoryBackend}-default`;
 }
-export function defaultMemorySlots(type: MemoryNodeType): MemorySlot[] {
+export function defaultMemorySlots(type: MemoryNodeType, backend?: MemoryBackend): MemorySlot[] {
   if (type === 'memory_canon') return ['onCycleBoot'];
   if (type === 'memory_state') return ['onBeforeStep', 'stepTools', 'onAfterStep'];
   if (type === 'memory_wiki') return ['onCycleBoot', 'stepTools', 'onCycleComplete'];
   if (type === 'memory_rag') return ['stepTools'];
+  if (type === 'memory_custom') {
+    if (backend === 'markdown_inline' || backend === 'markdown_file') return ['onCycleBoot'];
+    if (backend === 'sqlite_local' || backend === 'postgres')
+      return ['onBeforeStep', 'stepTools', 'onAfterStep'];
+    if (backend === 'markdown_wiki') return ['onCycleBoot', 'stepTools', 'onCycleComplete'];
+    if (backend === 'local_bm25' || backend === 'qdrant' || backend === 'pgvector') return ['stepTools'];
+    return ['onBeforeStep', 'stepTools', 'onCycleComplete'];
+  }
   return ['onBeforeStep', 'stepTools', 'onCycleComplete'];
 }
 const SLOT_SHORT_LABELS: Record<MemorySlot, string> = {
@@ -566,6 +640,10 @@ export function defaultConfig(): NodeConfig {
     yieldCheckValue: '',
     compactionStrategy: 'default',
     compactionWorkflowId: '',
+    compactionReserveTokens: 16384,
+    compactionKeepRecentTokens: 20000,
+    compactionBackgroundTokens: 0,
+    compactionFlushToMemory: 'on',
     text: '',
     source: 'previous',
     operator: 'contains',
@@ -620,6 +698,34 @@ export function makeNode(type: NodeType, x: number, y: number, label?: string): 
     config.memorySourcePath = 'default-bank';
     config.memoryStreamScope = 'user_profile';
     config.memoryPushTokens = 600;
+  } else if (type === 'memory_custom') {
+    config.memoryBackend = 'http_webhook';
+    config.memoryPushTokens = 400;
+  } else if (type === 'compaction_sliding') {
+    config.compactionStrategy = 'default';
+    config.compactionReserveTokens = 16384;
+    config.compactionKeepRecentTokens = 20000;
+    config.compactionBackgroundTokens = 0;
+    config.compactionFlushToMemory = 'on';
+  } else if (type === 'compaction_structured') {
+    config.compactionStrategy = 'structured_memory';
+    config.compactionReserveTokens = 16384;
+    config.compactionKeepRecentTokens = 20000;
+    config.compactionBackgroundTokens = 0;
+    config.compactionFlushToMemory = 'on';
+  } else if (type === 'compaction_llm') {
+    config.compactionStrategy = 'custom_prompt';
+    config.compactionReserveTokens = 16384;
+    config.compactionKeepRecentTokens = 20000;
+    config.compactionBackgroundTokens = 0;
+    config.compactionFlushToMemory = 'on';
+    config.text = 'Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.';
+  } else if (type === 'compaction_custom') {
+    config.compactionStrategy = 'custom_prompt';
+    config.compactionReserveTokens = 16384;
+    config.compactionKeepRecentTokens = 20000;
+    config.compactionBackgroundTokens = 0;
+    config.compactionFlushToMemory = 'on';
   }
   return {
     id: crypto.randomUUID(),
@@ -656,8 +762,9 @@ export function makeMemoryLink(
   to: string,
   sourceType: MemoryNodeType,
   slots?: MemorySlot[],
+  backend?: MemoryBackend,
 ): CanvasLink {
-  const resolved = slots ? [...new Set(slots)] : defaultMemorySlots(sourceType);
+  const resolved = slots ? [...new Set(slots)] : defaultMemorySlots(sourceType, backend);
   return {
     id: crypto.randomUUID(),
     from,
@@ -669,6 +776,185 @@ export function makeMemoryLink(
     targetPort: 'memory',
     memorySlots: resolved,
   };
+}
+export function makeCompactionLink(from: string, to: string, label = 'Сжатие'): CanvasLink {
+  return {
+    id: crypto.randomUUID(),
+    from,
+    to,
+    label,
+    style: 'curve',
+    dashed: true,
+    output: 'default',
+    targetPort: 'compaction',
+  };
+}
+
+const ALL_MEMORY_BACKENDS: readonly MemoryBackend[] = [...LOCAL_MEMORY_BACKENDS, ...EXTERNAL_MEMORY_BACKENDS];
+const ALL_COMPACTION_STRATEGIES = [
+  'default',
+  'prune_tools',
+  'structured_memory',
+  'custom_prompt',
+  'workflow',
+] as const;
+
+export function parseCustomMemoryType(raw: unknown): CustomMemoryTypeSpec {
+  const src = object(raw);
+  const specId = id(src['id'] ?? crypto.randomUUID());
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(specId)) {
+    throw new Error('Некорректный ID пользовательского типа памяти.');
+  }
+  const name = text(src['name'], 80).trim();
+  if (!name) throw new Error('Укажите название типа памяти.');
+  const description = text(src['description'] ?? '', 240).trim();
+  const colorRaw = String(src['color'] ?? 'blue');
+  if (!COLORS.some((c) => c.id === colorRaw)) throw new Error('Некорректный цвет типа памяти.');
+  const backendRaw = String(src['backend'] ?? 'http_webhook');
+  if (!(ALL_MEMORY_BACKENDS as readonly string[]).includes(backendRaw)) {
+    throw new Error('Неизвестный бэкенд пользовательского типа памяти.');
+  }
+  const connectionId = text(src['connectionId'] ?? '', 80).trim();
+  if (connectionId && !/^[a-zA-Z0-9_-]{1,80}$/.test(connectionId)) {
+    throw new Error('Некорректный ID подключения памяти.');
+  }
+  const sourcePath = text(src['sourcePath'] ?? '', 120).trim();
+  if (sourcePath && (sourcePath.includes('..') || sourcePath.includes('\0'))) {
+    throw new Error('Некорректный путь источника памяти.');
+  }
+  const rawSlots = Array.isArray(src['defaultSlots'])
+    ? src['defaultSlots']
+    : defaultMemorySlots('memory_custom', backendRaw as MemoryBackend);
+  const slots = new Set<MemorySlot>();
+  for (const s of rawSlots) {
+    if (typeof s !== 'string' || !(MEMORY_SLOTS as readonly string[]).includes(s)) {
+      throw new Error('Некорректный слот врезки памяти.');
+    }
+    slots.add(s as MemorySlot);
+  }
+  if (!slots.size) throw new Error('Выберите хотя бы один слот врезки по умолчанию.');
+  const pushTokens = Number(src['pushTokens'] ?? 400);
+  if (!Number.isInteger(pushTokens) || pushTokens < 0 || pushTokens > MAX_MEMORY_PUSH_TOKENS) {
+    throw new Error(`Лимит Push-впрыска должен быть от 0 до ${MAX_MEMORY_PUSH_TOKENS} токенов.`);
+  }
+  const rawLedgerRaw = String(src['rawLedger'] ?? 'on');
+  if (rawLedgerRaw !== 'on' && rawLedgerRaw !== 'off') {
+    throw new Error('Поле rawLedger должно быть on или off.');
+  }
+  const streamScopeRaw = String(src['streamScope'] ?? 'dialogue');
+  if (streamScopeRaw !== 'dialogue' && streamScopeRaw !== 'repo_docs' && streamScopeRaw !== 'user_profile') {
+    throw new Error('Некорректный поток записи памяти.');
+  }
+  const templateText = text(src['templateText'] ?? '', 20000);
+  const now = Date.now();
+  return {
+    id: specId,
+    name,
+    description,
+    color: colorRaw as NodeColor,
+    backend: backendRaw as MemoryBackend,
+    connectionId,
+    sourcePath,
+    defaultSlots: [...slots],
+    pushTokens,
+    rawLedger: rawLedgerRaw,
+    streamScope: streamScopeRaw,
+    templateText,
+    createdAt:
+      typeof src['createdAt'] === 'number' && Number.isFinite(src['createdAt']) ? src['createdAt'] : now,
+    updatedAt:
+      typeof src['updatedAt'] === 'number' && Number.isFinite(src['updatedAt']) ? src['updatedAt'] : now,
+  };
+}
+
+export function parseCustomCompactionType(raw: unknown): CustomCompactionTypeSpec {
+  const src = object(raw);
+  const specId = id(src['id'] ?? crypto.randomUUID());
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(specId)) {
+    throw new Error('Некорректный ID пользовательского типа сжатия.');
+  }
+  const name = text(src['name'], 80).trim();
+  if (!name) throw new Error('Укажите название типа сжатия.');
+  const description = text(src['description'] ?? '', 240).trim();
+  const colorRaw = String(src['color'] ?? 'rose');
+  if (!COLORS.some((c) => c.id === colorRaw)) throw new Error('Некорректный цвет типа сжатия.');
+  const strategyRaw = String(src['strategy'] ?? 'custom_prompt');
+  if (!(ALL_COMPACTION_STRATEGIES as readonly string[]).includes(strategyRaw)) {
+    throw new Error('Неизвестная стратегия сжатия.');
+  }
+  const reserveTokens = Number(src['reserveTokens'] ?? 16384);
+  if (!Number.isInteger(reserveTokens) || reserveTokens < 1000 || reserveTokens > 200000) {
+    throw new Error('Порог reserveTokens должен быть целым числом от 1000 до 200000.');
+  }
+  const keepRecentTokens = Number(src['keepRecentTokens'] ?? 20000);
+  if (!Number.isInteger(keepRecentTokens) || keepRecentTokens < 500 || keepRecentTokens > 100000) {
+    throw new Error('Параметр keepRecentTokens должен быть целым числом от 500 до 100000.');
+  }
+  const backgroundTokens = Number(src['backgroundTokens'] ?? 0);
+  if (!Number.isInteger(backgroundTokens) || backgroundTokens < 0 || backgroundTokens > 200000) {
+    throw new Error('Параметр backgroundTokens должен быть целым числом от 0 до 200000.');
+  }
+  const flushRaw = String(src['flushToMemory'] ?? 'on');
+  if (flushRaw !== 'on' && flushRaw !== 'off') {
+    throw new Error('Поле flushToMemory должно быть on или off.');
+  }
+  const compactionWorkflowId = text(src['compactionWorkflowId'] ?? '', 100).trim();
+  if (compactionWorkflowId && !/^[a-zA-Z0-9_-]{1,100}$/.test(compactionWorkflowId)) {
+    throw new Error('Некорректный идентификатор графа-компрессора.');
+  }
+  const promptText = text(src['promptText'] ?? '', 20000);
+  const now = Date.now();
+  return {
+    id: specId,
+    name,
+    description,
+    color: colorRaw as NodeColor,
+    strategy: strategyRaw as CustomCompactionTypeSpec['strategy'],
+    reserveTokens,
+    keepRecentTokens,
+    backgroundTokens,
+    flushToMemory: flushRaw,
+    compactionWorkflowId,
+    promptText,
+    createdAt:
+      typeof src['createdAt'] === 'number' && Number.isFinite(src['createdAt']) ? src['createdAt'] : now,
+    updatedAt:
+      typeof src['updatedAt'] === 'number' && Number.isFinite(src['updatedAt']) ? src['updatedAt'] : now,
+  };
+}
+
+export function instantiateCustomMemoryNode(spec: CustomMemoryTypeSpec, x: number, y: number): CanvasNode {
+  const node = makeNode('memory_custom', x, y, spec.name);
+  node.color = spec.color;
+  node.description = spec.description;
+  node.config.memoryBackend = spec.backend;
+  node.config.memoryConnectionId = spec.connectionId;
+  node.config.memorySourcePath = spec.sourcePath;
+  node.config.memoryPushTokens = spec.pushTokens;
+  node.config.memoryRawLedger = spec.rawLedger;
+  node.config.memoryStreamScope = spec.streamScope;
+  node.config.text = spec.templateText;
+  node.config.customTypeId = spec.id;
+  return node;
+}
+
+export function instantiateCustomCompactionNode(
+  spec: CustomCompactionTypeSpec,
+  x: number,
+  y: number,
+): CanvasNode {
+  const node = makeNode('compaction_custom', x, y, spec.name);
+  node.color = spec.color;
+  node.description = spec.description;
+  node.config.compactionStrategy = spec.strategy;
+  node.config.compactionReserveTokens = spec.reserveTokens;
+  node.config.compactionKeepRecentTokens = spec.keepRecentTokens;
+  node.config.compactionBackgroundTokens = spec.backgroundTokens;
+  node.config.compactionFlushToMemory = spec.flushToMemory;
+  node.config.compactionWorkflowId = spec.compactionWorkflowId;
+  node.config.text = spec.promptText;
+  node.config.customTypeId = spec.id;
+  return node;
 }
 export function templateDiagram(type: TemplateKind): Diagram {
   const workflow = emptyDiagram();
@@ -1170,6 +1456,24 @@ export function parseDiagram(value: unknown): Diagram {
             throw new Error('Лимит шагов инструментов должен быть целым числом от 0 до 50.');
           config.maxTurns = value;
         }
+      } else if (key === 'compactionReserveTokens') {
+        if (rawConfig['compactionReserveTokens'] !== undefined) {
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 1000 || value > 200000)
+            throw new Error('Порог reserveTokens должен быть целым числом от 1000 до 200000.');
+          config.compactionReserveTokens = value;
+        }
+      } else if (key === 'compactionKeepRecentTokens') {
+        if (rawConfig['compactionKeepRecentTokens'] !== undefined) {
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 500 || value > 100000)
+            throw new Error('Параметр keepRecentTokens должен быть целым числом от 500 до 100000.');
+          config.compactionKeepRecentTokens = value;
+        }
+      } else if (key === 'compactionBackgroundTokens') {
+        if (rawConfig['compactionBackgroundTokens'] !== undefined) {
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 200000)
+            throw new Error('Параметр backgroundTokens должен быть целым числом от 0 до 200000.');
+          config.compactionBackgroundTokens = value;
+        }
       } else if (key === 'memoryPushTokens') {
         if (rawConfig['memoryPushTokens'] !== undefined) {
           if (
@@ -1212,6 +1516,15 @@ export function parseDiagram(value: unknown): Diagram {
         if (field?.options && !field.options.some((option) => option.value === parsed))
           throw new Error('Некорректное значение настройки: ' + field.name);
         Object.assign(config, { [key]: parsed });
+      }
+    }
+    if (rawConfig['customTypeId'] !== undefined) {
+      const customTypeId = text(rawConfig['customTypeId'], 80).trim();
+      if (customTypeId) {
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(customTypeId)) {
+          throw new Error('Некорректный ID пользовательского типа.');
+        }
+        config.customTypeId = customTypeId;
       }
     }
     return {
@@ -1261,7 +1574,7 @@ export function parseDiagram(value: unknown): Diagram {
     } else if (targetPort === 'memory') {
       const sourceNode = nodes.find((node) => node.id === from);
       if (sourceNode && isMemoryNode(sourceNode.type)) {
-        memorySlots = defaultMemorySlots(sourceNode.type);
+        memorySlots = defaultMemorySlots(sourceNode.type, sourceNode.config.memoryBackend);
       }
     }
     return {
@@ -1289,7 +1602,7 @@ export function parseDiagram(value: unknown): Diagram {
 }
 
 export function collectLoopBodyNodes(graph: Diagram): Set<string> {
-  const flowLinks = graph.links.filter((item) => item.targetPort !== 'memory');
+  const flowLinks = graph.links.filter((item) => !isAttachmentPort(item.targetPort));
   const all = new Set<string>();
   for (const loopLink of flowLinks) {
     if (!loopLink.loop) continue;
@@ -1328,6 +1641,13 @@ export function connectionIssue(graph: Diagram, link: CanvasLink): string | null
   } else if (link.targetPort === 'memory') {
     return 'К порту «Память» подключаются только модули памяти.';
   }
+  if (isCompactionNode(source.type)) {
+    if (link.loop) return 'Обратная связь цикла недоступна для модулей сжатия.';
+    if (target.type !== 'agent' || link.targetPort !== 'compaction')
+      return 'Модуль сжатия подключается только к входу «Сжатие» AI-узла.';
+  } else if (link.targetPort === 'compaction') {
+    return 'К порту «Сжатие» подключаются только модули сжатия контекста.';
+  }
   const output = nodeDefinition(source.type).outputs.find((port) => port.id === link.output);
   const input = nodeDefinition(target.type).inputs.find((port) => port.id === link.targetPort);
   if (!output || !input) return 'Указан несуществующий вход или выход узла.';
@@ -1349,7 +1669,7 @@ export function connectionIssue(graph: Diagram, link: CanvasLink): string | null
       if (visited.has(nodeId)) continue;
       visited.add(nodeId);
       for (const item of graph.links) {
-        if (!item.loop && item.targetPort !== 'memory' && item.id !== link.id && item.from === nodeId)
+        if (!item.loop && !isAttachmentPort(item.targetPort) && item.id !== link.id && item.from === nodeId)
           stack.push(item.to);
       }
     }
@@ -1369,8 +1689,11 @@ export function connectionIssue(graph: Diagram, link: CanvasLink): string | null
     return null;
   }
 
-  if (!input.multiple && otherForward.length)
-    return 'Для нескольких ветвей добавьте узел «Сбор результатов».';
+  if (!input.multiple && otherForward.length) {
+    return link.targetPort === 'compaction'
+      ? 'К одному AI-узлу можно подключить только один модуль сжатия.'
+      : 'Для нескольких ветвей добавьте узел «Сбор результатов».';
+  }
   if (reachesForward(target.id, source.id))
     return 'Связь создаёт цикл. Для возврата используйте ветку «Решение» или «Подтверждение».';
   return null;
@@ -1397,7 +1720,13 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
           link.targetPort === 'memory' && graph.nodes.some((n) => n.id === link.to && n.type === 'agent'),
       );
       if (!hasAgentTarget) add(node.id, 'Подключите модуль памяти хотя бы к одному AI-узлу.');
-    } else if (definition.outputs.length && !outgoing.some((link) => link.targetPort !== 'memory')) {
+    } else if (isCompactionNode(node.type)) {
+      const hasAgentTarget = outgoing.some(
+        (link) =>
+          link.targetPort === 'compaction' && graph.nodes.some((n) => n.id === link.to && n.type === 'agent'),
+      );
+      if (!hasAgentTarget) add(node.id, 'Подключите модуль сжатия к порту «Сжатие» AI-узла.');
+    } else if (definition.outputs.length && !outgoing.some((link) => !isAttachmentPort(link.targetPort))) {
       add(node.id, 'Соедините узел со следующим шагом.');
     }
     if (
@@ -1417,7 +1746,12 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
           !Number.isFinite(value) ||
           value < (field.min ?? 0) ||
           value > (field.max ?? 86400) ||
-          ((field.key === 'maxIterations' || field.key === 'memoryPushTokens') && !Number.isInteger(value)))
+          ((field.key === 'maxIterations' ||
+            field.key === 'memoryPushTokens' ||
+            field.key === 'compactionReserveTokens' ||
+            field.key === 'compactionKeepRecentTokens' ||
+            field.key === 'compactionBackgroundTokens') &&
+            !Number.isInteger(value)))
       )
         add(
           node.id,
@@ -1427,7 +1761,13 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
               ? 'Лимит шагов инструментов должен быть от 0 до 50.'
               : field.key === 'memoryPushTokens'
                 ? `Лимит Push-впрыска должен быть от 0 до ${MAX_MEMORY_PUSH_TOKENS} токенов.`
-                : 'Некорректная длительность.',
+                : field.key === 'compactionReserveTokens'
+                  ? 'Порог reserveTokens должен быть от 1000 до 200000.'
+                  : field.key === 'compactionKeepRecentTokens'
+                    ? 'Параметр keepRecentTokens должен быть от 500 до 100000.'
+                    : field.key === 'compactionBackgroundTokens'
+                      ? 'Параметр backgroundTokens должен быть от 0 до 200000.'
+                      : 'Некорректная длительность.',
         );
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
         add(node.id, 'Слишком длинное значение «' + field.name + '».');
@@ -1480,7 +1820,7 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
       }
     }
     if (
-      node.type === 'compact' &&
+      (node.type === 'compact' || isCompactionNode(node.type)) &&
       node.config.compactionWorkflowId &&
       !/^[a-zA-Z0-9_-]{1,100}$/.test(node.config.compactionWorkflowId)
     )
@@ -1606,7 +1946,9 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
     const visit = (nodeId: string) => {
       if (reached.has(nodeId)) return;
       reached.add(nodeId);
-      for (const link of graph.links.filter((item) => item.from === nodeId && item.targetPort !== 'memory'))
+      for (const link of graph.links.filter(
+        (item) => item.from === nodeId && !isAttachmentPort(item.targetPort),
+      ))
         visit(link.to);
     };
     visit(inputs[0].id);
@@ -1615,6 +1957,11 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
         const links = graph.links.filter((l) => l.from === node.id && l.targetPort === 'memory');
         if (links.length && !links.some((l) => reached.has(l.to))) {
           add(node.id, 'Модуль памяти подключён к недостижимому шагу.');
+        }
+      } else if (isCompactionNode(node.type)) {
+        const links = graph.links.filter((l) => l.from === node.id && l.targetPort === 'compaction');
+        if (links.length && !links.some((l) => reached.has(l.to))) {
+          add(node.id, 'Модуль сжатия подключён к недостижимому шагу.');
         }
       } else if (!reached.has(node.id)) {
         add(node.id, 'Узел не связан с входной задачей.');
@@ -1930,7 +2277,10 @@ export function extractAgentRequirements(
         const prov = node.config.provider.trim();
         if (prov && isValidProviderId(prov)) providers.add(prov);
         for (const toolName of node.config.tools) inspectTool(toolName);
-      } else if (node.type === 'compact' && node.config.compactionStrategy === 'workflow') {
+      } else if (
+        (node.type === 'compact' || isCompactionNode(node.type)) &&
+        node.config.compactionStrategy === 'workflow'
+      ) {
         const compId = node.config.compactionWorkflowId?.trim();
         if (compId) compactionWorkflowIds.add(compId);
       } else if (isMemoryNode(node.type) && requiresMemoryConnection(node.config.memoryBackend)) {

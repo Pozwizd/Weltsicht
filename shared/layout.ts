@@ -5,7 +5,9 @@ export function layoutDiagram(graph: Diagram): Diagram {
   const next = structuredClone(graph);
   if (!next.nodes.length) return next;
 
-  const flowLinks = next.links.filter((link) => link.targetPort !== 'memory');
+  const flowLinks = next.links.filter(
+    (link) => link.targetPort !== 'memory' && link.targetPort !== 'compaction',
+  );
   const layers = new Map<string, number>(next.nodes.map((node) => [node.id, 0]));
   for (let pass = 0; pass < next.nodes.length; pass++) {
     let changed = false;
@@ -21,9 +23,11 @@ export function layoutDiagram(graph: Diagram): Diagram {
     if (!changed) break;
   }
   for (const node of next.nodes) {
-    if (!node.type.startsWith('memory_')) continue;
+    if (!node.type.startsWith('memory_') && !node.type.startsWith('compaction_')) continue;
     const targetLayers = next.links
-      .filter((link) => link.from === node.id && link.targetPort === 'memory')
+      .filter(
+        (link) => link.from === node.id && (link.targetPort === 'memory' || link.targetPort === 'compaction'),
+      )
       .map((link) => layers.get(link.to))
       .filter((val): val is number => val !== undefined);
     if (targetLayers.length) {

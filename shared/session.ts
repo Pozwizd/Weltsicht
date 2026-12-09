@@ -24,7 +24,12 @@ export type ToolApprovalPreview =
       command: string;
       cwd: string;
     };
-export type CompactionStrategy = 'default' | 'prune_tools' | 'structured_memory' | 'workflow';
+export type CompactionStrategy =
+  | 'default'
+  | 'prune_tools'
+  | 'structured_memory'
+  | 'custom_prompt'
+  | 'workflow';
 
 export type PendingToolApproval = {
   id: string;

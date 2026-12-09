@@ -20,6 +20,7 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
   qdrant: 'Qdrant (Vector + Rerank)',
   pgvector: 'PostgreSQL pgvector',
   postgres: 'PostgreSQL (State & Ledger)',
+  http_webhook: 'HTTP Webhook / Custom Memory API',
 };
 
 @Component({
