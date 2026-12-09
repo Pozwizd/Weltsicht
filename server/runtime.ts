@@ -5,6 +5,7 @@ import type { Message } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
+import { obj, str } from '@earendil-works/pi-schema';
 import {
   AssistantEntry,
   CompactionEntry,
@@ -15,6 +16,7 @@ import {
   defineDocFamily,
   defineExtension,
   defineTask,
+  defineTool,
   Harness,
   LiveDoc,
   ToolResultEntry,
@@ -38,6 +40,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import type { CompactionStrategy } from '../shared/session.js';
 import { buildHarnessBundle, generatePiExtensionTs } from '../shared/pi-export.js';
 import {
+  collectTransitiveGraphs,
   CONDITION_OPERATORS,
   EVAL_ASSERTION_TYPES,
   evaluateAgentReadiness,
@@ -48,6 +51,7 @@ import {
   isValidProviderId,
   isWithinScheduleWindow,
   parseDiagram,
+  subworkflowToolName,
   templateDiagram,
   validateJsonOutput,
   validateWorkflow,
@@ -99,9 +103,12 @@ import {
   createSessionManager,
   formatCompressorInput,
   GenerationGuardDoc,
+  MAX_SUBWORKFLOW_DEPTH,
   resolveConversationTooling,
   SessionCtxDoc,
   SessionDoc,
+  type SubworkflowContextState,
+  SubworkflowCtxDoc,
 } from './sessions.js';
 import { extractFragment } from '../shared/fragments.js';
 import type { WorkflowFragment } from '../shared/fragments.js';
@@ -269,6 +276,7 @@ type NodeInput = {
   values: Values;
   sessionId?: string;
   sessionConversationId?: ConversationId;
+  subworkflowContext?: SubworkflowContextState;
 };
 type NodePhase =
   | { phase: 'execute' }
@@ -429,6 +437,9 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
             yieldCheckValue: yieldVal,
             maxRepairs: 1,
           });
+          const subCtx = await tx.doc(SubworkflowCtxDoc, targetId);
+          subCtx.ancestors = [...(task.input.subworkflowContext?.ancestors ?? [])];
+          subCtx.depth = task.input.subworkflowContext?.depth ?? 0;
 
           const maxTurns = (node.config.maxTurns ?? 0) > 0 ? node.config.maxTurns : null;
           await configure(tx, targetId, {
@@ -665,6 +676,9 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
         if (task.state.checkpoint.sessionMode === 'shared') {
           const guard = await tx.doc(GenerationGuardDoc, childId);
           guard.active = false;
+          const subCtx = await tx.doc(SubworkflowCtxDoc, childId);
+          subCtx.ancestors = [];
+          subCtx.depth = 0;
         }
         if (
           currentSettled.status !== 'done' ||
@@ -1030,6 +1044,9 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
       if (task.state.checkpoint.phase === 'agent' && task.state.checkpoint.sessionMode === 'shared') {
         const guard = await tx.doc(GenerationGuardDoc, task.state.checkpoint.conversationId);
         guard.active = false;
+        const subCtx = await tx.doc(SubworkflowCtxDoc, task.state.checkpoint.conversationId);
+        subCtx.ancestors = [];
+        subCtx.depth = 0;
       }
       const run = await tx.doc(RunDoc, runtime.conversationId);
       const step = run.steps.find((s) => s.id === String(task.id));
@@ -1344,7 +1361,11 @@ export async function openRuntime(
     requestId: string,
     replay?: { runId: string; nodeId: string },
     sessionLink?: { sessionId: string; sessionConversationId: ConversationId },
-    options?: { allowPinnedRevision?: boolean; modelOverride?: EvalModelOverride },
+    options?: {
+      allowPinnedRevision?: boolean;
+      modelOverride?: EvalModelOverride;
+      subworkflowContext?: SubworkflowContextState;
+    },
   ): Promise<RunState> => {
     if (options?.modelOverride) {
       if (
@@ -1431,6 +1452,10 @@ export async function openRuntime(
                   : `Настройте доступ для провайдера ${node.config.provider} (API-ключ в .env или OAuth).`,
             );
         }
+      const effectiveSubCtx: SubworkflowContextState = options?.subworkflowContext ?? {
+        ancestors: [workflowId],
+        depth: 0,
+      };
       const conversation = await tx.createConversation({ ownership: { kind: 'ownerless' } });
       const taskId = await tx.createTask(
         ThinkingGraphWithPorts,
@@ -1438,6 +1463,7 @@ export async function openRuntime(
           graph,
           input,
           reused,
+          subworkflowContext: effectiveSubCtx,
           ...(sessionLink
             ? { sessionId: sessionLink.sessionId, sessionConversationId: sessionLink.sessionConversationId }
             : {}),
@@ -1493,6 +1519,173 @@ export async function openRuntime(
     harness.resume();
     return (await harness.snapshot(RunDoc, ref.conversationId, context))!;
   };
+  const WORKFLOW_TOOLS_EXTENSION = 'weltsicht-workflows';
+  const syncWorkflowTools = async (): Promise<void> => {
+    const index = (await workspace()).workflowIndex ?? [];
+    const docs = await Promise.all(index.map((item) => harness.snapshot(WorkflowDoc, item.id, context)));
+    const tools = [];
+    for (const saved of docs) {
+      if (!saved || !saved.revision) continue;
+      const wf = JSON.parse(JSON.stringify(saved.workflow)) as Diagram;
+      const toolName = subworkflowToolName(wf.id);
+      if (toolName.length > 120) continue;
+      if (wf.nodes.some((n) => n.type === 'approval' && n.config.seconds === 0)) continue;
+      const targetWorkflowId = wf.id;
+      const description =
+        `Запустить сохранённый граф Weltsicht «${wf.title || wf.id}» (узлов: ${wf.nodes.length}).`.slice(
+          0,
+          500,
+        );
+      tools.push(
+        defineTool({
+          name: toolName,
+          description,
+          parameters: obj({
+            input: str({ description: 'Входная задача или запрос для дочернего графа-агента.' }),
+          }),
+          replay: 'unsafe',
+          outputLimits: { maxBytes: 32_000, maxLines: 800, retain: 'head' },
+          execute: async (args, api, toolCtx) => {
+            const taskInput = typeof args.input === 'string' ? args.input : '';
+            if (!taskInput.trim() || taskInput.length > 20000) {
+              return {
+                isError: true,
+                output: [{ type: 'text', text: 'Укажите входной текст до 20 000 символов.' }],
+              };
+            }
+            const subCtx = await api.snapshot(SubworkflowCtxDoc, api.conversationId, toolCtx);
+            const ancestors = [...(subCtx?.ancestors ?? [])];
+            const depth = subCtx?.depth ?? 0;
+            if (ancestors.includes(targetWorkflowId)) {
+              return {
+                isError: true,
+                output: [
+                  {
+                    type: 'text',
+                    text: `Обнаружен рекурсивный вызов графа-агента (${[...ancestors, targetWorkflowId].join(' → ')}).`,
+                  },
+                ],
+              };
+            }
+            if (depth >= MAX_SUBWORKFLOW_DEPTH) {
+              return {
+                isError: true,
+                output: [
+                  {
+                    type: 'text',
+                    text: `Превышена максимальная глубина вложенных графов-агентов (${MAX_SUBWORKFLOW_DEPTH}).`,
+                  },
+                ],
+              };
+            }
+            const latestSaved = await harness.snapshot(
+              WorkflowDoc,
+              targetWorkflowId,
+              withoutAbortSignal(toolCtx),
+            );
+            if (!latestSaved || !latestSaved.revision) {
+              return {
+                isError: true,
+                output: [{ type: 'text', text: `Дочерний граф «${targetWorkflowId}» не найден.` }],
+              };
+            }
+            if (latestSaved.workflow.nodes.some((n) => n.type === 'approval' && n.config.seconds === 0)) {
+              return {
+                isError: true,
+                output: [
+                  {
+                    type: 'text',
+                    text: 'Нельзя вызвать граф с интерактивным подтверждением без таймаута как инструмент.',
+                  },
+                ],
+              };
+            }
+            try {
+              const started = await startRun(
+                targetWorkflowId,
+                latestSaved.revision,
+                taskInput,
+                `subwf-${api.taskId}-${crypto.randomUUID()}`,
+                undefined,
+                undefined,
+                {
+                  subworkflowContext: {
+                    ancestors: [...ancestors, targetWorkflowId],
+                    depth: depth + 1,
+                  },
+                },
+              );
+              const ref = await getRunRef(started.id);
+              const onAbort = () => {
+                void harness.abortTask(ref.taskId, withoutAbortSignal(toolCtx)).catch(() => undefined);
+              };
+              if (toolCtx.abortSignal?.aborted) onAbort();
+              else toolCtx.abortSignal?.addEventListener('abort', onAbort, { once: true });
+              try {
+                if (
+                  started.status !== 'completed' &&
+                  started.status !== 'failed' &&
+                  started.status !== 'aborted'
+                ) {
+                  await harness.waitForTask(ref.taskId, toolCtx);
+                }
+              } finally {
+                toolCtx.abortSignal?.removeEventListener('abort', onAbort);
+              }
+              const finalRun = await harness.snapshot(
+                RunDoc,
+                ref.conversationId,
+                withoutAbortSignal(toolCtx),
+              );
+              if (finalRun?.status === 'completed') {
+                return {
+                  output: [{ type: 'text', text: finalRun.output || '(пустой результат)' }],
+                };
+              }
+              return {
+                isError: true,
+                output: [
+                  {
+                    type: 'text',
+                    text:
+                      finalRun?.error ||
+                      `Дочерний граф «${targetWorkflowId}» завершился со статусом ${finalRun?.status ?? 'unknown'}.`,
+                  },
+                ],
+              };
+            } catch (error) {
+              return {
+                isError: true,
+                output: [
+                  {
+                    type: 'text',
+                    text:
+                      error instanceof Error
+                        ? error.message
+                        : `Ошибка запуска дочернего графа «${targetWorkflowId}».`,
+                  },
+                ],
+              };
+            }
+          },
+        }),
+      );
+    }
+    registry.uninstall({ name: WORKFLOW_TOOLS_EXTENSION });
+    if (tools.length > 0) {
+      registry.install(
+        defineExtension({
+          name: WORKFLOW_TOOLS_EXTENSION,
+          namespace: {
+            name: 'workflows',
+            description: 'Сохранённые графы-агенты Weltsicht',
+          },
+          tools,
+        }),
+      );
+    }
+  };
+  await syncWorkflowTools();
   const runCompactionWorkflow: CompactionWorkflowRunner = async (
     workflowId: string,
     messages: readonly Message[],
@@ -1822,16 +2015,14 @@ export async function openRuntime(
         throw new ApiError(404, 'Граф не найден.');
       }
       const graph = parseDiagram(JSON.parse(JSON.stringify(saved.workflow)));
-      const initialReqs = extractAgentRequirements(graph);
-      const extraGraphs: Diagram[] = [];
-      for (const compId of initialReqs.compactionWorkflowIds) {
-        if (compId !== workflowId && index.some((item) => item.id === compId)) {
-          const compDoc = await harness.snapshot(WorkflowDoc, compId, context);
-          if (compDoc?.revision) {
-            extraGraphs.push(parseDiagram(JSON.parse(JSON.stringify(compDoc.workflow))));
-          }
-        }
-      }
+      const savedDocs = await Promise.all(
+        index.map(async (item) => {
+          const doc = item.id === workflowId ? saved : await harness.snapshot(WorkflowDoc, item.id, context);
+          return doc?.revision ? parseDiagram(JSON.parse(JSON.stringify(doc.workflow))) : undefined;
+        }),
+      );
+      const savedById = new Map(savedDocs.filter((d): d is Diagram => Boolean(d)).map((d) => [d.id, d]));
+      const extraGraphs = collectTransitiveGraphs(graph, (id) => savedById.get(id));
       const providerList = injectedModels
         ? extractAgentRequirements(graph, extraGraphs).providers.map((id) => {
             const prov = models.getProvider(id);
@@ -1903,11 +2094,13 @@ export async function openRuntime(
           source:
             entry.extension.name === 'weltsicht-mcp' || entry.extension.name.startsWith('weltsicht-mcp:')
               ? 'mcp'
-              : entry.extension.name === 'weltsicht-coding'
-                ? 'coding'
-                : extensions.isWorkspaceExtension(entry.extension.name)
-                  ? 'extension'
-                  : 'builtin',
+              : entry.extension.name === WORKFLOW_TOOLS_EXTENSION
+                ? 'workflow'
+                : entry.extension.name === 'weltsicht-coding'
+                  ? 'coding'
+                  : extensions.isWorkspaceExtension(entry.extension.name)
+                    ? 'extension'
+                    : 'builtin',
         })),
     listKnowledge: (): Promise<KnowledgeDocSummary[]> => knowledge.list(),
     saveKnowledge: (name: string, content: string): Promise<KnowledgeDocSummary> =>
@@ -1985,6 +2178,7 @@ export async function openRuntime(
         if (previous) state.workflowIndex[state.workflowIndex.indexOf(previous)] = entry;
         else state.workflowIndex.push(entry);
       }, context);
+      await syncWorkflowTools();
       return saved;
     },
     listRevisions: async (workflowId: string): Promise<WorkflowRevisionSnapshot[]> => {
@@ -2064,6 +2258,7 @@ export async function openRuntime(
         };
         state.workflowIndex[state.workflowIndex.indexOf(previous)] = entry;
       }, context);
+      await syncWorkflowTools();
       return saved;
     },
     deleteWorkflow: async (id: string): Promise<void> => {
@@ -2088,6 +2283,7 @@ export async function openRuntime(
           if (sched.workflowId === id) delete schedDoc.schedules[schedId];
         }
       }, context);
+      await syncWorkflowTools();
     },
     listSchedules: async (workflowId?: string): Promise<WorkflowSchedule[]> => {
       if (workflowId !== undefined && !/^[a-zA-Z0-9_-]{1,100}$/.test(workflowId)) {

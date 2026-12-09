@@ -15,6 +15,7 @@ import type {
   WorkflowStopPolicy,
 } from '../shared/workflow.js';
 import type { RunDoc, ThinkingNode } from './runtime.js';
+import type { SubworkflowContextState } from './sessions.js';
 
 type Values = { input: string; previous: string; context: string };
 type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact | null };
@@ -30,6 +31,7 @@ type Input = {
   reused: RunStep[];
   sessionId?: string;
   sessionConversationId?: ConversationId;
+  subworkflowContext?: SubworkflowContextState;
 };
 type NodeResult = {
   output: string;
@@ -541,6 +543,9 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
                     ...(task.input.sessionId ? { sessionId: task.input.sessionId } : {}),
                     ...(task.input.sessionConversationId
                       ? { sessionConversationId: task.input.sessionConversationId }
+                      : {}),
+                    ...(task.input.subworkflowContext
+                      ? { subworkflowContext: task.input.subworkflowContext }
                       : {}),
                   },
                   { ownership: { kind: 'task', taskId: task.id } },

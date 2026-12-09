@@ -137,8 +137,16 @@ export type KnowledgeDocSummary = {
 export type ToolCatalogItem = {
   name: string;
   description: string;
-  source: 'builtin' | 'coding' | 'mcp' | 'extension';
+  source: 'builtin' | 'coding' | 'mcp' | 'extension' | 'workflow';
 };
+export const SUBWORKFLOW_TOOL_PREFIX = 'workflow__';
+export function subworkflowToolName(workflowId: string): string {
+  return `${SUBWORKFLOW_TOOL_PREFIX}${workflowId}`;
+}
+export function parseSubworkflowToolName(toolName: string): string | null {
+  const match = toolName.match(/^workflow__([a-zA-Z0-9_-]{1,100})$/);
+  return match ? match[1] : null;
+}
 export type WorkspaceExtensionStatus = {
   name: string;
   file: string;
@@ -1306,9 +1314,10 @@ export type AgentRequirements = {
   knowledgeToolsUsed: boolean;
   codingToolsUsed: boolean;
   compactionWorkflowIds: string[];
+  subworkflowIds: string[];
 };
 export type AgentReadinessIssue = {
-  kind: 'provider' | 'mcp' | 'compaction_workflow';
+  kind: 'provider' | 'mcp' | 'compaction_workflow' | 'subworkflow';
   targetId: string;
   label: string;
   message: string;
@@ -1330,12 +1339,15 @@ export function extractAgentRequirements(
   const providers = new Set<string>();
   const mcpServers = new Set<string>();
   const compactionWorkflowIds = new Set<string>();
+  const subworkflowIds = new Set<string>();
   let knowledgeToolsUsed = false;
   let codingToolsUsed = false;
 
   const inspectTool = (toolName: string) => {
     const mcpMatch = toolName.match(/^mcp__([a-zA-Z0-9_-]{1,40})__/);
     if (mcpMatch) mcpServers.add(mcpMatch[1]);
+    const subId = parseSubworkflowToolName(toolName);
+    if (subId) subworkflowIds.add(subId);
     if (KNOWLEDGE_TOOL_SET.has(toolName)) knowledgeToolsUsed = true;
     if (CODING_TOOL_SET.has(toolName)) codingToolsUsed = true;
   };
@@ -1365,7 +1377,31 @@ export function extractAgentRequirements(
     knowledgeToolsUsed,
     codingToolsUsed,
     compactionWorkflowIds: [...compactionWorkflowIds],
+    subworkflowIds: [...subworkflowIds],
   };
+}
+
+export function collectTransitiveGraphs(
+  root: Diagram,
+  lookup: (workflowId: string) => Diagram | undefined,
+): Diagram[] {
+  const visited = new Set<string>([root.id]);
+  const queue: Diagram[] = [root];
+  const extras: Diagram[] = [];
+  while (queue.length) {
+    const current = queue.shift()!;
+    const reqs = extractAgentRequirements(current);
+    for (const depId of [...reqs.compactionWorkflowIds, ...reqs.subworkflowIds]) {
+      if (visited.has(depId)) continue;
+      visited.add(depId);
+      const dep = lookup(depId);
+      if (dep) {
+        extras.push(dep);
+        queue.push(dep);
+      }
+    }
+  }
+  return extras;
 }
 
 export function evaluateAgentReadiness(
@@ -1420,6 +1456,16 @@ export function evaluateAgentReadiness(
           targetId: wfId,
           label: `Граф сжатия: ${wfId}`,
           message: `Сохраните граф-компрессор «${wfId}» в библиотеке.`,
+        });
+      }
+    }
+    for (const wfId of requirements.subworkflowIds) {
+      if (!env.savedWorkflowIds.includes(wfId) && !(env.extraGraphs ?? []).some((item) => item.id === wfId)) {
+        missing.push({
+          kind: 'subworkflow',
+          targetId: wfId,
+          label: `Дочерний граф: ${wfId}`,
+          message: `Сохраните дочерний граф-агент «${wfId}» в библиотеке.`,
         });
       }
     }

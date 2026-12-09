@@ -102,6 +102,23 @@ export type GenerationGuardState = {
   maxRepairs: number;
 };
 
+export const MAX_SUBWORKFLOW_DEPTH = 3;
+
+export type SubworkflowContextState = {
+  ancestors: string[];
+  depth: number;
+};
+
+export const SubworkflowCtxDoc = defineDoc<SubworkflowContextState>({
+  kind: 'weltsicht.subworkflow-ctx',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({ ancestors: [], depth: 0 }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
+});
+
 export const YIELD_REPAIR_PREFIX = '[Проверка ответа Weltsicht]';
 
 export const GenerationGuardDoc = defineDoc<GenerationGuardState>({
