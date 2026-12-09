@@ -2,8 +2,10 @@ import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angul
 import type {
   EvalCase,
   EvalModelOverride,
+  ExternalMemoryBackend,
   KnowledgeDocSummary,
   McpServerStatus,
+  MemoryConnectionStatus,
   OpenAIAuthStatus,
   ProviderModelInfo,
   ProviderSummary,
@@ -41,6 +43,7 @@ export class RunExecutionStore {
   readonly availableTools = signal<ToolCatalogItem[]>([]);
   readonly knowledgeDocs = signal<KnowledgeDocSummary[]>([]);
   readonly mcpServers = signal<McpServerStatus[]>([]);
+  readonly memoryConnections = signal<MemoryConnectionStatus[]>([]);
   readonly workspaceExtensions = signal<WorkspaceExtensionStatus[]>([]);
   readonly evalSuite = signal<WorkflowEvalSuite | null>(null);
   readonly evalBusy = signal(false);
@@ -117,11 +120,12 @@ export class RunExecutionStore {
       this.health.set(await runtimeApi.health());
       this.library.set(await runtimeApi.list());
       this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
-      const [providers, tools, knowledge, mcp, extensions] = await Promise.all([
+      const [providers, tools, knowledge, mcp, memConns, extensions] = await Promise.all([
         runtimeApi.providers().catch(() => []),
         runtimeApi.tools().catch(() => []),
         runtimeApi.knowledge().catch(() => []),
         runtimeApi.mcpStatus().catch(() => []),
+        runtimeApi.memoryConnections().catch(() => []),
         runtimeApi.extensions().catch(() => []),
       ]);
       this.providers.set(providers);
@@ -130,6 +134,7 @@ export class RunExecutionStore {
       this.availableTools.set(tools);
       this.knowledgeDocs.set(knowledge);
       this.mcpServers.set(mcp);
+      this.memoryConnections.set(memConns);
       this.workspaceExtensions.set(extensions);
       this.serverError.set('');
       const runId = this.runId();
@@ -149,6 +154,17 @@ export class RunExecutionStore {
 
   async refreshTools(): Promise<void> {
     this.availableTools.set(await runtimeApi.tools().catch(() => []));
+  }
+
+  async saveMemoryConnection(
+    id: string,
+    payload: { backend: ExternalMemoryBackend; url: string; namespace?: string; secret?: string },
+  ): Promise<void> {
+    this.memoryConnections.set(await runtimeApi.saveMemoryConnection(id, payload));
+  }
+
+  async deleteMemoryConnection(id: string): Promise<void> {
+    this.memoryConnections.set(await runtimeApi.deleteMemoryConnection(id));
   }
 
   async saveWorkflow(): Promise<SavedWorkflow | undefined> {

@@ -3,7 +3,7 @@ import type { CanvasLink, CanvasNode, Diagram } from '../../shared/workflow';
 export * from '../../shared/workflow';
 export * from '../../shared/session';
 export * from '../../shared/tool-policy';
-export * from '../../shared/pi-export';
+export type * from '../../shared/pi-export';
 
 export function edge(
   from: CanvasNode,
@@ -11,12 +11,13 @@ export function edge(
   style: CanvasLink['style'],
   output: CanvasLink['output'] = 'default',
   loop = false,
+  targetPort?: string,
 ) {
   const start = {
     x: from.x + NODE_W,
     y: from.y + (output === 'true' ? 34 : output === 'false' ? 74 : NODE_H / 2),
   };
-  const end = { x: to.x, y: to.y + NODE_H / 2 };
+  const end = { x: to.x, y: to.y + (targetPort === 'memory' ? 24 : NODE_H / 2) };
   if (loop) {
     const drop = Math.max(88, Math.abs(start.x - end.x) * 0.16);
     const archY = Math.max(from.y + NODE_H, to.y + NODE_H) + drop;
@@ -54,8 +55,9 @@ export function diagramSvg(graph: Diagram): string {
         link.style,
         link.output,
         Boolean(link.loop),
+        link.targetPort,
       );
-      const stroke = link.loop ? '#e7c381' : '#82917e';
+      const stroke = link.loop ? '#e7c381' : link.targetPort === 'memory' ? '#7ec9b0' : '#82917e';
       return `<path d="${p.d}" fill="none" stroke="${stroke}" stroke-width="2" ${link.dashed ? 'stroke-dasharray="7 5"' : ''} marker-end="url(#arrow)"/>${link.label ? `<text x="${p.x}" y="${p.y - 8}" text-anchor="middle" fill="#c3d1b8" font-size="12">${escapeXml(link.label)}</text>` : ''}`;
     })
     .join('');

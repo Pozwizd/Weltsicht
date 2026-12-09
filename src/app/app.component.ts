@@ -23,19 +23,23 @@ import {
   ConditionOperator,
   Diagram,
   defaultInputPort,
+  defaultMemorySlots,
   diagramSvg,
-  diffWorkflows,
   edge,
   emptyDiagram,
-  EvalCase,
-  EvalModelOverride,
   evaluateAgentReadiness,
-  generatePiExtensionTs,
+  ExternalMemoryBackend,
+  formatMemorySlotsLabel,
   isBranchNode,
+  isMemoryNode,
   connectionIssue,
   layoutDiagram,
   makeLink,
+  makeMemoryLink,
   makeNode,
+  MAX_MEMORY_PUSH_TOKENS,
+  MEMORY_SLOTS,
+  MemorySlot,
   NODE_H,
   NODE_TYPES,
   NODE_W,
@@ -45,18 +49,15 @@ import {
   nodeDefinition,
   normalizeStopPolicy,
   parseDiagram,
-  parseHarnessBundle,
   PublishedEndpoint,
+  requiresMemoryConnection,
+  resolveMemoryConnectionId,
   SavedWorkflow,
-  SessionJson,
   StopOutcomeMode,
   subworkflowToolName,
   TemplateKind,
   templateDiagram,
-  ToolExecutionModeChoice,
-  ToolPolicy,
-  ToolPolicyRule,
-  WorkflowDiff,
+  WARN_MEMORY_PUSH_TOKENS,
   WorkflowRevisionSnapshot,
   WorkflowSchedule,
   WorkflowStopPolicy,
@@ -67,19 +68,16 @@ import { IconsComponent } from './icons.component';
 import { OpenAIAuthComponent } from './openai-auth.component';
 import { ProvidersAuthComponent } from './providers-auth.component';
 import { CanvasMenuComponent, CanvasMenu } from './canvas-menu.component';
-import { RunStepComponent } from './run-step.component';
-import { RunComparisonComponent } from './run-comparison.component';
-import { EvalPanelComponent } from './eval-panel.component';
-import { SessionPanelComponent } from './session-panel.component';
-import { SessionTreeComponent } from './session-tree.component';
-import { ContextXrayComponent } from './context-xray.component';
 import { McpManagerComponent } from './mcp-manager.component';
+import { MemoryConnectionsComponent } from './memory-connections.component';
+import { RunnerPanelComponent } from './runner-panel.component';
+import { WorkflowOpsPanelComponent } from './workflow-ops-panel.component';
 import { extractFragment, instantiateFragment } from '../../shared/fragments';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
 import { GraphDocumentStore } from './graph-document.store';
 import { RunExecutionStore } from './run-execution.store';
-import { SessionStore, type CreateSessionPayload } from './session.store';
+import { SessionStore } from './session.store';
 import { runtimeApi } from './runtime-client';
 
 type Tool = 'select' | 'create' | 'link' | 'hand';
@@ -95,13 +93,10 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
     OpenAIAuthComponent,
     ProvidersAuthComponent,
     CanvasMenuComponent,
-    RunStepComponent,
-    RunComparisonComponent,
-    EvalPanelComponent,
-    SessionPanelComponent,
-    SessionTreeComponent,
-    ContextXrayComponent,
     McpManagerComponent,
+    MemoryConnectionsComponent,
+    RunnerPanelComponent,
+    WorkflowOpsPanelComponent,
   ],
   templateUrl: './app.component.html',
 })
@@ -122,6 +117,12 @@ export class AppComponent {
   readonly mcpManagerInitialName = signal<string | undefined>(undefined);
   readonly mcpBusy = signal(false);
   readonly mcpError = signal('');
+  readonly memoryConnections = this.runStore.memoryConnections;
+  readonly memoryConnectionsOpen = signal(false);
+  readonly memoryConnectionsInitialId = signal<string | undefined>(undefined);
+  readonly memoryConnectionsInitialBackend = signal<ExternalMemoryBackend | undefined>(undefined);
+  readonly memoryConnectionsBusy = signal(false);
+  readonly memoryConnectionsError = signal('');
   private drag: {
     id: string;
     x: number;
@@ -177,72 +178,27 @@ export class AppComponent {
   readonly mcpServers = this.runStore.mcpServers;
   readonly workspaceExtensions = this.runStore.workspaceExtensions;
   readonly connectedMcpCount = computed(() => this.mcpServers().filter((s) => s.connected).length);
-  readonly evalSuite = this.runStore.evalSuite;
-  readonly evalBusy = this.runStore.evalBusy;
-  readonly evalError = this.runStore.evalError;
   readonly saveBusy = this.runStore.saveBusy;
-  readonly runBusy = this.runStore.runBusy;
   readonly runnerOpen = this.runStore.runnerOpen;
-  readonly runInput = this.runStore.runInput;
   readonly runState = this.runStore.runState;
-  readonly runHistory = this.runStore.runHistory;
   readonly runTab = this.runStore.runTab;
-  readonly comparisonRun = this.runStore.comparisonRun;
   readonly showSkipped = this.runStore.showSkipped;
-  readonly decisionNote = this.runStore.decisionNote;
-  readonly decisionDraft = this.runStore.decisionDraft;
-  readonly decisionBusy = this.runStore.decisionBusy;
-  readonly decisionError = this.runStore.decisionError;
-  readonly visibleSteps = this.runStore.visibleSteps;
-  readonly streamConnected = this.runStore.streamConnected;
   readonly activeStep = this.runStore.activeStep;
   readonly running = this.runStore.running;
-  readonly currentStep = this.runStore.currentStep;
 
-  readonly sessions = this.sessionStore.sessions;
   readonly activeSession = this.sessionStore.activeSession;
-  readonly sessionSnapshot = this.sessionStore.snapshot;
-  readonly sessionContext = this.sessionStore.contextView;
-  readonly sessionBusy = this.sessionStore.busy;
-  readonly sessionError = this.sessionStore.error;
-  readonly compareTargetId = this.sessionStore.compareTargetId;
-  readonly branchComparison = this.sessionStore.branchComparison;
-  readonly compareLoading = this.sessionStore.compareLoading;
   readonly revisions = signal<WorkflowRevisionSnapshot[]>([]);
   readonly revisionsLoading = signal(false);
-  readonly selectedRevision = signal<number | null>(null);
   readonly restoreBusy = signal(false);
   readonly publishedEndpoints = signal<PublishedEndpoint[]>([]);
-  readonly publishSlug = signal('');
-  readonly publishPinned = signal(false);
-  readonly publishRequireAuth = signal(true);
-  readonly publishBusy = signal(false);
-  readonly publishError = signal('');
-  readonly publishedToken = signal<string | null>(null);
-  readonly publishSnippetMode = signal<'run' | 'stream' | 'mcp'>('run');
-  readonly publishTriggerOperator = signal<ConditionOperator>('contains');
-  readonly publishTriggerValue = signal('');
-  readonly publishInputTemplate = signal('');
   readonly schedules = signal<WorkflowSchedule[]>([]);
-  readonly scheduleInput = signal('');
-  readonly scheduleInterval = signal(60);
-  readonly scheduleWindowStart = signal('');
-  readonly scheduleWindowEnd = signal('');
-  readonly scheduleMaxRuns = signal('');
-  readonly scheduleMaxFailures = signal('');
-  readonly scheduleStopOperator = signal<ConditionOperator>('contains');
-  readonly scheduleStopMatch = signal('');
-  readonly scheduleBusy = signal(false);
-  readonly scheduleError = signal('');
-  readonly currentSchedules = computed(() =>
-    this.schedules().filter((item) => item.workflowId === this.diagram().id),
-  );
   readonly agentReadiness = computed<AgentReadinessReport | null>(() => {
     if (!this.health() || !this.nodes().length) return null;
     const lib = this.library();
     return evaluateAgentReadiness(this.diagram(), {
       providers: this.providers(),
       mcpServers: this.mcpServers(),
+      memoryConnections: this.memoryConnections(),
       savedWorkflowIds: lib.map((item) => item.workflow.id),
       extraGraphs: collectTransitiveGraphs(
         this.diagram(),
@@ -256,32 +212,10 @@ export class AppComponent {
     return (
       report.requirements.providers.length > 0 ||
       report.requirements.mcpServers.length > 0 ||
+      report.requirements.memoryConnections.length > 0 ||
       report.requirements.subworkflowIds.length > 0 ||
       report.missing.length > 0
     );
-  });
-  readonly currentPublished = computed(
-    () => this.publishedEndpoints().find((ep) => ep.workflowId === this.diagram().id) ?? null,
-  );
-  readonly publishCurlSnippet = computed(() => {
-    const ep = this.currentPublished();
-    if (!ep) return '';
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3001';
-    const tokenHint = this.publishedToken() ?? (ep.requireAuth ? '<BEARER_TOKEN>' : '');
-    const mode = this.publishSnippetMode();
-    if (mode === 'mcp') {
-      return JSON.stringify(
-        {
-          url: `${origin}/api/published/${ep.slug}/mcp`,
-          ...(ep.requireAuth ? { headers: { Authorization: `Bearer ${tokenHint}` } } : {}),
-        },
-        null,
-        2,
-      );
-    }
-    const authHeader = ep.requireAuth ? ` -H "Authorization: Bearer ${tokenHint}"` : '';
-    const flag = mode === 'stream' ? '-N ' : '';
-    return `curl ${flag}-X POST ${origin}/api/published/${ep.slug}/${mode} -H "Content-Type: application/json"${authHeader} -d '{"input":"Привет"}'`;
   });
 
   readonly tool = signal<Tool>('select');
@@ -339,6 +273,30 @@ export class AppComponent {
     subtitle: string;
     art?: 'flow-art' | 'branch-art' | 'mindmap-art';
   }[] = [
+    {
+      id: 'archetype_companion',
+      tag: '4 узла · Личность + Hindsight',
+      title: 'Архетип: Личность / Компаньон',
+      subtitle: 'Canon (SOUL.md) + State & Ledger + Experiential Memory без лишней Wiki',
+    },
+    {
+      id: 'archetype_code_worker',
+      tag: '7 узлов · Цикл Plan→Edit→Verify',
+      title: 'Архетип: Инженерный воркер',
+      subtitle: 'Canon + State & Ledger + Living Wiki в цикле правок',
+    },
+    {
+      id: 'archetype_hybrid_mentor',
+      tag: '6 узлов · Гибрид потоков',
+      title: 'Архетип: Гибрид Ментор (Личность + Код)',
+      subtitle: 'Разведение потоков: профиль человека → Hindsight, код и ADR → Living Wiki',
+    },
+    {
+      id: 'archetype_researcher',
+      tag: '6 узлов · RAG → Синтез → Wiki',
+      title: 'Архетип: Исследователь знаний',
+      subtitle: 'Поиск по корпусу Reference RAG с компиляцией проверенных выводов в Living Wiki',
+    },
     {
       id: 'verify_fix',
       tag: '5 узлов · цикл',
@@ -411,6 +369,20 @@ export class AppComponent {
   readonly knowledgeBusy = signal(false);
   readonly showValidation = signal(false);
   readonly isBranchNode = isBranchNode;
+  readonly isMemoryNode = isMemoryNode;
+  readonly requiresMemoryConnection = requiresMemoryConnection;
+  readonly resolveMemoryConnectionId = resolveMemoryConnectionId;
+  readonly maxMemoryPushTokens = MAX_MEMORY_PUSH_TOKENS;
+  readonly warnMemoryPushTokens = WARN_MEMORY_PUSH_TOKENS;
+  readonly memorySlotsCatalog: { id: MemorySlot; label: string }[] = [
+    { id: 'onCycleBoot', label: 'onCycleBoot · Кэшируемая шапка (1 раз на старте)' },
+    { id: 'onBeforeStep', label: 'onBeforeStep [Push] · Авто-впрыск перед шагом' },
+    { id: 'stepTools', label: 'stepTools [Pull] · Инструменты поиска только этому узлу' },
+    { id: 'onAfterStep', label: 'onAfterStep · Быстрая запись после шага' },
+    { id: 'onCycleComplete', label: 'onCycleComplete · Консолидация на выходе из цикла' },
+  ];
+  readonly flowShapeTotal = this.shapes.filter((s) => !isMemoryNode(s.type)).length;
+  readonly memoryShapeTotal = this.shapes.filter((s) => isMemoryNode(s.type)).length;
   readonly linkOutput = signal<CanvasLink['output']>('default');
   readonly colors = COLORS;
   readonly worldW = WORLD_W;
@@ -459,6 +431,35 @@ export class AppComponent {
   readonly selectedLink = computed(() =>
     this.selection()?.type === 'link' ? this.links().find((l) => l.id === this.selection()!.id) : undefined,
   );
+  readonly selectedMemoryLinkSource = computed(() => {
+    const link = this.selectedLink();
+    if (!link || link.targetPort !== 'memory') return undefined;
+    return this.nodes().find((n) => n.id === link.from);
+  });
+  readonly selectedMemoryLinkSlots = computed<MemorySlot[]>(() => {
+    const link = this.selectedLink();
+    if (!link || link.targetPort !== 'memory') return [];
+    const src = this.selectedMemoryLinkSource();
+    return link.memorySlots ?? (src && isMemoryNode(src.type) ? defaultMemorySlots(src.type) : []);
+  });
+  readonly selectedAgentMemoryLinks = computed(() => {
+    const node = this.selectedNode();
+    if (node?.type !== 'agent') return [];
+    return this.links()
+      .filter((l) => l.to === node.id && l.targetPort === 'memory')
+      .map((link) => ({
+        link,
+        source: this.nodes().find((item) => item.id === link.from),
+      }))
+      .filter((item): item is { link: CanvasLink; source: CanvasNode } => Boolean(item.source));
+  });
+  readonly selectedAgentPushBudget = computed(() =>
+    this.selectedAgentMemoryLinks().reduce((sum, item) => {
+      const slots =
+        item.link.memorySlots ?? (isMemoryNode(item.source.type) ? defaultMemorySlots(item.source.type) : []);
+      return slots.includes('onBeforeStep') ? sum + (item.source.config.memoryPushTokens ?? 0) : sum;
+    }, 0),
+  );
   readonly selectionToolbar = computed(() => {
     const node = this.selectedNode();
     const link = this.selectedLink();
@@ -475,6 +476,8 @@ export class AppComponent {
       `${s.name} ${s.description}`.toLowerCase().includes(this.search().toLowerCase()),
     ),
   );
+  readonly flowShapes = computed(() => this.filteredShapes().filter((s) => !isMemoryNode(s.type)));
+  readonly memoryShapes = computed(() => this.filteredShapes().filter((s) => isMemoryNode(s.type)));
   readonly filteredNodes = computed(() =>
     this.nodes().filter((n) => n.label.toLowerCase().includes(this.search().toLowerCase())),
   );
@@ -493,7 +496,9 @@ export class AppComponent {
     this.links().flatMap((link) => {
       const from = this.nodes().find((n) => n.id === link.from);
       const to = this.nodes().find((n) => n.id === link.to);
-      return from && to ? [{ ...link, ...edge(from, to, link.style, link.output, Boolean(link.loop)) }] : [];
+      return from && to
+        ? [{ ...link, ...edge(from, to, link.style, link.output, Boolean(link.loop), link.targetPort) }]
+        : [];
     }),
   );
 
@@ -662,9 +667,11 @@ export class AppComponent {
                       { id: 'next-true', label: 'Добавить в ветку «Да»…', icon: 'plus' },
                       { id: 'next-false', label: 'Добавить в ветку «Нет»…', icon: 'plus' },
                     ]
-                  : node?.type !== 'output'
-                    ? [{ id: 'next', label: 'Добавить следующий шаг…', icon: 'plus' }]
-                    : []),
+                  : node && isMemoryNode(node.type)
+                    ? [{ id: 'next', label: 'Подключить к AI-узлу…', icon: 'plus' }]
+                    : node?.type !== 'output'
+                      ? [{ id: 'next', label: 'Добавить следующий шаг…', icon: 'plus' }]
+                      : []),
                 { id: 'duplicate', label: 'Дублировать', icon: 'copy', shortcut: 'Ctrl D' },
                 { id: 'copy', label: 'Скопировать', icon: 'copy', shortcut: 'Ctrl C' },
                 { id: 'save-fragment', label: 'Сохранить как приём…', icon: 'layers' },
@@ -673,11 +680,16 @@ export class AppComponent {
                   : []),
                 { id: 'delete', label: 'Удалить узел', icon: 'trash', shortcut: 'Del', danger: true },
               ]
-          : [
-              { id: 'insert', label: 'Вставить шаг в связь…', icon: 'plus' },
-              { id: 'configure', label: 'Настроить связь', icon: 'settings' },
-              { id: 'delete', label: 'Удалить связь', icon: 'trash', shortcut: 'Del', danger: true },
-            ];
+          : this.selectedLink()?.targetPort === 'memory'
+            ? [
+                { id: 'configure', label: 'Настроить слоты памяти', icon: 'settings' },
+                { id: 'delete', label: 'Удалить связь', icon: 'trash', shortcut: 'Del', danger: true },
+              ]
+            : [
+                { id: 'insert', label: 'Вставить шаг в связь…', icon: 'plus' },
+                { id: 'configure', label: 'Настроить связь', icon: 'settings' },
+                { id: 'delete', label: 'Удалить связь', icon: 'trash', shortcut: 'Del', danger: true },
+              ];
     this.showCanvasMenu({
       x: event.clientX,
       y: event.clientY,
@@ -755,13 +767,17 @@ export class AppComponent {
     output: CanvasLink['output'] = 'default',
     linkId?: string,
   ): void {
-    const choices = this.shapes
-      .filter(
-        (item) =>
-          (!source || item.inputs.length > 0) &&
-          (!linkId || (item.outputs.length === 1 && item.outputs[0].id === 'default')),
-      )
-      .map((item) => item.type);
+    const sourceNode = source ? this.nodes().find((item) => item.id === source) : undefined;
+    const memorySource = Boolean(sourceNode && isMemoryNode(sourceNode.type));
+    const choices = memorySource
+      ? (['agent'] as NodeType[])
+      : this.shapes
+          .filter(
+            (item) =>
+              (!source || (!isMemoryNode(item.type) && item.inputs.length > 0)) &&
+              (!linkId || (item.outputs.length === 1 && item.outputs[0].id === 'default')),
+          )
+          .map((item) => item.type);
     this.showCanvasMenu({
       x,
       y,
@@ -771,13 +787,15 @@ export class AppComponent {
       linkId,
       title: linkId
         ? 'Вставить шаг в связь'
-        : source
-          ? output === 'true'
-            ? 'Следующий шаг · Да'
-            : output === 'false'
-              ? 'Следующий шаг · Нет'
-              : 'Следующий шаг'
-          : 'Добавить узел',
+        : memorySource
+          ? 'Подключить память к AI-узлу'
+          : source
+            ? output === 'true'
+              ? 'Следующий шаг · Да'
+              : output === 'false'
+                ? 'Следующий шаг · Нет'
+                : 'Следующий шаг'
+            : 'Добавить узел',
       actions: [],
       choices,
     });
@@ -836,7 +854,9 @@ export class AppComponent {
       this.nodes(),
     );
     const node = makeNode(type, position.x, position.y);
+    let nodes = [...this.nodes(), node];
     let links = this.links();
+    let autoStateAdded = false;
     if (menu.linkId) {
       const link = links.find((item) => item.id === menu.linkId);
       if (!link) return;
@@ -846,14 +866,29 @@ export class AppComponent {
         ),
         makeLink(node.id, link.to, 'default', link.targetPort),
       ];
-    } else if (menu.source)
-      links = [...links, makeLink(menu.source, node.id, menu.output, defaultInputPort(node.type))];
-    this.docStore.commit({ ...this.diagram(), nodes: [...this.nodes(), node], links });
+    } else if (menu.source) {
+      const sourceNode = nodes.find((item) => item.id === menu.source);
+      if (sourceNode && isMemoryNode(sourceNode.type) && type === 'agent') {
+        links = [...links, makeMemoryLink(sourceNode.id, node.id, sourceNode.type)];
+        if (sourceNode.type === 'memory_experiential') {
+          const guarded = this.ensureRawLedgerForExperiential(nodes, links, node.id);
+          nodes = guarded.nodes;
+          links = guarded.links;
+          autoStateAdded = guarded.autoAdded;
+        }
+      } else {
+        links = [...links, makeLink(menu.source, node.id, menu.output, defaultInputPort(node.type))];
+      }
+    }
+    this.docStore.commit({ ...this.diagram(), nodes, links });
     this.closeCanvasMenu(false);
     this.resetSelection();
     this.selectNode(node.id);
     this.viewport.revealNode(node);
     this.focusCanvas();
+    if (autoStateAdded) {
+      this.notify('Автоматически подключён State & Ledger (сырой журнал) для страховки Hindsight.');
+    }
   }
 
   configureSelection(): void {
@@ -1162,6 +1197,51 @@ export class AppComponent {
     this.selection.set({ type: 'node', id });
   }
 
+  private ensureRawLedgerForExperiential(
+    nodes: CanvasNode[],
+    links: CanvasLink[],
+    agentId: string,
+  ): { nodes: CanvasNode[]; links: CanvasLink[]; autoAdded: boolean } {
+    const hasLedger = links.some((l) => {
+      if (l.targetPort !== 'memory') return false;
+      const targetNode = nodes.find((n) => n.id === l.to);
+      if (!targetNode || targetNode.type !== 'agent') return false;
+      const src = nodes.find((n) => n.id === l.from);
+      if (!src || src.type !== 'memory_state' || src.config.memoryRawLedger === 'off') return false;
+      const slots = l.memorySlots ?? defaultMemorySlots('memory_state');
+      return slots.includes('onAfterStep');
+    });
+    if (hasLedger) return { nodes, links, autoAdded: false };
+    const target = nodes.find((n) => n.id === agentId);
+    if (!target) return { nodes, links, autoAdded: false };
+    let stateNode = nodes.find((n) => n.type === 'memory_state' && n.config.memoryRawLedger !== 'off');
+    const nextNodes = [...nodes];
+    if (!stateNode) {
+      const pos = this.viewport.freePosition(target.x - 280, target.y - 160, nodes);
+      stateNode = makeNode('memory_state', pos.x, pos.y);
+      nextNodes.push(stateNode);
+    }
+    const existingLink = links.find(
+      (l) => l.from === stateNode.id && l.to === agentId && l.targetPort === 'memory',
+    );
+    const nextLinks = existingLink
+      ? links.map((l) =>
+          l.id === existingLink.id
+            ? (() => {
+                const merged = [
+                  ...new Set([
+                    ...(l.memorySlots ?? defaultMemorySlots('memory_state')),
+                    'onAfterStep' as MemorySlot,
+                  ]),
+                ];
+                return { ...l, memorySlots: merged, label: formatMemorySlotsLabel(merged) };
+              })()
+            : l,
+        )
+      : [...links, makeMemoryLink(stateNode.id, agentId, 'memory_state')];
+    return { nodes: nextNodes, links: nextLinks, autoAdded: true };
+  }
+
   private pickLink(id: string): void {
     const from = this.linkFrom();
     if (!from || from === id) {
@@ -1169,18 +1249,55 @@ export class AppComponent {
       else this.connectFrom(id);
       return;
     }
-    if (this.nodes().find((n) => n.id === id)?.type === 'input') {
+    const target = this.nodes().find((node) => node.id === id);
+    const source = this.nodes().find((node) => node.id === from);
+    if (!target || !source) return;
+    if (target.type === 'input') {
       this.notify('У задачи нет входящих связей.');
+      return;
+    }
+    if (isMemoryNode(target.type)) {
+      this.notify('У модуля памяти нет входящих связей.');
+      return;
+    }
+    if (this.links().length >= 600) {
+      this.notify('В графе уже 600 связей.');
+      return;
+    }
+    if (isMemoryNode(source.type)) {
+      if (target.type !== 'agent') {
+        this.notify('Модуль памяти подключается только к входу «Память» AI-узла.');
+        return;
+      }
+      if (this.links().some((l) => l.from === from && l.to === id && l.targetPort === 'memory')) {
+        this.notify('Этот модуль памяти уже подключён к AI-узлу.');
+        return;
+      }
+      const memLink = makeMemoryLink(from, id, source.type);
+      const memIssue = connectionIssue(this.diagram(), memLink);
+      if (memIssue) {
+        this.notify(memIssue);
+        return;
+      }
+      let nextNodes = this.nodes();
+      let nextLinks = [...this.links(), memLink];
+      let autoAdded = false;
+      if (source.type === 'memory_experiential') {
+        const guarded = this.ensureRawLedgerForExperiential(nextNodes, nextLinks, id);
+        nextNodes = guarded.nodes;
+        nextLinks = guarded.links;
+        autoAdded = guarded.autoAdded;
+      }
+      this.docStore.commit({ ...this.diagram(), nodes: nextNodes, links: nextLinks });
+      this.selection.set({ type: 'link', id: memLink.id });
+      this.linkFrom.set(null);
+      if (autoAdded) {
+        this.notify('Автоматически подключён State & Ledger (сырой журнал) для страховки Hindsight.');
+      }
       return;
     }
     if (this.links().some((l) => l.from === from && l.to === id && l.output === this.linkOutput())) {
       this.notify('Эти элементы уже связаны');
-      return;
-    }
-    const target = this.nodes().find((node) => node.id === id)!;
-    const source = this.nodes().find((node) => node.id === from);
-    if (this.links().length >= 600) {
-      this.notify('В графе уже 600 связей.');
       return;
     }
     const link = makeLink(from, id, this.linkOutput(), defaultInputPort(target.type));
@@ -1193,7 +1310,7 @@ export class AppComponent {
         dashed: true,
         label: link.label ? `${link.label} · повтор` : 'Повтор',
       };
-      if (source && isBranchNode(source.type) && !connectionIssue(this.diagram(), loopCandidate)) {
+      if (isBranchNode(source.type) && !connectionIssue(this.diagram(), loopCandidate)) {
         finalLink = loopCandidate;
         this.notify('Создана обратная связь цикла (с ограничением итераций).');
       } else {
@@ -1231,7 +1348,7 @@ export class AppComponent {
     if (this.selectedNodes().length !== 1) return false;
     const node = this.selectedNode();
     if (!node || !['agent', 'context', 'wait', 'transform'].includes(node.type)) return false;
-    const incoming = this.links().filter((link) => link.to === node.id);
+    const incoming = this.links().filter((link) => link.to === node.id && link.targetPort !== 'memory');
     const outgoing = this.links().filter((link) => link.from === node.id);
     if (
       incoming.length !== 1 ||
@@ -1251,7 +1368,9 @@ export class AppComponent {
     if (!selection) return;
     const ids = new Set(this.selectedNodeIds());
     if (bypass && !this.canBypass()) return;
-    const incoming = bypass ? this.links().find((link) => link.to === selection.id) : undefined;
+    const incoming = bypass
+      ? this.links().find((link) => link.to === selection.id && link.targetPort !== 'memory')
+      : undefined;
     const outgoing = bypass ? this.links().find((link) => link.from === selection.id) : undefined;
     let links = this.links().filter((link) =>
       selection.type === 'link' ? link.id !== selection.id : !ids.has(link.from) && !ids.has(link.to),
@@ -1373,10 +1492,6 @@ export class AppComponent {
     this.docStore.commit(graph);
     this.resetSelection();
     this.revisions.set([]);
-    this.selectedRevision.set(null);
-    this.publishedToken.set(null);
-    this.publishError.set('');
-    this.syncPublishForm();
     this.sidebarOpen.set(false);
     this.fit();
     this.notify(
@@ -1392,17 +1507,12 @@ export class AppComponent {
       if (file.size > 5_000_000) throw new Error('Файл слишком большой. Максимум — 5 МБ.');
       const raw: unknown = JSON.parse(await file.text());
       if (raw && typeof raw === 'object' && (raw as { kind?: unknown }).kind === 'weltsicht.harness-bundle') {
+        const { parseHarnessBundle } = await import('../../shared/pi-export');
         const bundle = parseHarnessBundle(raw);
         this.docStore.commit(bundle.workflow);
         this.resetSelection();
         if (this.revision() > 0) void this.loadRevisions(bundle.workflow.id);
-        else {
-          this.revisions.set([]);
-          this.selectedRevision.set(null);
-        }
-        this.publishedToken.set(null);
-        this.publishError.set('');
-        this.syncPublishForm();
+        else this.revisions.set([]);
         this.fit();
         if (bundle.session && this.activeSession()) {
           await this.sessionStore.updateActiveSession({
@@ -1417,13 +1527,7 @@ export class AppComponent {
         this.docStore.commit(diagram);
         this.resetSelection();
         if (this.revision() > 0) void this.loadRevisions(diagram.id);
-        else {
-          this.revisions.set([]);
-          this.selectedRevision.set(null);
-        }
-        this.publishedToken.set(null);
-        this.publishError.set('');
-        this.syncPublishForm();
+        else this.revisions.set([]);
         this.fit();
         this.notify('Граф импортирован. Предыдущий черновик можно вернуть через отмену.');
       }
@@ -1440,7 +1544,7 @@ export class AppComponent {
     }
   }
 
-  exportFile(format: 'json' | 'svg' | 'ts' | 'bundle'): void {
+  async exportFile(format: 'json' | 'svg' | 'ts' | 'bundle'): Promise<void> {
     const slug =
       this.diagram()
         .title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
@@ -1450,6 +1554,7 @@ export class AppComponent {
     let filename: string;
     let message: string;
     if (format === 'ts' || format === 'bundle') {
+      const { buildHarnessBundle, generatePiExtensionTs } = await import('../../shared/pi-export');
       const compId = this.activeSession()?.compactionWorkflowId;
       const compWf = compId ? this.library().find((w) => w.workflow.id === compId)?.workflow : undefined;
       const bundle = buildHarnessBundle({
@@ -1634,46 +1739,6 @@ export class AppComponent {
     this.runTab.set('trace');
   }
 
-  canReplayStep(nodeId: string): boolean {
-    return (
-      !!this.runState()?.graph &&
-      this.runState()?.workflowId === this.diagram().id &&
-      !this.running() &&
-      !this.runBusy() &&
-      this.nodes().some((node) => node.id === nodeId)
-    );
-  }
-
-  async replayStep(nodeId: string): Promise<void> {
-    if (!this.canReplayStep(nodeId)) return;
-    if (this.issues().length) {
-      this.showValidation.set(true);
-      this.notify('Исправьте граф перед повтором.');
-      return;
-    }
-    try {
-      await this.runStore.replayFrom(nodeId);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось повторить шаг.');
-    }
-  }
-
-  async compareWith(id: string): Promise<void> {
-    try {
-      await this.runStore.compareWith(id);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось открыть сравнение.');
-    }
-  }
-
-  async answerHuman(answer: 'true' | 'false'): Promise<void> {
-    await this.runStore.answerHuman(answer);
-  }
-
-  resetDecisionDraft(): void {
-    this.runStore.resetDecisionDraft();
-  }
-
   openAuth(): void {
     void this.openaiAuth().open();
   }
@@ -1710,6 +1775,29 @@ export class AppComponent {
       if (strategy === 'structured_memory') return 'Структурированная память';
       if (strategy === 'workflow') return 'Граф-компрессор';
       return 'Стандартное сжатие';
+    }
+    if (node.type === 'memory_canon') {
+      return node.config.memoryBackend === 'markdown_file'
+        ? `MD-файл · ${node.config.memorySourcePath || 'SOUL.md'}`
+        : 'Markdown · без подключения';
+    }
+    if (node.type === 'memory_state') {
+      return node.config.memoryBackend === 'postgres'
+        ? `PostgreSQL · ${resolveMemoryConnectionId(node)}`
+        : `SQLite · ${node.config.memoryRawLedger === 'off' ? 'стейт' : 'raw_events'}`;
+    }
+    if (node.type === 'memory_wiki') {
+      return `Markdown-Wiki · ${node.config.memorySourcePath || 'wiki/'}`;
+    }
+    if (node.type === 'memory_rag') {
+      return !requiresMemoryConnection(node.config.memoryBackend)
+        ? 'BM25 · без подключения'
+        : `${node.config.memoryBackend} · ${resolveMemoryConnectionId(node)}`;
+    }
+    if (node.type === 'memory_experiential') {
+      return !requiresMemoryConnection(node.config.memoryBackend)
+        ? 'SQLite опыт · без подключения'
+        : `${node.config.memoryBackend} · ${resolveMemoryConnectionId(node)}`;
     }
     return this.definition(node.type).description;
   }
@@ -1762,9 +1850,80 @@ export class AppComponent {
                 ? Math.max(1, Math.min(50, Math.round(this.numberValue(event)) || 1))
                 : field === 'maxTurns'
                   ? Math.max(0, Math.min(50, Math.round(this.numberValue(event)) || 0))
-                  : this.textValue(event),
+                  : field === 'memoryPushTokens'
+                    ? Math.max(0, Math.min(MAX_MEMORY_PUSH_TOKENS, Math.round(this.numberValue(event)) || 0))
+                    : this.textValue(event),
         },
       });
+  }
+
+  toggleMemorySlot(slot: MemorySlot, enabled: boolean): void {
+    const link = this.selectedLink();
+    if (!link || link.targetPort !== 'memory') return;
+    const current = new Set(this.selectedMemoryLinkSlots());
+    if (enabled) current.add(slot);
+    else current.delete(slot);
+    const ordered = MEMORY_SLOTS.filter((item) => current.has(item));
+    this.updateLink({
+      memorySlots: ordered,
+      label: formatMemorySlotsLabel(ordered),
+    });
+  }
+
+  isMemoryConnectionReady(connectionId: string, backend: ExternalMemoryBackend): boolean {
+    return this.memoryConnections().some(
+      (item) => item.id === connectionId && item.configured && item.backend === backend,
+    );
+  }
+
+  openMemoryConnections(initialId?: string, initialBackend?: ExternalMemoryBackend): void {
+    this.memoryConnectionsError.set('');
+    this.memoryConnectionsInitialId.set(initialId);
+    this.memoryConnectionsInitialBackend.set(initialBackend);
+    this.memoryConnectionsOpen.set(true);
+  }
+
+  closeMemoryConnections(): void {
+    this.memoryConnectionsOpen.set(false);
+    this.memoryConnectionsInitialId.set(undefined);
+    this.memoryConnectionsInitialBackend.set(undefined);
+  }
+
+  async saveMemoryConnection(event: {
+    id: string;
+    backend: ExternalMemoryBackend;
+    url: string;
+    namespace?: string;
+    secret?: string;
+  }): Promise<void> {
+    this.memoryConnectionsBusy.set(true);
+    this.memoryConnectionsError.set('');
+    try {
+      const { id, ...payload } = event;
+      await this.runStore.saveMemoryConnection(id, payload);
+      this.notify(`Подключение памяти «${id}» (${event.backend}) сохранено.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось сохранить подключение памяти.';
+      this.memoryConnectionsError.set(message);
+      this.notify(message);
+    } finally {
+      this.memoryConnectionsBusy.set(false);
+    }
+  }
+
+  async deleteMemoryConnection(id: string): Promise<void> {
+    this.memoryConnectionsBusy.set(true);
+    this.memoryConnectionsError.set('');
+    try {
+      await this.runStore.deleteMemoryConnection(id);
+      this.notify(`Подключение памяти «${id}» удалено.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось удалить подключение памяти.';
+      this.memoryConnectionsError.set(message);
+      this.notify(message);
+    } finally {
+      this.memoryConnectionsBusy.set(false);
+    }
   }
 
   editConfig(field: Exclude<keyof NodeConfig, 'tools'>, event: Event): void {
@@ -1835,7 +1994,6 @@ export class AppComponent {
       const saved = await this.runStore.saveWorkflow();
       if (saved) {
         void this.loadRevisions(saved.workflow.id);
-        this.syncPublishForm();
       }
       return saved;
     } catch (error) {
@@ -1852,10 +2010,6 @@ export class AppComponent {
       this.schedules.update((all) => all.filter((item) => item.workflowId !== id));
       if (current) {
         this.revisions.set([]);
-        this.selectedRevision.set(null);
-        this.publishedToken.set(null);
-        this.publishError.set('');
-        this.syncPublishForm();
       }
       this.notify(
         current ? 'Граф удалён из библиотеки. Черновик на холсте сохранён.' : 'Граф удалён из библиотеки.',
@@ -1877,14 +2031,10 @@ export class AppComponent {
   private openSaved(saved: SavedWorkflow): void {
     this.docStore.openSaved(saved);
     this.resetSelection();
-    this.selectedRevision.set(null);
-    this.publishedToken.set(null);
-    this.publishError.set('');
-    this.syncPublishForm();
     this.sidebarOpen.set(false);
     this.fit();
     void this.loadRevisions(saved.workflow.id);
-    if (this.runTab() === 'eval') void this.refreshEvals();
+    if (this.runTab() === 'eval') void this.runStore.refreshEvals();
   }
 
   async loadRevisions(workflowId = this.diagram().id): Promise<void> {
@@ -1905,26 +2055,6 @@ export class AppComponent {
     }
   }
 
-  toggleRevision(rev: number): void {
-    this.selectedRevision.update((current) => (current === rev ? null : rev));
-  }
-
-  revisionDiff(rev: WorkflowRevisionSnapshot): WorkflowDiff {
-    return diffWorkflows(rev.workflow, this.diagram());
-  }
-
-  revisionDiffSummary(rev: WorkflowRevisionSnapshot): string {
-    const diff = this.revisionDiff(rev);
-    const parts: string[] = [];
-    if (diff.addedNodes.length) parts.push(`+${diff.addedNodes.length} узл.`);
-    if (diff.removedNodes.length) parts.push(`−${diff.removedNodes.length} узл.`);
-    const modCount = diff.changedNodes.length + (diff.titleChanged ? 1 : 0);
-    if (modCount) parts.push(`~${modCount} изм.`);
-    const linkMods = diff.addedLinks + diff.removedLinks + diff.changedLinks;
-    if (linkMods && !parts.length) parts.push(`${linkMods} связ.`);
-    return parts.length ? parts.join(' · ') : 'совпадает с холстом';
-  }
-
   async restoreRevision(targetRev: number): Promise<void> {
     const id = this.diagram().id;
     this.restoreBusy.set(true);
@@ -1934,7 +2064,6 @@ export class AppComponent {
       this.runStore.library.update((all) => [saved, ...all.filter((item) => item.workflow.id !== id)]);
       void this.runStore.refreshTools();
       this.resetSelection();
-      this.selectedRevision.set(null);
       await this.loadRevisions(id);
       this.notify(`Граф восстановлен из версии v${targetRev} (новая версия v${saved.revision}).`);
     } catch (error) {
@@ -1950,31 +2079,10 @@ export class AppComponent {
 
   async loadPublished(): Promise<void> {
     try {
-      const list = await runtimeApi.published();
-      this.publishedEndpoints.set(list);
-      this.syncPublishForm();
+      this.publishedEndpoints.set(await runtimeApi.published());
     } catch {
       // Ignore transient load error when runtime is offline.
     }
-  }
-
-  private syncPublishForm(): void {
-    const ep = this.currentPublished();
-    if (ep) {
-      this.publishSlug.set(ep.slug);
-      this.publishPinned.set(ep.pinnedRevision !== null);
-      this.publishRequireAuth.set(ep.requireAuth);
-      this.publishTriggerOperator.set(ep.triggerOperator ?? 'contains');
-      this.publishTriggerValue.set(ep.triggerValue ?? '');
-      this.publishInputTemplate.set(ep.inputTemplate ?? '');
-      return;
-    }
-    this.publishSlug.set(this.defaultSlug(this.diagram().id));
-    this.publishPinned.set(false);
-    this.publishRequireAuth.set(true);
-    this.publishTriggerOperator.set('contains');
-    this.publishTriggerValue.set('');
-    this.publishInputTemplate.set('');
   }
 
   conditionOperatorValue(event: Event): ConditionOperator {
@@ -2005,97 +2113,8 @@ export class AppComponent {
     this.docStore.commit(normalized ? { ...rest, stopPolicy: normalized } : rest);
   }
 
-  scheduleStopLabel(reason: WorkflowSchedule['stoppedReason']): string {
-    if (reason === 'max_runs') return 'Авто-стоп: лимит запусков';
-    if (reason === 'consecutive_failures') return 'Авто-стоп: ошибки подряд';
-    if (reason === 'goal_reached') return 'Авто-стоп: цель достигнута';
-    return '';
-  }
-
-  private defaultSlug(workflowId: string): string {
-    const clean = workflowId
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]/g, '-')
-      .replace(/^[^a-z0-9]+/, '');
-    return (clean.length >= 2 ? clean : `wf-${clean || 'api'}`).slice(0, 64);
-  }
-
   checkedValue(event: Event): boolean {
     return (event.target as HTMLInputElement).checked;
-  }
-
-  async publishCurrentWorkflow(rotateToken = false): Promise<void> {
-    const workflowId = this.diagram().id;
-    const slug = (this.currentPublished()?.slug || this.publishSlug()).trim().toLowerCase();
-    if (!slug) {
-      this.publishError.set('Укажите адрес API (slug).');
-      return;
-    }
-    this.publishBusy.set(true);
-    this.publishError.set('');
-    try {
-      const result = await runtimeApi.publishWorkflow(slug, {
-        workflowId,
-        pinnedRevision: this.publishPinned() ? this.revision() : null,
-        requireAuth: this.publishRequireAuth(),
-        rotateToken,
-        triggerOperator: this.publishTriggerOperator(),
-        triggerValue: this.publishTriggerValue(),
-        inputTemplate: this.publishInputTemplate(),
-      });
-      this.publishedEndpoints.update((all) => [
-        result.endpoint,
-        ...all.filter((ep) => ep.slug !== result.endpoint.slug),
-      ]);
-      if (result.token) {
-        this.publishedToken.set(result.token);
-      } else if (!result.endpoint.requireAuth) {
-        this.publishedToken.set(null);
-      }
-      this.syncPublishForm();
-      this.notify(
-        rotateToken
-          ? 'Выпущен новый Bearer-токен.'
-          : result.token
-            ? `Граф опубликован на /api/published/${result.endpoint.slug}/run.`
-            : 'Настройки публикации обновлены.',
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось опубликовать HTTP API.';
-      this.publishError.set(message);
-      this.notify(message);
-    } finally {
-      this.publishBusy.set(false);
-    }
-  }
-
-  async unpublishCurrentWorkflow(): Promise<void> {
-    const ep = this.currentPublished();
-    if (!ep) return;
-    this.publishBusy.set(true);
-    this.publishError.set('');
-    try {
-      await runtimeApi.unpublishWorkflow(ep.slug);
-      this.publishedEndpoints.update((all) => all.filter((item) => item.slug !== ep.slug));
-      this.publishedToken.set(null);
-      this.syncPublishForm();
-      this.notify(`Публикация /api/published/${ep.slug}/run снята.`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось снять публикацию.';
-      this.publishError.set(message);
-      this.notify(message);
-    } finally {
-      this.publishBusy.set(false);
-    }
-  }
-
-  async copyText(value: string, label: string): Promise<void> {
-    try {
-      await navigator.clipboard?.writeText(value);
-      this.notify(`${label} скопирован в буфер обмена.`);
-    } catch {
-      this.notify(`Не удалось скопировать ${label.toLowerCase()}.`);
-    }
   }
 
   async loadSchedules(): Promise<void> {
@@ -2106,144 +2125,21 @@ export class AppComponent {
     }
   }
 
-  async createSchedule(): Promise<void> {
-    const input = this.scheduleInput().trim();
-    const intervalMinutes = Math.round(this.scheduleInterval());
-    if (!input || this.scheduleBusy()) return;
-    this.scheduleBusy.set(true);
-    this.scheduleError.set('');
-    try {
-      const windowStartHour = this.optionalIntOrUndefined(this.scheduleWindowStart());
-      const windowEndHour = this.optionalIntOrUndefined(this.scheduleWindowEnd());
-      const maxRuns = this.optionalIntOrUndefined(this.scheduleMaxRuns());
-      const stopOnConsecutiveFailures = this.optionalIntOrUndefined(this.scheduleMaxFailures());
-      const stopWhenOutputMatches = this.scheduleStopMatch().trim();
-      const created = await runtimeApi.createSchedule({
-        workflowId: this.diagram().id,
-        input,
-        intervalMinutes,
-        ...(windowStartHour !== undefined && windowEndHour !== undefined
-          ? { windowStartHour, windowEndHour }
-          : {}),
-        ...(maxRuns !== undefined && maxRuns > 0 ? { maxRuns } : {}),
-        ...(stopOnConsecutiveFailures !== undefined && stopOnConsecutiveFailures > 0
-          ? { stopOnConsecutiveFailures }
-          : {}),
-        ...(stopWhenOutputMatches
-          ? {
-              stopOutputOperator: this.scheduleStopOperator(),
-              stopWhenOutputMatches,
-            }
-          : {}),
-      });
-      this.schedules.update((all) => [created, ...all.filter((item) => item.id !== created.id)]);
-      this.scheduleInput.set('');
-      this.scheduleWindowStart.set('');
-      this.scheduleWindowEnd.set('');
-      this.scheduleMaxRuns.set('');
-      this.scheduleMaxFailures.set('');
-      this.scheduleStopMatch.set('');
-      this.notify(`Расписание добавлено (каждые ${created.intervalMinutes} мин).`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось создать расписание.';
-      this.scheduleError.set(message);
-      this.notify(message);
-    } finally {
-      this.scheduleBusy.set(false);
-    }
-  }
-
-  async toggleSchedule(item: WorkflowSchedule): Promise<void> {
-    this.scheduleBusy.set(true);
-    this.scheduleError.set('');
-    try {
-      const updated = await runtimeApi.updateSchedule(item.id, {
-        workflowId: item.workflowId,
-        input: item.input,
-        intervalMinutes: item.intervalMinutes,
-        enabled: !item.enabled,
-      });
-      this.schedules.update((all) => [updated, ...all.filter((s) => s.id !== updated.id)]);
-      this.notify(updated.enabled ? 'Расписание включено.' : 'Расписание приостановлено.');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось обновить расписание.';
-      this.scheduleError.set(message);
-      this.notify(message);
-    } finally {
-      this.scheduleBusy.set(false);
-    }
-  }
-
-  async runScheduleNow(item: WorkflowSchedule): Promise<void> {
-    this.scheduleBusy.set(true);
-    this.scheduleError.set('');
-    try {
-      const res = await runtimeApi.runScheduleNow(item.id);
-      this.schedules.update((all) => [res.schedule, ...all.filter((s) => s.id !== res.schedule.id)]);
-      void this.runStore.refreshRuns();
-      this.notify(`Запуск по расписанию завершён: ${this.statusLabel(res.run.status)}.`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось запустить по расписанию.';
-      this.scheduleError.set(message);
-      this.notify(message);
-    } finally {
-      this.scheduleBusy.set(false);
-    }
-  }
-
-  async deleteSchedule(id: string): Promise<void> {
-    this.scheduleBusy.set(true);
-    this.scheduleError.set('');
-    try {
-      await runtimeApi.deleteSchedule(id);
-      this.schedules.update((all) => all.filter((item) => item.id !== id));
-      this.notify('Расписание удалено.');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось удалить расписание.';
-      this.scheduleError.set(message);
-      this.notify(message);
-    } finally {
-      this.scheduleBusy.set(false);
-    }
+  refreshRunsList(): void {
+    void this.runStore.refreshRuns();
   }
 
   openRunner(): void {
     this.runnerOpen.set(true);
-    void this.refreshRuns();
+    void this.runStore.refreshRuns();
     setTimeout(() => {
       document.querySelector<HTMLTextAreaElement>('.run-input')?.focus();
     });
   }
 
-  async refreshRuns(): Promise<void> {
-    await this.runStore.refreshRuns();
-  }
-
-  async refreshEvals(): Promise<void> {
-    await Promise.all([this.runStore.refreshEvals(), this.loadRevisions()]);
-  }
-
-  async saveEvalCases(cases: EvalCase[]): Promise<void> {
-    try {
-      await this.runStore.saveEvalCases(cases);
-      this.notify('Набор тестов сохранён.');
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось сохранить набор тестов.');
-    }
-  }
-
-  async runEvalSuite(
-    payload: EvalCase[] | { cases: EvalCase[]; revision?: number; modelOverride?: EvalModelOverride },
-  ): Promise<void> {
-    try {
-      const result = await this.runStore.runEvalSuite(payload);
-      const latest = result?.batches[0];
-      if (latest) {
-        this.notify(`Проверка завершена: пройдено ${latest.passedCount} из ${latest.totalCount}.`);
-      }
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось выполнить пакетную проверку.');
-    }
+  onLaunchValidationFailed(): void {
+    this.showValidation.set(true);
+    this.notify('Проверьте граф: есть неподключённые или ненастроенные узлы.');
   }
 
   async reloadMcp(): Promise<void> {
@@ -2329,214 +2225,11 @@ export class AppComponent {
       this.openProvidersAuth(issue.targetId);
     } else if (issue.kind === 'mcp') {
       this.openMcpManager(issue.targetId);
-    }
-  }
-
-  async launch(): Promise<void> {
-    if (this.running() || this.runBusy() || this.saveBusy()) return;
-    this.showValidation.set(true);
-    if (this.issues().length) {
-      this.notify('Проверьте граф: есть неподключённые или ненастроенные узлы.');
-      return;
-    }
-    if (!this.runInput().trim()) {
-      this.openRunner();
-      return;
-    }
-    try {
-      const active = this.activeSession();
-      if (active) {
-        const saved = await this.saveGraph();
-        if (!saved) return;
-        const run = await this.sessionStore.runGraphTurn(
-          this.runInput().trim(),
-          saved.workflow.id,
-          saved.revision,
-        );
-        this.runStore.attachRun(run);
-      } else {
-        await this.runStore.startRun();
-      }
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось запустить граф.');
-    }
-  }
-
-  async showRun(id: string): Promise<void> {
-    try {
-      await this.runStore.showRun(id);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось открыть запуск.');
-    }
-  }
-
-  async stopRun(): Promise<void> {
-    try {
-      await this.runStore.stopRun();
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось остановить запуск.');
-    }
-  }
-
-  async selectSession(id: string): Promise<void> {
-    try {
-      await this.sessionStore.selectSession(id);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось переключить сессию.');
-    }
-  }
-
-  async createSession(input: CreateSessionPayload): Promise<void> {
-    try {
-      const created = await this.sessionStore.createSession(input);
-      this.notify(`Сессия «${created.title}» создана.`);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось создать сессию.');
-    }
-  }
-
-  async updateSession(
-    patch: Partial<{
-      toolExecutionMode: ToolExecutionModeChoice;
-      maxTurns: number;
-      toolPolicy: ToolPolicy;
-      toolRules: ToolPolicyRule[];
-      compactionStrategy: CompactionStrategy;
-      compactionWorkflowId: string;
-    }>,
-  ): Promise<void> {
-    try {
-      await this.sessionStore.updateActiveSession(patch);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось обновить сессию.');
-    }
-  }
-
-  async continueSession(): Promise<void> {
-    try {
-      await this.sessionStore.continueRun();
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось продолжить генерацию сессии.');
-    }
-  }
-
-  async deleteSession(id: string): Promise<void> {
-    try {
-      await this.sessionStore.deleteSession(id);
-      this.notify('Сессия удалена.');
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось удалить сессию.');
-    }
-  }
-
-  async steerSession(event: { content: string; mode: 'steer' | 'followUp' }): Promise<void> {
-    try {
-      await this.sessionStore.steer(event.content, event.mode);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось отправить сообщение в сессию.');
-    }
-  }
-
-  async abortSession(): Promise<void> {
-    try {
-      await this.sessionStore.abort();
-      this.notify('Активный ход сессии прерван.');
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось прервать сессию.');
-    }
-  }
-
-  async resetSession(handoff?: string): Promise<void> {
-    try {
-      await this.sessionStore.reset(handoff);
-      this.notify('Контекст сессии сброшен.');
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось сбросить сессию.');
-    }
-  }
-
-  async forkSession(event: { at: number; title?: string }): Promise<void> {
-    try {
-      const child = await this.sessionStore.fork(event.at, event.title);
-      if (child) this.notify(`Создана ветка «${child.title}».`);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось создать ветку сессии.');
-    }
-  }
-
-  async compactSession(event: {
-    strategy: CompactionStrategy;
-    instructions?: string;
-    compactionWorkflowId?: string;
-  }): Promise<void> {
-    try {
-      const res = await this.sessionStore.compact(
-        event.strategy,
-        event.instructions,
-        event.compactionWorkflowId,
+    } else if (issue.kind === 'memory_connection') {
+      const req = this.agentReadiness()?.requirements.memoryConnections.find(
+        (item) => item.id === issue.targetId,
       );
-      if (res) {
-        this.notify(res.compacted ? 'Контекст сжат.' : 'Нечего сжимать: записей недостаточно.');
-      }
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось выполнить сжатие.');
-    }
-  }
-
-  async editSessionContext(event: {
-    target: number;
-    action: 'omit' | 'replace';
-    text?: string;
-  }): Promise<void> {
-    try {
-      await this.sessionStore.editContext(event.target, event.action, event.text);
-      this.notify(event.action === 'omit' ? 'Запись скрыта из контекста.' : 'Запись контекста обновлена.');
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось изменить контекст.');
-    }
-  }
-
-  async decideSessionTool(event: {
-    approvalId: string;
-    decision: 'allow' | 'allow_session' | 'deny';
-    args?: Record<string, SessionJson>;
-    reason?: string;
-  }): Promise<void> {
-    try {
-      await this.sessionStore.decideTool(event.approvalId, event.decision, event.args, event.reason);
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось отправить решение.');
-    }
-  }
-
-  async refreshSessionContext(): Promise<void> {
-    await this.sessionStore.refreshContext();
-  }
-
-  async compareSessions(otherId: string): Promise<void> {
-    await this.sessionStore.compareWith(otherId);
-  }
-
-  async loadWorkspaceExtensions(cwd: string): Promise<void> {
-    try {
-      const list = await this.runStore.loadExtensions(cwd);
-      const loaded = list.filter((item) => item.loaded).length;
-      this.notify(
-        list.length
-          ? `Расширения загружены: ${loaded} из ${list.length}.`
-          : 'В .weltsicht/extensions не найдено файлов расширений.',
-      );
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось загрузить расширения.');
-    }
-  }
-
-  async clearWorkspaceExtensions(): Promise<void> {
-    try {
-      await this.runStore.clearExtensions();
-      this.notify('Расширения рабочего пространства выгружены.');
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось выгрузить расширения.');
+      this.openMemoryConnections(issue.targetId, req?.backend);
     }
   }
 

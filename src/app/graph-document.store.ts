@@ -1,8 +1,11 @@
 import { computed, effect, Injectable, signal } from '@angular/core';
 import {
   defaultInputPort,
+  defaultMemorySlots,
   emptyDiagram,
+  formatMemorySlotsLabel,
   isBranchNode,
+  isMemoryNode,
   makeNode,
   nodeDefinition,
   parseDiagram,
@@ -192,23 +195,45 @@ export class GraphDocumentStore {
     for (const link of current.links) {
       const next = { ...link };
       if (next.to === id) {
-        if (!definition.inputs.length) continue;
-        if (!definition.inputs[0].multiple) {
-          if (hasIncoming) continue;
-          hasIncoming = true;
+        if (next.targetPort === 'memory') {
+          if (type !== 'agent') continue;
+        } else {
+          if (!definition.inputs.length) continue;
+          if (!definition.inputs[0].multiple) {
+            if (hasIncoming) continue;
+            hasIncoming = true;
+          }
+          next.targetPort = defaultInputPort(type);
         }
-        next.targetPort = defaultInputPort(type);
       }
       if (next.from === id) {
         if (!definition.outputs.length) continue;
-        if (!nextIsBranch) {
-          if (wasBranch && (next.label === 'Да' || next.label === 'Нет')) next.label = '';
+        const target = nodes.find((item) => item.id === next.to);
+        if (isMemoryNode(type)) {
+          if (!target || target.type !== 'agent') continue;
           next.output = 'default';
-        } else if (next.output === 'default') {
-          const branch: 'true' | 'false' = branchIndex === 0 ? 'true' : 'false';
-          branchIndex += 1;
-          next.output = branch;
-          if (!next.label) next.label = branch === 'true' ? 'Да' : 'Нет';
+          next.targetPort = 'memory';
+          next.dashed = true;
+          const slots = defaultMemorySlots(type);
+          next.memorySlots = slots;
+          next.label = formatMemorySlotsLabel(slots);
+        } else {
+          if (isMemoryNode(node.type)) {
+            if (!target || !nodeDefinition(target.type).inputs.length) continue;
+            next.targetPort = defaultInputPort(target.type);
+            next.dashed = false;
+            delete next.memorySlots;
+            next.label = '';
+          }
+          if (!nextIsBranch) {
+            if (wasBranch && (next.label === 'Да' || next.label === 'Нет')) next.label = '';
+            next.output = 'default';
+          } else if (next.output === 'default') {
+            const branch: 'true' | 'false' = branchIndex === 0 ? 'true' : 'false';
+            branchIndex += 1;
+            next.output = branch;
+            if (!next.label) next.label = branch === 'true' ? 'Да' : 'Нет';
+          }
         }
       }
       const key = `${next.from}:${next.output}->${next.to}:${next.targetPort}`;

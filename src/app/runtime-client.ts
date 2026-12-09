@@ -4,8 +4,10 @@ import type {
   Diagram,
   EvalCase,
   EvalModelOverride,
+  ExternalMemoryBackend,
   KnowledgeDocSummary,
   McpServerStatus,
+  MemoryConnectionStatus,
   NodeConfig,
   OpenAILogin,
   ProviderAuthStatus,
@@ -98,6 +100,17 @@ export const runtimeApi = {
       body: JSON.stringify({ name, content }),
     }),
   deleteKnowledge: (name: string) => api(`/knowledge/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  memoryConnections: () => api<MemoryConnectionStatus[]>('/memory-connections'),
+  saveMemoryConnection: (
+    id: string,
+    payload: { backend: ExternalMemoryBackend; url: string; namespace?: string; secret?: string },
+  ) =>
+    api<MemoryConnectionStatus[]>(`/memory-connections/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteMemoryConnection: (id: string) =>
+    api<MemoryConnectionStatus[]>(`/memory-connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   list: () => api<SavedWorkflow[]>('/workflows'),
   save: (workflow: Diagram, revision: number) =>
     api<SavedWorkflow>(`/workflows/${workflow.id}`, {
