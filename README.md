@@ -121,6 +121,18 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
 - **Транзитивный preflight (`collectTransitiveGraphs`):** проверка готовности графа в UI и `GET /api/workflows/:id/preflight` рекурсивно обходит подключённые дочерние графы-инструменты и графы-компрессоры, собирая общие требования провайдеров, MCP-серверов и несохранённых подграфов.
 - **Weltsicht как Streamable HTTP MCP-сервер:** каждый опубликованный граф доступен по протоколу MCP JSON-RPC 2.0 (`2025-03-26`) на `POST /api/published/:slug/mcp` (с проверкой того же Bearer-токена) и через единый каталог `POST /api/published/mcp`, а панель публикации выдаёт готовый MCP-конфиг (`MCP (/mcp)`).
 
+### Визуальная архитектура памяти на холсте: 5 модулей, 4 слота и подключения (v0.10)
+
+- **5 ортогональных модулей памяти на холсте (`shared/node-registry.ts`):** отдельные узлы в библиотеке **«МОДУЛИ ПАМЯТИ»**, которые связываются визуальными линиями с портом **«Память»** нужных AI-узлов:
+  - `Canon / Rules` (`memory_canon`) — статичный Markdown (`SOUL.md`, `AGENTS.md`, `SKILL.md`) без подключения.
+  - `State & Ledger` (`memory_state`) — точные переменные цикла и сырой журнал `raw_events`; работает локально в SQLite (без подключения) или через внешний PostgreSQL.
+  - `Living Wiki` (`memory_wiki`) — файловая Markdown-Wiki (`index.md`, `hot.md`, `*.md` в `${database}.wiki`) без внешнего подключения.
+  - `Reference RAG` (`memory_rag`) — локальный BM25 по базе знаний и Wiki (без подключения) или внешние Qdrant / `pgvector`.
+  - `Experiential Memory` (`memory_experiential`) — долгая биографическая память и ментальные модели (внешние `Hindsight` / `Graphiti` или локальный банк SQLite `ExperientialBankDoc`).
+- **4 стандартных слота жизненного цикла на связях (`CanvasLink.memorySlots`):** `onCycleBoot` (кэшируемая шапка), `onBeforeStep [Push]` (ограниченный авто-впрыск), `stepTools [Pull]` (инструменты `state_get/set`, `ledger_query`, `wiki_list/read/write`, `rag_search`, `hindsight_recall/retain` только связанному AI-узлу), `onAfterStep` и `onCycleComplete` (единовременная консолидация на выходе из цикла).
+- **4 архетипа («Структуры») и 4 жёстких правила валидации:** архетипы **Компаньон**, **Инженерный воркер**, **Гибрид Ментор** и **Исследователь знаний**; проверка одного экстрактора диалога (`dialogue`), обязательного сырого следа `State & Ledger` при `Experiential Memory` (с авто-подключением на холсте), запрет `onAfterStep` у `Experiential Memory` внутри цикла и бюджет `onBeforeStep <= 2500` токенов.
+- **Подключения памяти (`GET/PUT/DELETE /api/memory-connections`):** локальные `.md`/SQLite/BM25 узлы готовы сразу, а внешние `Hindsight`, `Graphiti`, `Qdrant`, `pgvector` и `PostgreSQL` настраиваются через **«Подключения памяти»** или чеклист **«Готовность агента»** с хранением секретов только в `${database}.memory-connections.json` на сервере.
+
 ## Проверки и структура репозитория
 
 ```powershell
@@ -132,8 +144,8 @@ npm run build
 ```
 
 - `shared/`: `workflow.ts`, `node-registry.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`.
-- `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `sessions.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `http.ts` (API + статика SPA), `cli.ts`.
-- `src/app/`: редактор холста и lazy-панели на `@defer` (`providers-auth`, `mcp-manager`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
+- `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `sessions.ts`, `memory-engine.ts`, `memory-connections.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `published-mcp.ts`, `http.ts` (API + статика SPA), `cli.ts`.
+- `src/app/`: редактор холста и lazy-панели на `@defer` (`runner-panel`, `workflow-ops-panel`, `memory-connections`, `providers-auth`, `mcp-manager`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
 - `examples/`: переносимый пакет [examples/verify-fix.harness.json](examples/verify-fix.harness.json) и расширение [examples/extensions/project-info.mjs](examples/extensions/project-info.mjs).
 
 ## Лицензия и участие

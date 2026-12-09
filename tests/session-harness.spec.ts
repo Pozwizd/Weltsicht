@@ -56,7 +56,7 @@ test('supports session creation, Context X-Ray edits across reload, fork tree, a
 
   // 5. Fork Tree: switch to Дерево tab and fork at the entry
   await page.getByRole('button', { name: 'Дерево', exact: true }).click();
-  await expect(page.locator('.tree-branch-row')).toContainText('Визуальная сессия');
+  await expect(page.locator('.tree-branch-row.active')).toContainText('Визуальная сессия');
   await page.locator('.tree-entry-row').first().getByRole('button', { name: 'Форк' }).click();
   await expect(page.locator('.tree-branch-row.active .tree-fork-badge')).toContainText(/от #\d+/);
   await expect(page.locator('.session-pill')).toContainText('Визуальная сессия');

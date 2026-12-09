@@ -475,7 +475,7 @@ test('loads specialized agent templates, registers saved graph as AGENT tool, an
 
   // 1. Load specialized cyclic monitor template and verify stopPolicy + 0 validation issues
   await page.getByRole('button', { name: 'Структуры', exact: true }).click();
-  await expect(page.locator('.template-card')).toHaveCount(9);
+  await expect(page.locator('.template-card')).toHaveCount(13);
   await page.getByRole('button', { name: /Циклический монитор со стоп-политикой/ }).click();
   await expect(page.getByLabel('Макс. циклов агента')).toHaveValue('4');
   await expect(page.getByLabel('Стоп-сигнал в ответе')).toHaveValue('STATUS: OK');
