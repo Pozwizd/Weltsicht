@@ -1,6 +1,6 @@
 import type { NodeColor, NodeConfig, NodeType, ShapeKind } from './workflow';
 
-export type DataType = 'text' | 'bundle';
+export type DataType = 'text' | 'bundle' | 'memory';
 export type PortDefinition = { id: string; name: string; accepts: DataType[]; multiple: boolean };
 export type ConfigField = {
   key: Exclude<keyof NodeConfig, 'tools'>;
@@ -26,7 +26,12 @@ export type NodeDefinition = {
   fields: ConfigField[];
 };
 const input: PortDefinition[] = [{ id: 'input', name: 'Вход', accepts: ['text', 'bundle'], multiple: false }];
+const agentInputs: PortDefinition[] = [
+  { id: 'input', name: 'Вход', accepts: ['text', 'bundle'], multiple: false },
+  { id: 'memory', name: 'Память', accepts: ['memory'], multiple: true },
+];
 const output = [{ id: 'default' as const, name: 'Результат', dataType: 'text' as const }];
+const memoryOutput = [{ id: 'default' as const, name: 'Память', dataType: 'memory' as const }];
 const branches = [
   { id: 'true' as const, name: 'Да', dataType: 'text' as const },
   { id: 'false' as const, name: 'Нет', dataType: 'text' as const },
@@ -76,7 +81,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     hint: 'Сформулируйте роль и критерии хорошего ответа. Доступен текст и собранные результаты.',
     icon: 'spark',
     color: 'sage',
-    inputs: input,
+    inputs: agentInputs,
     outputs: output,
     fields: [
       {
@@ -371,6 +376,275 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         editor: 'textarea',
         required: false,
         max: 20000,
+      },
+    ],
+  },
+  {
+    type: 'memory_canon',
+    version: 1,
+    kind: 'note',
+    name: 'Canon / Rules',
+    description: 'Конституция: SOUL.md, AGENTS.md',
+    hint: 'Статичный Markdown без фоновых токенов и внешних подключений. Подключите к входу «Память» AI-узла (слот onCycleBoot).',
+    icon: 'note',
+    color: 'sage',
+    inputs: [],
+    outputs: memoryOutput,
+    fields: [
+      {
+        key: 'memoryBackend',
+        name: 'Источник правил',
+        label: 'Источник правил',
+        editor: 'select',
+        options: [
+          { value: 'markdown_inline', label: 'Встроенный Markdown (без подключения)' },
+          { value: 'markdown_file', label: 'Локальный .md файл (без подключения)' },
+        ],
+      },
+      {
+        key: 'memorySourcePath',
+        name: 'Файл / ключ (.md)',
+        label: 'Файл / ключ правил',
+        editor: 'text',
+        required: false,
+        max: 200,
+      },
+      {
+        key: 'text',
+        name: 'Текст правил (Markdown)',
+        label: 'Текст правил (Markdown)',
+        editor: 'textarea',
+        required: false,
+        max: 20000,
+      },
+      {
+        key: 'memoryPushTokens',
+        name: 'Лимит Push-впрыска (токенов)',
+        label: 'Лимит Push-впрыска памяти',
+        editor: 'number',
+        min: 0,
+        max: 2500,
+      },
+    ],
+  },
+  {
+    type: 'memory_state',
+    version: 1,
+    kind: 'note',
+    name: 'State & Ledger',
+    description: 'Стейт цикла и журнал raw_events',
+    hint: 'Точные переменные цикла и сырой журнал ходов. Работает локально в SQLite или через подключение к PostgreSQL.',
+    icon: 'layers',
+    color: 'amber',
+    inputs: [],
+    outputs: memoryOutput,
+    fields: [
+      {
+        key: 'memoryBackend',
+        name: 'Хранилище стейта',
+        label: 'Хранилище стейта',
+        editor: 'select',
+        options: [
+          { value: 'sqlite_local', label: 'Локальный SQLite (без подключения)' },
+          { value: 'postgres', label: 'PostgreSQL (требует подключение)' },
+        ],
+      },
+      {
+        key: 'memoryConnectionId',
+        name: 'ID подключения (PostgreSQL)',
+        label: 'ID подключения PostgreSQL',
+        editor: 'text',
+        required: false,
+        max: 80,
+      },
+      {
+        key: 'memorySourcePath',
+        name: 'Пространство стейта',
+        label: 'Пространство стейта',
+        editor: 'text',
+        required: false,
+        max: 120,
+      },
+      {
+        key: 'memoryRawLedger',
+        name: 'Сырой журнал ходов',
+        label: 'Сырой журнал ходов',
+        editor: 'select',
+        options: [
+          { value: 'on', label: 'Включён (raw_events)' },
+          { value: 'off', label: 'Выключен (только переменные)' },
+        ],
+      },
+      {
+        key: 'memoryPushTokens',
+        name: 'Лимит Push-впрыска (токенов)',
+        label: 'Лимит Push-впрыска памяти',
+        editor: 'number',
+        min: 0,
+        max: 2500,
+      },
+    ],
+  },
+  {
+    type: 'memory_wiki',
+    version: 1,
+    kind: 'note',
+    name: 'Living Wiki',
+    description: 'Живая Markdown-Wiki проекта',
+    hint: 'Файловая Wiki (hot.md + index.md + статьи .md) без внешних подключений. Подходит для ADR, карты кода и синтеза.',
+    icon: 'note',
+    color: 'blue',
+    inputs: [],
+    outputs: memoryOutput,
+    fields: [
+      {
+        key: 'memoryBackend',
+        name: 'Формат Wiki',
+        label: 'Формат Wiki',
+        editor: 'select',
+        options: [{ value: 'markdown_wiki', label: 'Локальная Markdown-Wiki (без подключения)' }],
+      },
+      {
+        key: 'memorySourcePath',
+        name: 'Каталог Wiki',
+        label: 'Каталог Wiki',
+        editor: 'text',
+        required: false,
+        max: 120,
+      },
+      {
+        key: 'memoryStreamScope',
+        name: 'Поток данных Wiki',
+        label: 'Поток данных Wiki',
+        editor: 'select',
+        options: [
+          { value: 'repo_docs', label: 'Документация и ADR репозитория' },
+          { value: 'dialogue', label: 'Общий поток диалога' },
+        ],
+      },
+      {
+        key: 'text',
+        name: 'Стартовый index.md (опц.)',
+        label: 'Стартовый index.md',
+        editor: 'textarea',
+        required: false,
+        max: 20000,
+      },
+      {
+        key: 'memoryPushTokens',
+        name: 'Лимит Push hot.md (токенов)',
+        label: 'Лимит Push-впрыска памяти',
+        editor: 'number',
+        min: 0,
+        max: 2500,
+      },
+    ],
+  },
+  {
+    type: 'memory_rag',
+    version: 1,
+    kind: 'note',
+    name: 'Reference RAG',
+    description: 'Поиск по справочникам и коду',
+    hint: 'Быстрый Pull-поиск по документам и коду. Работает локально по BM25 либо через Qdrant / pgvector.',
+    icon: 'search',
+    color: 'slate',
+    inputs: [],
+    outputs: memoryOutput,
+    fields: [
+      {
+        key: 'memoryBackend',
+        name: 'Движок поиска',
+        label: 'Движок поиска RAG',
+        editor: 'select',
+        options: [
+          { value: 'local_bm25', label: 'Локальный BM25 по .md / базе знаний (без подключения)' },
+          { value: 'qdrant', label: 'Qdrant Vector + Rerank (требует подключение)' },
+          { value: 'pgvector', label: 'PostgreSQL pgvector (требует подключение)' },
+        ],
+      },
+      {
+        key: 'memoryConnectionId',
+        name: 'ID подключения (Qdrant/pgvector)',
+        label: 'ID подключения RAG',
+        editor: 'text',
+        required: false,
+        max: 80,
+      },
+      {
+        key: 'memorySourcePath',
+        name: 'Коллекция / фильтр',
+        label: 'Коллекция или фильтр RAG',
+        editor: 'text',
+        required: false,
+        max: 120,
+      },
+      {
+        key: 'memoryPushTokens',
+        name: 'Лимит Push (обычно 0 — Pull)',
+        label: 'Лимит Push-впрыска памяти',
+        editor: 'number',
+        min: 0,
+        max: 2500,
+      },
+    ],
+  },
+  {
+    type: 'memory_experiential',
+    version: 1,
+    kind: 'note',
+    name: 'Experiential Memory',
+    description: 'Долгая память опыта: Hindsight',
+    hint: 'Биографическая память и ментальные модели (Hindsight / Graphiti). В циклах ставьте запись на onCycleComplete и держите State & Ledger.',
+    icon: 'spark',
+    color: 'rose',
+    inputs: [],
+    outputs: memoryOutput,
+    fields: [
+      {
+        key: 'memoryBackend',
+        name: 'Движок опыта',
+        label: 'Движок опыта',
+        editor: 'select',
+        options: [
+          { value: 'hindsight', label: 'Hindsight (World / Experience — подключение)' },
+          { value: 'graphiti', label: 'Graphiti (таймлайн фактов — подключение)' },
+          { value: 'local_experiential', label: 'Локальный банк опыта SQLite (без подключения)' },
+        ],
+      },
+      {
+        key: 'memoryConnectionId',
+        name: 'ID подключения',
+        label: 'ID подключения Experiential',
+        editor: 'text',
+        required: false,
+        max: 80,
+      },
+      {
+        key: 'memorySourcePath',
+        name: 'ID банка памяти (bankId)',
+        label: 'ID банка памяти',
+        editor: 'text',
+        required: false,
+        max: 120,
+      },
+      {
+        key: 'memoryStreamScope',
+        name: 'Поток опыта',
+        label: 'Поток Experiential Memory',
+        editor: 'select',
+        options: [
+          { value: 'dialogue', label: 'Диалог и опыт взаимодействия' },
+          { value: 'user_profile', label: 'Предпочтения и ментальная модель человека' },
+        ],
+      },
+      {
+        key: 'memoryPushTokens',
+        name: 'Лимит Push ментальной модели',
+        label: 'Лимит Push-впрыска памяти',
+        editor: 'number',
+        min: 0,
+        max: 2500,
       },
     ],
   },

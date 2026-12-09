@@ -5,10 +5,11 @@ export function layoutDiagram(graph: Diagram): Diagram {
   const next = structuredClone(graph);
   if (!next.nodes.length) return next;
 
+  const flowLinks = next.links.filter((link) => link.targetPort !== 'memory');
   const layers = new Map<string, number>(next.nodes.map((node) => [node.id, 0]));
   for (let pass = 0; pass < next.nodes.length; pass++) {
     let changed = false;
-    for (const link of next.links) {
+    for (const link of flowLinks) {
       if (link.loop) continue;
       const fromLayer = layers.get(link.from);
       const toLayer = layers.get(link.to);
@@ -18,6 +19,16 @@ export function layoutDiagram(graph: Diagram): Diagram {
       }
     }
     if (!changed) break;
+  }
+  for (const node of next.nodes) {
+    if (!node.type.startsWith('memory_')) continue;
+    const targetLayers = next.links
+      .filter((link) => link.from === node.id && link.targetPort === 'memory')
+      .map((link) => layers.get(link.to))
+      .filter((val): val is number => val !== undefined);
+    if (targetLayers.length) {
+      layers.set(node.id, Math.max(0, Math.min(...targetLayers) - 1));
+    }
   }
 
   const maxLayer = Math.max(0, ...layers.values());
@@ -33,7 +44,7 @@ export function layoutDiagram(graph: Diagram): Diagram {
   for (let l = 1; l <= maxLayer; l++) {
     const scores = new Map<string, number>();
     buckets[l].forEach((node, fallback) => {
-      const incoming = next.links.filter(
+      const incoming = flowLinks.filter(
         (link) => !link.loop && link.to === node.id && orderIndex.has(link.from),
       );
       if (!incoming.length) {

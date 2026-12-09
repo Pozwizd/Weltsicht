@@ -33,7 +33,7 @@ export function extractFragment(graph: Diagram, nodeIds: string[], title: string
   }));
   const links = graph.links
     .filter((link) => ids.has(link.from) && ids.has(link.to))
-    .map((link) => ({ ...link }));
+    .map((link) => JSON.parse(JSON.stringify(link)) as CanvasLink);
   return {
     version: 1,
     id: crypto.randomUUID(),
