@@ -1,6 +1,6 @@
 import { defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId, TaskId, PhaseHandler } from '@earendil-works/pi-durable';
-import { interpolate, nodeDefinition } from '../shared/workflow.js';
+import { evaluateCondition, interpolate, nodeDefinition } from '../shared/workflow.js';
 import type {
   Artifact,
   CanvasNode,
@@ -92,7 +92,7 @@ function route(
     : undefined;
   if (loopEdge) {
     const node = graph.nodes.find((item) => item.id === nodeId);
-    const limit = Math.max(1, Math.min(10, Math.floor(node?.config.maxIterations ?? 3)));
+    const limit = Math.max(1, Math.min(50, Math.floor(node?.config.maxIterations ?? 3)));
     const used = iterations[nodeId] ?? 0;
     if (used + 1 >= limit) {
       return {
@@ -376,12 +376,11 @@ export function createGraphEngine(runDoc: typeof RunDoc, nodeTask: typeof Thinki
                 output = interpolate(nextFast.config.text, values);
               if (nextFast.type === 'condition')
                 branch = String(
-                  nextFast.config.operator === 'equals'
-                    ? values[nextFast.config.source].toLocaleLowerCase() ===
-                        nextFast.config.value.toLocaleLowerCase()
-                    : values[nextFast.config.source]
-                        .toLocaleLowerCase()
-                        .includes(nextFast.config.value.toLocaleLowerCase()),
+                  evaluateCondition(
+                    nextFast.config.operator,
+                    values[nextFast.config.source],
+                    nextFast.config.value,
+                  ),
                 );
               if (nextFast.type === 'collect')
                 output = inputs.map((item) => '### ' + item.sourceLabel + '\n' + item.text).join('\n\n');

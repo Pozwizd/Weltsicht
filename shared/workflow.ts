@@ -16,6 +16,7 @@ export type NodeType =
   | 'approval'
   | 'compact';
 export type SessionMode = 'isolated' | 'shared' | 'forked';
+export type ConditionOperator = 'contains' | 'not_contains' | 'equals' | 'not_equals' | 'regex' | 'json_path';
 export type NodeConfig = {
   instructions: string;
   prompt: string;
@@ -23,11 +24,13 @@ export type NodeConfig = {
   model: string;
   thinkingLevel: 'off' | 'low' | 'medium' | 'high';
   sessionMode: SessionMode;
+  responseFormat: 'text' | 'json';
+  outputSchema: string;
   compactionStrategy: 'default' | 'prune_tools' | 'structured_memory' | 'workflow';
   compactionWorkflowId?: string;
   text: string;
   source: 'input' | 'previous';
-  operator: 'contains' | 'equals';
+  operator: ConditionOperator;
   value: string;
   seconds: number;
   maxIterations: number;
@@ -373,6 +376,8 @@ export function defaultConfig(): NodeConfig {
     model: 'gpt-6-sol',
     thinkingLevel: 'off',
     sessionMode: 'isolated',
+    responseFormat: 'text',
+    outputSchema: '',
     compactionStrategy: 'default',
     compactionWorkflowId: '',
     text: '',
@@ -601,8 +606,8 @@ export function parseDiagram(value: unknown): Diagram {
         config.seconds = value;
       } else if (key === 'maxIterations') {
         if (rawConfig['maxIterations'] !== undefined) {
-          if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 10)
-            throw new Error('Лимит итераций цикла должен быть целым числом от 1 до 10.');
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 50)
+            throw new Error('Лимит итераций цикла должен быть целым числом от 1 до 50.');
           config.maxIterations = value;
         }
       } else if (key === 'tools') {
@@ -772,7 +777,7 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
         add(
           node.id,
           field.key === 'maxIterations'
-            ? 'Лимит итераций цикла должен быть от 1 до 10.'
+            ? 'Лимит итераций цикла должен быть от 1 до 50.'
             : 'Некорректная длительность.',
         );
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
@@ -780,6 +785,27 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
     }
     if (node.type === 'agent' && !isValidProviderId(node.config.provider))
       add(node.id, 'Некорректный идентификатор провайдера.');
+    if (node.type === 'agent' && node.config.outputSchema?.trim()) {
+      try {
+        const schemaObj: unknown = JSON.parse(node.config.outputSchema);
+        if (!schemaObj || typeof schemaObj !== 'object' || Array.isArray(schemaObj)) {
+          add(node.id, 'JSON Schema ответа должна быть корректным JSON-объектом.');
+        }
+      } catch {
+        add(node.id, 'JSON Schema ответа должна быть корректным JSON-объектом.');
+      }
+    }
+    if (node.type === 'condition' && node.config.operator === 'regex' && node.config.value.trim()) {
+      if (node.config.value.length > 500) {
+        add(node.id, 'Регулярное выражение в условии не должно превышать 500 символов.');
+      } else {
+        try {
+          new RegExp(node.config.value, 'i');
+        } catch {
+          add(node.id, 'Некорректное регулярное выражение в условии.');
+        }
+      }
+    }
     if (
       node.type === 'compact' &&
       node.config.compactionWorkflowId &&
@@ -820,6 +846,175 @@ export function interpolate(
     /\{\{\s*(input|previous|context)\s*\}\}/g,
     (_, key: keyof typeof values) => values[key],
   );
+}
+
+export function extractJsonCandidate(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
+
+export function evaluateCondition(
+  operator: ConditionOperator,
+  rawSource: string,
+  rawExpected: string,
+): boolean {
+  if (operator === 'contains') {
+    return rawSource.toLocaleLowerCase().includes(rawExpected.toLocaleLowerCase());
+  }
+  if (operator === 'not_contains') {
+    return !rawSource.toLocaleLowerCase().includes(rawExpected.toLocaleLowerCase());
+  }
+  if (operator === 'equals') {
+    return rawSource.toLocaleLowerCase() === rawExpected.toLocaleLowerCase();
+  }
+  if (operator === 'not_equals') {
+    return rawSource.toLocaleLowerCase() !== rawExpected.toLocaleLowerCase();
+  }
+  if (operator === 'regex') {
+    if (!rawExpected.trim() || rawExpected.length > 500) return false;
+    try {
+      return new RegExp(rawExpected, 'i').test(rawSource.slice(0, 50_000));
+    } catch {
+      return false;
+    }
+  }
+  if (operator === 'json_path') {
+    let doc: unknown;
+    try {
+      doc = JSON.parse(extractJsonCandidate(rawSource));
+    } catch {
+      return false;
+    }
+    const eqIdx = rawExpected.indexOf('=');
+    const pathStr = (eqIdx >= 0 ? rawExpected.slice(0, eqIdx) : rawExpected).trim();
+    const expectedVal = eqIdx >= 0 ? rawExpected.slice(eqIdx + 1).trim() : undefined;
+    if (!pathStr) return false;
+    let current: unknown = doc;
+    for (const seg of pathStr.split('.').filter(Boolean)) {
+      if (FORBIDDEN_PATH_SEGMENTS.has(seg)) return false;
+      if (Array.isArray(current)) {
+        const idx = Number(seg);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return false;
+        current = current[idx];
+      } else if (current && typeof current === 'object') {
+        const rec = current as Record<string, unknown>;
+        if (!Object.hasOwn(rec, seg)) return false;
+        current = rec[seg];
+      } else {
+        return false;
+      }
+    }
+    if (expectedVal === undefined) return Boolean(current);
+    const actualStr =
+      current === null || current === undefined
+        ? String(current)
+        : typeof current === 'object'
+          ? JSON.stringify(current)
+          : String(current);
+    return actualStr.toLocaleLowerCase() === expectedVal.toLocaleLowerCase();
+  }
+  return false;
+}
+
+function checkJsonSchemaNode(
+  value: unknown,
+  schema: Record<string, unknown>,
+  pathLabel: string,
+): string | null {
+  const expectedType = schema['type'];
+  if (typeof expectedType === 'string') {
+    if (expectedType === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) {
+      return `Поле ${pathLabel} должно быть JSON-объектом.`;
+    }
+    if (expectedType === 'array' && !Array.isArray(value)) {
+      return `Поле ${pathLabel} должно быть массивом.`;
+    }
+    if (expectedType === 'string' && typeof value !== 'string') {
+      return `Поле ${pathLabel} должно быть строкой.`;
+    }
+    if (expectedType === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
+      return `Поле ${pathLabel} должно быть числом.`;
+    }
+    if (expectedType === 'integer' && (typeof value !== 'number' || !Number.isInteger(value))) {
+      return `Поле ${pathLabel} должно быть целым числом.`;
+    }
+    if (expectedType === 'boolean' && typeof value !== 'boolean') {
+      return `Поле ${pathLabel} должно быть булевым значением.`;
+    }
+  }
+  if (Array.isArray(schema['enum']) && !schema['enum'].some((item) => item === value)) {
+    return `Поле ${pathLabel} не входит в допустимые значения enum.`;
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const rec = value as Record<string, unknown>;
+    if (Array.isArray(schema['required'])) {
+      for (const reqKey of schema['required']) {
+        if (typeof reqKey === 'string' && !Object.hasOwn(rec, reqKey)) {
+          return `Отсутствует обязательное поле «${reqKey}».`;
+        }
+      }
+    }
+    const props = schema['properties'];
+    if (props && typeof props === 'object' && !Array.isArray(props)) {
+      for (const [propKey, propSchema] of Object.entries(props as Record<string, unknown>)) {
+        if (
+          Object.hasOwn(rec, propKey) &&
+          propSchema &&
+          typeof propSchema === 'object' &&
+          !Array.isArray(propSchema)
+        ) {
+          const err = checkJsonSchemaNode(
+            rec[propKey],
+            propSchema as Record<string, unknown>,
+            `${pathLabel}.${propKey}`,
+          );
+          if (err) return err;
+        }
+      }
+    }
+  }
+  if (
+    Array.isArray(value) &&
+    schema['items'] &&
+    typeof schema['items'] === 'object' &&
+    !Array.isArray(schema['items'])
+  ) {
+    const itemSchema = schema['items'] as Record<string, unknown>;
+    for (let i = 0; i < value.length; i++) {
+      const err = checkJsonSchemaNode(value[i], itemSchema, `${pathLabel}[${i}]`);
+      if (err) return err;
+    }
+  }
+  return null;
+}
+
+export function validateJsonOutput(
+  rawOutput: string,
+  rawSchema: string,
+): { ok: true; normalized: string } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extractJsonCandidate(rawOutput));
+  } catch {
+    return { ok: false, error: 'Ответ не является корректным JSON.' };
+  }
+  if (rawSchema.trim()) {
+    let schemaObj: unknown;
+    try {
+      schemaObj = JSON.parse(rawSchema);
+    } catch {
+      return { ok: false, error: 'Указана некорректная JSON Schema в настройках узла.' };
+    }
+    if (!schemaObj || typeof schemaObj !== 'object' || Array.isArray(schemaObj)) {
+      return { ok: false, error: 'JSON Schema должна быть JSON-объектом.' };
+    }
+    const err = checkJsonSchemaNode(parsed, schemaObj as Record<string, unknown>, '$');
+    if (err) return { ok: false, error: err };
+  }
+  return { ok: true, normalized: JSON.stringify(parsed, null, 2) };
 }
 
 export function diffWorkflows(before: Diagram, after: Diagram): WorkflowDiff {

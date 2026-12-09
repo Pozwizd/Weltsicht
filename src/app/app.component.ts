@@ -1648,7 +1648,7 @@ export class AppComponent {
             field === 'seconds'
               ? Math.max(0, Math.min(86400, this.numberValue(event)))
               : field === 'maxIterations'
-                ? Math.max(1, Math.min(10, Math.round(this.numberValue(event)) || 1))
+                ? Math.max(1, Math.min(50, Math.round(this.numberValue(event)) || 1))
                 : this.textValue(event),
         },
       });

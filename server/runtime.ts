@@ -36,11 +36,13 @@ import type { CompactionStrategy } from '../shared/session.js';
 import { buildHarnessBundle, generatePiExtensionTs } from '../shared/pi-export.js';
 import {
   evaluateAgentReadiness,
+  evaluateCondition,
   extractAgentRequirements,
   interpolate,
   isValidProviderId,
   parseDiagram,
   templateDiagram,
+  validateJsonOutput,
   validateWorkflow,
 } from '../shared/workflow.js';
 import type {
@@ -352,8 +354,15 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
             .tools()
             .filter((entry) => enabledTools.has(entry.tool.name))
             .map((entry) => entry.tool);
+          const schemaText = node.config.outputSchema?.trim() ?? '';
+          const wantsJson = node.config.responseFormat === 'json' || Boolean(schemaText);
           const instructions =
-            node.config.instructions + (values.context ? `\n\nКонтекст задачи:\n${values.context}` : '');
+            node.config.instructions +
+            (values.context ? `\n\nКонтекст задачи:\n${values.context}` : '') +
+            (wantsJson
+              ? '\n\nВАЖНО: Верни итоговый ответ СТРОГО в формате валидного JSON без пояснений вне JSON.' +
+                (schemaText ? `\nСхема ответа (JSON Schema):\n${schemaText}` : '')
+              : '');
           let targetId: ConversationId;
           let extraConfig: { cwd?: string } = {};
           let lastEntryIdBefore = 0;
@@ -499,10 +508,8 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
         result.context = [values.context, interpolate(node.config.text, values)].filter(Boolean).join('\n\n');
       if (node.type === 'output') result.output = interpolate(node.config.text, values);
       if (node.type === 'condition') {
-        const source = values[node.config.source].toLocaleLowerCase();
-        const expected = node.config.value.toLocaleLowerCase();
         result.branch = String(
-          node.config.operator === 'equals' ? source === expected : source.includes(expected),
+          evaluateCondition(node.config.operator, values[node.config.source], node.config.value),
         );
       }
       if (result.context.length > 100000 || result.output.length > 100000)
@@ -566,7 +573,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
       liveWatch?.start(async (live) => {
         pushLive(extractText(live), extractTools(live));
       });
-      const settled = await (async () => {
+      let currentSettled = await (async () => {
         try {
           const submission = await child.submit(
             {
@@ -583,26 +590,77 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           await pendingCommit;
         }
       })();
+      const schemaText = task.input.node.config.outputSchema?.trim() ?? '';
+      const wantsJson = task.input.node.config.responseFormat === 'json' || Boolean(schemaText);
+      const extractAssistantEntryText = (
+        entry: { readonly model?: readonly Message[] } | undefined,
+      ): string => {
+        const message = entry?.model?.[0];
+        return message?.role === 'assistant'
+          ? message.content
+              .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+              .map((part) => part.text)
+              .join('\n')
+          : '';
+      };
+      if (
+        wantsJson &&
+        currentSettled.status === 'done' &&
+        currentSettled.type === 'input' &&
+        currentSettled.answer !== undefined
+      ) {
+        const firstAnswerId = currentSettled.answer;
+        let initialText = '';
+        await runtime.commit(async (tx) => {
+          initialText = extractAssistantEntryText(await tx.entry(AssistantEntry, firstAnswerId));
+          return undefined;
+        }, ctx);
+        const check = initialText
+          ? validateJsonOutput(initialText, schemaText)
+          : { ok: false as const, error: 'Модель завершила шаг без текстового ответа.' };
+        if (!check.ok) {
+          const repair = await child.submit(
+            {
+              type: 'input',
+              content: `Ответ нарушает требуемый JSON-формат (${check.error}). Верни ТОЛЬКО исправленный валидный JSON без комментариев.`,
+              requestId: `node-${task.id}-json-repair`,
+            },
+            ctx,
+          );
+          currentSettled = await repair.wait(ctx);
+        }
+      }
       await runtime.commit(async (tx) => {
-        if (settled.status !== 'done' || settled.type !== 'input') {
+        if (
+          currentSettled.status !== 'done' ||
+          currentSettled.type !== 'input' ||
+          currentSettled.answer === undefined
+        ) {
           const reason =
-            settled.status === 'unanswered' ? settled.detail || settled.reason : 'Нет ответа модели';
+            currentSettled.status === 'unanswered'
+              ? currentSettled.detail || currentSettled.reason
+              : 'Нет ответа модели';
           return { status: 'terminal', outcome: { status: 'failed', error: { message: String(reason) } } };
         }
-        const entry = await tx.entry(AssistantEntry, settled.answer);
-        const message = entry?.model?.[0];
-        const output =
-          message?.role === 'assistant'
-            ? message.content
-                .filter((part) => part.type === 'text')
-                .map((part) => part.text)
-                .join('\n')
-            : '';
+        const finalAnswerId = currentSettled.answer;
+        let output = extractAssistantEntryText(await tx.entry(AssistantEntry, finalAnswerId));
         if (!output)
           return {
             status: 'terminal',
             outcome: { status: 'failed', error: { message: 'Модель завершила шаг без текстового ответа.' } },
           };
+        if (wantsJson) {
+          const checked = validateJsonOutput(output, schemaText);
+          if (!checked.ok) {
+            return failNode(
+              tx,
+              runtime.conversationId,
+              task.id,
+              `Ответ AI-узла нарушает JSON-контракт: ${checked.error}`,
+            );
+          }
+          output = checked.normalized;
+        }
         const usage = diffUsage(
           sumUsageDoc(await tx.doc(UsageDoc, childId)),
           task.state.checkpoint.baselineUsage,
@@ -661,7 +719,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           output,
           context: task.input.values.context,
           branch: 'default',
-          entryId: Number(settled.answer),
+          entryId: Number(finalAnswerId),
           ...(usage.totalTokens > 0 || usage.costTotal > 0 ? { usage } : {}),
           ...(toolCalls.length ? { toolCalls } : {}),
         });

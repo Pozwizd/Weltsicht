@@ -371,3 +371,17 @@ test('loads Verify-Fix loop template, configures maxIterations, and executes a b
   await expect(page.locator('.step-list')).toContainText('#1');
   await expect(page.locator('.step-list')).toContainText('#2');
 });
+
+test('supports json_path condition operator in UI inspector and runtime execution', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await importGraph(page, templateDiagram('decision'));
+
+  await page.locator('.element', { hasText: 'Решение' }).click();
+  await page.getByLabel('Оператор условия').selectOption('json_path');
+  await page.getByLabel('Значение условия').fill('status=done');
+
+  await start(page, '{"status":"done","task":"ok"}');
+  await expect(page.locator('.run-state-label')).toContainText('Завершён');
+  await page.getByRole('button', { name: 'Шаги', exact: true }).click();
+  await expect(page.locator('.step-list')).toContainText('Нужен анализ');
+});
