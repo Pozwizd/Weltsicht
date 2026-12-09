@@ -55,8 +55,11 @@ export type NodeConfig = {
   thinkingLevel: 'off' | 'low' | 'medium' | 'high';
   sessionMode: SessionMode;
   toolExecutionMode: ToolExecutionModeChoice;
+  maxTurns: number;
   responseFormat: 'text' | 'json';
   outputSchema: string;
+  yieldCheckOperator: ConditionOperator;
+  yieldCheckValue: string;
   compactionStrategy: 'default' | 'prune_tools' | 'structured_memory' | 'workflow';
   compactionWorkflowId?: string;
   text: string;
@@ -460,8 +463,11 @@ export function defaultConfig(): NodeConfig {
     thinkingLevel: 'off',
     sessionMode: 'isolated',
     toolExecutionMode: 'direct',
+    maxTurns: 0,
     responseFormat: 'text',
     outputSchema: '',
+    yieldCheckOperator: 'contains',
+    yieldCheckValue: '',
     compactionStrategy: 'default',
     compactionWorkflowId: '',
     text: '',
@@ -771,6 +777,12 @@ export function parseDiagram(value: unknown): Diagram {
             throw new Error('Лимит итераций цикла должен быть целым числом от 1 до 50.');
           config.maxIterations = value;
         }
+      } else if (key === 'maxTurns') {
+        if (rawConfig['maxTurns'] !== undefined) {
+          if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 50)
+            throw new Error('Лимит шагов инструментов должен быть целым числом от 0 до 50.');
+          config.maxTurns = value;
+        }
       } else if (key === 'tools') {
         if (rawConfig['tools'] === undefined) {
           config.tools = [];
@@ -947,7 +959,9 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
           node.id,
           field.key === 'maxIterations'
             ? 'Лимит итераций цикла должен быть от 1 до 50.'
-            : 'Некорректная длительность.',
+            : field.key === 'maxTurns'
+              ? 'Лимит шагов инструментов должен быть от 0 до 50.'
+              : 'Некорректная длительность.',
         );
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
         add(node.id, 'Слишком длинное значение «' + field.name + '».');
@@ -962,6 +976,21 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
         }
       } catch {
         add(node.id, 'JSON Schema ответа должна быть корректным JSON-объектом.');
+      }
+    }
+    if (
+      node.type === 'agent' &&
+      node.config.yieldCheckOperator === 'regex' &&
+      node.config.yieldCheckValue?.trim()
+    ) {
+      if (node.config.yieldCheckValue.length > 500) {
+        add(node.id, 'Регулярное выражение в проверке ответа (onYield) не должно превышать 500 символов.');
+      } else {
+        try {
+          new RegExp(node.config.yieldCheckValue, 'i');
+        } catch {
+          add(node.id, 'Некорректное регулярное выражение в проверке ответа (onYield).');
+        }
       }
     }
     if (node.type === 'condition' && node.config.operator === 'regex' && node.config.value.trim()) {

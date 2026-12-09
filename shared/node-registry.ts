@@ -123,6 +123,14 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         ],
       },
       {
+        key: 'maxTurns',
+        name: 'Лимит раундов инструментов (0 — без лимита)',
+        label: 'Лимит раундов инструментов',
+        editor: 'number',
+        min: 0,
+        max: 50,
+      },
+      {
         key: 'responseFormat',
         name: 'Формат ответа',
         label: 'Формат ответа AI-узла',
@@ -139,6 +147,28 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         editor: 'textarea',
         required: false,
         max: 10000,
+      },
+      {
+        key: 'yieldCheckOperator',
+        name: 'Оператор проверки ответа (onYield)',
+        label: 'Оператор проверки ответа',
+        editor: 'select',
+        options: [
+          { value: 'contains', label: 'Ответ содержит' },
+          { value: 'not_contains', label: 'Ответ не содержит' },
+          { value: 'equals', label: 'Ответ равен' },
+          { value: 'not_equals', label: 'Ответ не равен' },
+          { value: 'regex', label: 'Ответ по Regex' },
+          { value: 'json_path', label: 'JSON-путь ответа' },
+        ],
+      },
+      {
+        key: 'yieldCheckValue',
+        name: 'Условие ответа (onYield, пусто — выкл.)',
+        label: 'Условие проверки ответа',
+        editor: 'text',
+        required: false,
+        max: 1000,
       },
       {
         key: 'instructions',

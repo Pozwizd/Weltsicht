@@ -18,6 +18,7 @@ import type {
   RuntimeHealth,
   SavedWorkflow,
   ToolCatalogItem,
+  ToolExecutionModeChoice,
   WorkspaceExtensionStatus,
   WorkflowEvalSuite,
   WorkflowRevisionSnapshot,
@@ -227,6 +228,8 @@ export const runtimeApi = {
     thinkingLevel?: NodeConfig['thinkingLevel'];
     instructions?: string;
     tools?: string[];
+    toolExecutionMode?: ToolExecutionModeChoice;
+    maxTurns?: number;
     toolPolicy?: ToolPolicy;
     toolRules?: ToolPolicyRule[];
     compactionStrategy?: CompactionStrategy;
@@ -244,6 +247,8 @@ export const runtimeApi = {
       thinkingLevel: NodeConfig['thinkingLevel'];
       instructions: string;
       tools: string[];
+      toolExecutionMode: ToolExecutionModeChoice;
+      maxTurns: number;
       toolPolicy: ToolPolicy;
       toolRules: ToolPolicyRule[];
       compactionStrategy: CompactionStrategy;
@@ -265,6 +270,11 @@ export const runtimeApi = {
     api<{ submissionId: string; session: SessionState }>(`/sessions/${encodeURIComponent(id)}/steer`, {
       method: 'POST',
       body: JSON.stringify({ content, mode }),
+    }),
+  continueSession: (id: string) =>
+    api<{ submissionId: string; session: SessionState }>(`/sessions/${encodeURIComponent(id)}/continue`, {
+      method: 'POST',
+      body: '{}',
     }),
   abortSession: (id: string) =>
     api<SessionState>(`/sessions/${encodeURIComponent(id)}/abort`, { method: 'POST', body: '{}' }),

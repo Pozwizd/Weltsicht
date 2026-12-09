@@ -98,6 +98,7 @@ import {
   createHarnessHooksExtension,
   createSessionManager,
   formatCompressorInput,
+  GenerationGuardDoc,
   resolveConversationTooling,
   SessionCtxDoc,
   SessionDoc,
@@ -418,7 +419,18 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
 
           await tx.doc(LiveDoc, targetId);
           const baselineUsage = sumUsageDoc(await tx.doc(UsageDoc, targetId));
+          const yieldVal = node.config.yieldCheckValue?.trim() ?? '';
+          const guard = await tx.doc(GenerationGuardDoc, targetId);
+          Object.assign(guard, {
+            active: wantsJson || Boolean(yieldVal),
+            responseFormat: node.config.responseFormat ?? 'text',
+            outputSchema: schemaText,
+            yieldCheckOperator: node.config.yieldCheckOperator ?? 'contains',
+            yieldCheckValue: yieldVal,
+            maxRepairs: 1,
+          });
 
+          const maxTurns = (node.config.maxTurns ?? 0) > 0 ? node.config.maxTurns : null;
           await configure(tx, targetId, {
             model: { provider: node.config.provider, modelId: node.config.model },
             thinkingLevel: node.config.thinkingLevel,
@@ -426,6 +438,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
             tools: tooling.tools,
             modelTools: tooling.modelTools,
             extensions: tooling.extensions,
+            maxTurns,
             ...extraConfig,
           });
           return {
@@ -616,7 +629,7 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
           pushLive(extractText(call.value), extractTools(call.value));
         }
       });
-      let currentSettled = await (async () => {
+      const currentSettled = await (async () => {
         try {
           const submission = await child.submit(
             {
@@ -635,6 +648,8 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
       })();
       const schemaText = task.input.node.config.outputSchema?.trim() ?? '';
       const wantsJson = task.input.node.config.responseFormat === 'json' || Boolean(schemaText);
+      const yieldVal = task.input.node.config.yieldCheckValue?.trim() ?? '';
+      const yieldOp = task.input.node.config.yieldCheckOperator ?? 'contains';
       const extractAssistantEntryText = (
         entry: { readonly model?: readonly Message[] } | undefined,
       ): string => {
@@ -646,52 +661,35 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
               .join('\n')
           : '';
       };
-      if (
-        wantsJson &&
-        currentSettled.status === 'done' &&
-        currentSettled.type === 'input' &&
-        currentSettled.answer !== undefined
-      ) {
-        const firstAnswerId = currentSettled.answer;
-        let initialText = '';
-        await runtime.commit(async (tx) => {
-          initialText = extractAssistantEntryText(await tx.entry(AssistantEntry, firstAnswerId));
-          return undefined;
-        }, ctx);
-        const check = initialText
-          ? validateJsonOutput(initialText, schemaText)
-          : { ok: false as const, error: 'Модель завершила шаг без текстового ответа.' };
-        if (!check.ok) {
-          const repair = await child.submit(
-            {
-              type: 'input',
-              content: `Ответ нарушает требуемый JSON-формат (${check.error}). Верни ТОЛЬКО исправленный валидный JSON без комментариев.`,
-              requestId: `node-${task.id}-json-repair`,
-            },
-            ctx,
-          );
-          currentSettled = await repair.wait(ctx);
-        }
-      }
       await runtime.commit(async (tx) => {
+        if (task.state.checkpoint.sessionMode === 'shared') {
+          const guard = await tx.doc(GenerationGuardDoc, childId);
+          guard.active = false;
+        }
         if (
           currentSettled.status !== 'done' ||
           currentSettled.type !== 'input' ||
           currentSettled.answer === undefined
         ) {
+          if (currentSettled.status === 'unanswered' && currentSettled.reason === 'turn_limit') {
+            const limitLabel = currentSettled.detail || `${task.input.node.config.maxTurns} turns`;
+            return failNode(
+              tx,
+              runtime.conversationId,
+              task.id,
+              `Превышен лимит раундов инструментов AI-узла (maxTurns: ${limitLabel}).`,
+            );
+          }
           const reason =
             currentSettled.status === 'unanswered'
               ? currentSettled.detail || currentSettled.reason
               : 'Нет ответа модели';
-          return { status: 'terminal', outcome: { status: 'failed', error: { message: String(reason) } } };
+          return failNode(tx, runtime.conversationId, task.id, String(reason));
         }
         const finalAnswerId = currentSettled.answer;
         let output = extractAssistantEntryText(await tx.entry(AssistantEntry, finalAnswerId));
         if (!output)
-          return {
-            status: 'terminal',
-            outcome: { status: 'failed', error: { message: 'Модель завершила шаг без текстового ответа.' } },
-          };
+          return failNode(tx, runtime.conversationId, task.id, 'Модель завершила шаг без текстового ответа.');
         if (wantsJson) {
           const checked = validateJsonOutput(output, schemaText);
           if (!checked.ok) {
@@ -703,6 +701,14 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
             );
           }
           output = checked.normalized;
+        }
+        if (yieldVal && !evaluateCondition(yieldOp, output, yieldVal)) {
+          return failNode(
+            tx,
+            runtime.conversationId,
+            task.id,
+            `Ответ AI-узла не прошёл проверку onYield (${yieldOp}: ${yieldVal}).`,
+          );
         }
         const usage = diffUsage(
           sumUsageDoc(await tx.doc(UsageDoc, childId)),
@@ -1021,6 +1027,10 @@ export const ThinkingNode = defineTask<NodeInput, NodePhase, NodeResult>({
   },
   abort: (task, runtime, ctx) =>
     runtime.commit(async (tx) => {
+      if (task.state.checkpoint.phase === 'agent' && task.state.checkpoint.sessionMode === 'shared') {
+        const guard = await tx.doc(GenerationGuardDoc, task.state.checkpoint.conversationId);
+        guard.active = false;
+      }
       const run = await tx.doc(RunDoc, runtime.conversationId);
       const step = run.steps.find((s) => s.id === String(task.id));
       if (step && step.status !== 'completed') {

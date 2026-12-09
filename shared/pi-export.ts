@@ -1,5 +1,5 @@
-import { extractAgentRequirements, isValidProviderId, parseDiagram } from './workflow';
-import type { AgentRequirements, Diagram, NodeConfig } from './workflow';
+import { extractAgentRequirements, isValidProviderId, parseDiagram, TOOL_EXECUTION_MODES } from './workflow';
+import type { AgentRequirements, Diagram, NodeConfig, ToolExecutionModeChoice } from './workflow';
 import type { CompactionStrategy, SessionState, ToolPolicy, ToolPolicyRule, ToolRuleEffect } from './session';
 
 export type HarnessSessionSpec = {
@@ -9,6 +9,8 @@ export type HarnessSessionSpec = {
   thinkingLevel: NodeConfig['thinkingLevel'];
   instructions: string;
   tools: string[];
+  toolExecutionMode?: ToolExecutionModeChoice;
+  maxTurns?: number;
   toolPolicy: ToolPolicy;
   toolRules: ToolPolicyRule[];
   compactionStrategy: CompactionStrategy;
@@ -61,6 +63,8 @@ export function buildHarnessBundle(input: {
         thinkingLevel: input.session.thinkingLevel,
         instructions: input.session.instructions,
         tools: [...input.session.tools],
+        ...(input.session.toolExecutionMode ? { toolExecutionMode: input.session.toolExecutionMode } : {}),
+        ...(input.session.maxTurns ? { maxTurns: input.session.maxTurns } : {}),
         toolPolicy: input.session.toolPolicy,
         toolRules: (input.session.toolRules ?? []).map((rule) => ({ ...rule })),
         compactionStrategy: input.session.compactionStrategy,
@@ -127,6 +131,18 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
     const toolRules = Array.isArray(s['toolRules'])
       ? s['toolRules'].map(sanitizeRule).filter((r): r is ToolPolicyRule => Boolean(r))
       : [];
+    const toolExecutionMode =
+      typeof s['toolExecutionMode'] === 'string' &&
+      TOOL_EXECUTION_MODES.includes(s['toolExecutionMode'] as ToolExecutionModeChoice)
+        ? (s['toolExecutionMode'] as ToolExecutionModeChoice)
+        : undefined;
+    const maxTurns =
+      typeof s['maxTurns'] === 'number' &&
+      Number.isInteger(s['maxTurns']) &&
+      s['maxTurns'] >= 0 &&
+      s['maxTurns'] <= 50
+        ? s['maxTurns']
+        : undefined;
     session = {
       title:
         typeof s['title'] === 'string' && s['title'].trim()
@@ -136,7 +152,9 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
       model,
       thinkingLevel,
       instructions: typeof s['instructions'] === 'string' ? s['instructions'].slice(0, 20000) : '',
-      tools: [...new Set(tools)].slice(0, 50),
+      tools: [...new Set(tools)].slice(0, 200),
+      ...(toolExecutionMode ? { toolExecutionMode } : {}),
+      ...(maxTurns ? { maxTurns } : {}),
       toolPolicy,
       toolRules: toolRules.slice(0, 50),
       compactionStrategy,

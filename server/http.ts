@@ -592,6 +592,15 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
       }
       if (
         parts[1] === 'sessions' &&
+        parts[3] === 'continue' &&
+        parts.length === 4 &&
+        request.method === 'POST'
+      ) {
+        await emptyPostBody(request);
+        return send(response, 202, await runtime.sessions.continueRun(parts[2]));
+      }
+      if (
+        parts[1] === 'sessions' &&
         parts[3] === 'abort' &&
         parts.length === 4 &&
         request.method === 'POST'

@@ -1,4 +1,4 @@
-import type { NodeConfig, StepUsage } from './workflow';
+import type { NodeConfig, StepUsage, ToolExecutionModeChoice } from './workflow';
 
 export type JsonScalar = string | number | boolean | null;
 export type SessionJson = JsonScalar | SessionJson[] | { [key: string]: SessionJson };
@@ -47,6 +47,8 @@ export type SessionState = {
   thinkingLevel: NodeConfig['thinkingLevel'];
   instructions: string;
   tools: string[];
+  toolExecutionMode?: ToolExecutionModeChoice;
+  maxTurns?: number;
   toolPolicy: ToolPolicy;
   toolRules?: ToolPolicyRule[];
   compactionStrategy: CompactionStrategy;
@@ -139,9 +141,17 @@ export type SessionActiveTool = {
   isError?: boolean;
 };
 
+export type SessionRunFailureView = {
+  reason: string;
+  detail?: string;
+  recoverable: boolean;
+};
+
 export type SessionEventSnapshot = {
   session: SessionState;
   busy: boolean;
+  turns?: number;
+  runFailure?: SessionRunFailureView | null;
   streamingText: string;
   activeTools: SessionActiveTool[];
   usage: StepUsage;

@@ -9,12 +9,15 @@ import {
   CompactionEntry,
   CompactionTask,
   configure,
+  ConversationBusy,
   DEFAULT_COMPACTION_POLICY,
   defineDoc,
   defineDocFamily,
   defineExtension,
   defineSignal,
+  GenerationTask,
   hook,
+  LiveDoc,
   ResetEntry,
   SystemEntry,
   ToolResultEntry,
@@ -63,8 +66,18 @@ import type {
   ToolRuleEffect,
 } from '../shared/session.js';
 import { evaluateToolPolicy } from '../shared/tool-policy.js';
-import { isValidProviderId } from '../shared/workflow.js';
-import type { NodeConfig, StepUsage, ToolExecutionModeChoice } from '../shared/workflow.js';
+import {
+  evaluateCondition,
+  isValidProviderId,
+  TOOL_EXECUTION_MODES,
+  validateJsonOutput,
+} from '../shared/workflow.js';
+import type {
+  ConditionOperator,
+  NodeConfig,
+  StepUsage,
+  ToolExecutionModeChoice,
+} from '../shared/workflow.js';
 import { ApiError } from './errors.js';
 
 const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
@@ -79,6 +92,55 @@ export type SessionCtxState = {
   compactionStrategy: CompactionStrategy;
   compactionWorkflowId: string;
 };
+
+export type GenerationGuardState = {
+  active: boolean;
+  responseFormat: 'text' | 'json';
+  outputSchema: string;
+  yieldCheckOperator: ConditionOperator;
+  yieldCheckValue: string;
+  maxRepairs: number;
+};
+
+export const YIELD_REPAIR_PREFIX = '[Проверка ответа Weltsicht]';
+
+export const GenerationGuardDoc = defineDoc<GenerationGuardState>({
+  kind: 'weltsicht.generation-guard',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({
+    active: false,
+    responseFormat: 'text',
+    outputSchema: '',
+    yieldCheckOperator: 'contains',
+    yieldCheckValue: '',
+    maxRepairs: 1,
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
+});
+
+export function evaluateGenerationGuard(text: string, guard: GenerationGuardState): string | null {
+  if (!text.trim()) {
+    return 'Модель завершила шаг без текстового ответа.';
+  }
+  const schemaText = guard.outputSchema?.trim() ?? '';
+  if (guard.responseFormat === 'json' || Boolean(schemaText)) {
+    const check = validateJsonOutput(text, schemaText);
+    if (!check.ok) {
+      return `Ответ нарушает требуемый JSON-формат (${check.error}). Верни ТОЛЬКО исправленный валидный JSON без комментариев.`;
+    }
+  }
+  const yieldValue = guard.yieldCheckValue?.trim() ?? '';
+  if (yieldValue) {
+    const ok = evaluateCondition(guard.yieldCheckOperator ?? 'contains', text, yieldValue);
+    if (!ok) {
+      return `Ответ не прошёл проверку условия (${guard.yieldCheckOperator}: ${yieldValue}). Исправь ответ с учётом этого требования.`;
+    }
+  }
+  return null;
+}
 
 export const SessionDoc = defineDocFamily<SessionState, string>({
   kind: 'weltsicht.session',
@@ -96,6 +158,8 @@ export const SessionDoc = defineDocFamily<SessionState, string>({
     thinkingLevel: 'off',
     instructions: '',
     tools: [],
+    toolExecutionMode: 'direct',
+    maxTurns: 0,
     toolPolicy: 'confirm',
     toolRules: [],
     compactionStrategy: 'default',
@@ -523,6 +587,39 @@ export function createHarnessHooksExtension(
           };
         },
       }),
+      hook(GenerationTask, {
+        onYield: async (answer, api, context) => {
+          const guard = await api.snapshot(GenerationGuardDoc, api.conversationId, context);
+          if (!guard?.active) return undefined;
+          const text = answer.content
+            .filter((part): part is TextContent => part.type === 'text' && typeof part.text === 'string')
+            .map((part) => part.text)
+            .join('\n');
+          const problem = evaluateGenerationGuard(text, guard);
+          if (!problem) return undefined;
+          const live = await api.snapshot(LiveDoc, api.conversationId, context);
+          const page = await api.entries(
+            {
+              ...(live?.run?.first !== undefined ? { minEntryId: live.run.first } : {}),
+              order: 'descending',
+            },
+            40,
+            undefined,
+            context,
+          );
+          const repairs = page.items.filter(
+            (entry) =>
+              UserEntry.is(entry) &&
+              entry.model?.[0] &&
+              messageText(entry.model[0]).startsWith(YIELD_REPAIR_PREFIX),
+          ).length;
+          if (repairs >= (guard.maxRepairs || 1)) return undefined;
+          return {
+            kind: 'continue',
+            continue: `${YIELD_REPAIR_PREFIX} ${problem}`,
+          };
+        },
+      }),
     ],
   });
 }
@@ -680,12 +777,21 @@ function snapshotFromView(session: SessionState, view: ConversationView | undefi
           .map((part) => part.text)
           .join('\n')
       : '';
-  const activeTools: SessionActiveTool[] = (live?.tools ?? []).map((slot) => ({
-    id: slot.callId,
-    name: slot.name,
-    status: slot.status,
-    output: slot.output ?? '',
-  }));
+  const activeTools: SessionActiveTool[] = [
+    ...(live?.tools ?? []).map((slot) => ({
+      id: slot.callId,
+      name: slot.name,
+      status: slot.status,
+      output: slot.output ?? '',
+    })),
+    ...(live?.nestedTools ?? []).map((slot) => ({
+      id: slot.callId,
+      name: `codemode → ${slot.name}`,
+      status: slot.status,
+      output: slot.output ?? slot.summary?.error ?? '',
+      ...(slot.summary?.isError ? { isError: true } : {}),
+    })),
+  ];
   const editedTargets = new Set<number>();
   for (const entry of view?.entries ?? []) {
     for (const edit of entry.edits ?? []) editedTargets.add(Number(edit.target));
@@ -693,9 +799,23 @@ function snapshotFromView(session: SessionState, view: ConversationView | undefi
   const entries = (view?.entries ?? []).map((entry) =>
     entryToView(entry, true, editedTargets.has(Number(entry.id))),
   );
+  const IGNORED_FAILURE_REASONS = new Set(['aborted', 'reset', 'nothing_to_answer']);
+  const RECOVERABLE_FAILURE_REASONS = new Set(['turn_limit', 'interrupted', 'model_error', 'restart_limit']);
+  const rawFailure =
+    !live?.run && live?.runFailure && !IGNORED_FAILURE_REASONS.has(live.runFailure.reason)
+      ? live.runFailure
+      : undefined;
   return {
     session: structuredClone(session),
     busy: Boolean(live?.run),
+    ...(live?.run ? { turns: live.run.turns } : {}),
+    runFailure: rawFailure
+      ? {
+          reason: rawFailure.reason,
+          ...(rawFailure.detail ? { detail: rawFailure.detail } : {}),
+          recoverable: RECOVERABLE_FAILURE_REASONS.has(rawFailure.reason),
+        }
+      : null,
     streamingText,
     activeTools,
     usage: sumConversationUsage(usageDoc),
@@ -872,13 +992,23 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     throw new ApiError(400, 'Некорректная глубина рассуждений.');
   };
 
-  const selectedToolRegistrations = (names: string[]) => {
-    const enabled = new Set(names);
-    return deps.registry
-      .snapshot()
-      .tools()
-      .filter((entry) => enabled.has(entry.tool.name))
-      .map((entry) => entry.tool);
+  const validateExecutionMode = (
+    value: unknown,
+    fallback: ToolExecutionModeChoice,
+  ): ToolExecutionModeChoice => {
+    if (value === undefined) return fallback;
+    if (typeof value === 'string' && TOOL_EXECUTION_MODES.includes(value as ToolExecutionModeChoice)) {
+      return value as ToolExecutionModeChoice;
+    }
+    throw new ApiError(400, 'Некорректный режим инструментов сессии.');
+  };
+
+  const validateMaxTurns = (value: unknown, fallback: number): number => {
+    if (value === undefined || value === null || value === '') return fallback;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 50) {
+      throw new ApiError(400, 'Лимит раундов инструментов (maxTurns) должен быть от 0 до 50.');
+    }
+    return value;
   };
 
   const get = async (id: string): Promise<SessionState> => {
@@ -924,6 +1054,8 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const instructions =
       typeof input['instructions'] === 'string' ? input['instructions'].slice(0, 20000) : '';
     const tools = validateTools(input['tools']);
+    const toolExecutionMode = validateExecutionMode(input['toolExecutionMode'], 'direct');
+    const maxTurns = validateMaxTurns(input['maxTurns'], 0);
     const toolPolicy = validatePolicy(input['toolPolicy'], 'confirm');
     const toolRules = validateToolRules(input['toolRules'], []);
     const compactionStrategy = validateStrategy(input['compactionStrategy'], 'default');
@@ -934,7 +1066,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const tooling = resolveConversationTooling(
       deps.registry.snapshot(),
       tools,
-      'direct',
+      toolExecutionMode,
       deps.codemodeExtension,
       deps.toolSearchExtension,
     );
@@ -947,6 +1079,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         tools: tooling.tools,
         modelTools: tooling.modelTools,
         extensions: tooling.extensions,
+        maxTurns: maxTurns > 0 ? maxTurns : null,
         ...(cwd ? { cwd } : {}),
       });
       const ctxDoc = await tx.doc(SessionCtxDoc, conversation.id);
@@ -968,6 +1101,8 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         thinkingLevel,
         instructions,
         tools,
+        toolExecutionMode,
+        maxTurns,
         toolPolicy,
         toolRules,
         compactionStrategy,
@@ -1024,6 +1159,9 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
           : current.instructions
         : current.instructions;
     const tools = patch['tools'] !== undefined ? validateTools(patch['tools']) : current.tools;
+    const prevMode = current.toolExecutionMode ?? 'direct';
+    const toolExecutionMode = validateExecutionMode(patch['toolExecutionMode'], prevMode);
+    const maxTurns = validateMaxTurns(patch['maxTurns'], current.maxTurns ?? 0);
     const toolPolicy = validatePolicy(patch['toolPolicy'], current.toolPolicy);
     const toolRules = validateToolRules(patch['toolRules'], current.toolRules ?? []);
     const compactionStrategy = validateStrategy(patch['compactionStrategy'], current.compactionStrategy);
@@ -1043,6 +1181,8 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         thinkingLevel,
         instructions,
         tools,
+        toolExecutionMode,
+        maxTurns,
         toolPolicy,
         toolRules,
         compactionStrategy,
@@ -1062,18 +1202,21 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const tooling = resolveConversationTooling(
       deps.registry.snapshot(),
       tools,
-      'direct',
+      toolExecutionMode,
       deps.codemodeExtension,
       deps.toolSearchExtension,
     );
+    const preserveLoadedSearchTools =
+      prevMode === 'tool_search' && toolExecutionMode === 'tool_search' && patch['tools'] === undefined;
     await conversation.configure(
       {
         model: { provider, modelId: model },
         thinkingLevel,
         instructions,
         tools: tooling.tools,
-        modelTools: tooling.modelTools,
+        ...(preserveLoadedSearchTools ? {} : { modelTools: tooling.modelTools }),
         extensions: tooling.extensions,
+        maxTurns: maxTurns > 0 ? maxTurns : null,
         cwd: cwd || null,
       },
       ctx,
@@ -1112,6 +1255,26 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       },
       ctx,
     );
+    await deps.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionDoc, id, id);
+      doc.updatedAt = Date.now();
+    }, ctx);
+    deps.harness.resume();
+    return { submissionId: String(submission.id), session: await get(id) };
+  };
+
+  const continueRun = async (id: string) => {
+    const session = await get(id);
+    const conversation = await requireConversation(session);
+    let submission;
+    try {
+      submission = await conversation.submit({ type: 'continue' }, ctx);
+    } catch (error) {
+      if (error instanceof ConversationBusy) {
+        throw new ApiError(409, 'Сессия уже выполняет запрос.');
+      }
+      throw error;
+    }
     await deps.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionDoc, id, id);
       doc.updatedAt = Date.now();
@@ -1622,6 +1785,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     update,
     remove,
     submitMessage,
+    continueRun,
     abort,
     reset,
     fork,
