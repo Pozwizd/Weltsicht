@@ -147,6 +147,10 @@ export class RunExecutionStore {
     }
   }
 
+  async refreshTools(): Promise<void> {
+    this.availableTools.set(await runtimeApi.tools().catch(() => []));
+  }
+
   async saveWorkflow(): Promise<SavedWorkflow | undefined> {
     this.docStore.finishConfigEdit();
     if (this.saveBusy()) return undefined;
@@ -163,6 +167,7 @@ export class RunExecutionStore {
       const saved = await runtimeApi.save(graph, this.docStore.revisions()[graph.id] ?? 0);
       this.docStore.markSaved(saved);
       this.library.update((all) => [saved, ...all.filter((item) => item.workflow.id !== graph.id)]);
+      void this.refreshTools();
       this.serverError.set('');
       return saved;
     } finally {
@@ -173,6 +178,7 @@ export class RunExecutionStore {
   async deleteWorkflow(id: string): Promise<void> {
     await runtimeApi.deleteWorkflow(id);
     this.library.update((all) => all.filter((item) => item.workflow.id !== id));
+    void this.refreshTools();
     this.docStore.markDeleted(id);
   }
 

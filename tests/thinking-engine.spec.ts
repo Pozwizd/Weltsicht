@@ -466,3 +466,40 @@ test('persists AI node Code Mode, maxTurns, and onYield settings plus Session mo
   await expect(page.getByLabel('Режим инструментов сессии')).toHaveValue('tool_search');
   await expect(page.getByLabel('Лимит раундов сессии')).toHaveValue('3');
 });
+
+test('loads specialized agent templates, registers saved graph as AGENT tool, and shows MCP publish snippet', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/');
+
+  // 1. Load specialized cyclic monitor template and verify stopPolicy + 0 validation issues
+  await page.getByRole('button', { name: 'Структуры', exact: true }).click();
+  await expect(page.locator('.template-card')).toHaveCount(9);
+  await page.getByRole('button', { name: /Циклический монитор со стоп-политикой/ }).click();
+  await expect(page.getByLabel('Макс. циклов агента')).toHaveValue('4');
+  await expect(page.getByLabel('Стоп-сигнал в ответе')).toHaveValue('STATUS: OK');
+  await page.getByRole('button', { name: 'Проверить граф', exact: true }).click();
+  await expect(page.getByLabel('Замечания к графу')).toHaveCount(0);
+
+  // 2. Save current graph -> another graph sees workflow__<id> with AGENT badge
+  const slug = `mon-${Date.now().toString(36)}`;
+  await page.locator('.save-graph').click();
+  await expect(page.locator('.save-graph')).toContainText('Сохранено');
+
+  // Publish and check MCP (/mcp) snippet tab
+  await page.getByLabel('Адрес API (slug)').fill(slug);
+  await page.getByRole('button', { name: 'Опубликовать API', exact: true }).click();
+  const publishPanel = page.locator('.publish-panel');
+  await expect(publishPanel.locator('.publish-snippet')).toContainText(`/api/published/${slug}/run`);
+  await publishPanel.getByRole('button', { name: 'MCP (/mcp)', exact: true }).click();
+  await expect(publishPanel.locator('.publish-snippet')).toContainText(`/api/published/${slug}/mcp`);
+  await expect(publishPanel.locator('.publish-snippet')).toContainText('"Authorization": "Bearer wl_');
+
+  // Switch to a clean starter graph + AI node -> verify saved graph appears with AGENT badge
+  await page.getByRole('button', { name: 'Новый граф', exact: true }).click();
+  await page.locator('.confirm-dialog').getByRole('button', { name: 'Открыть граф', exact: true }).click();
+  await page.getByRole('button', { name: 'Узлы мышления', exact: true }).click();
+  await page.getByRole('button', { name: 'Добавить: AI-узел', exact: true }).click();
+  await expect(page.locator('.node-tools')).toContainText('AGENT');
+});

@@ -96,7 +96,10 @@ export class FileCredentialStore implements CredentialStore {
       try {
         handle = await open(this.lockFile, 'wx', 0o600);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'EEXIST' && !(process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))) {
+          throw error;
+        }
         try {
           const previous = await readFile(this.lockFile, 'utf8');
           let stale = false;
@@ -114,7 +117,13 @@ export class FileCredentialStore implements CredentialStore {
           if (stale && (await readFile(this.lockFile, 'utf8')) === previous)
             await rm(this.lockFile, { force: true });
         } catch (failure) {
-          if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw failure;
+          const failCode = (failure as NodeJS.ErrnoException).code;
+          if (
+            failCode !== 'ENOENT' &&
+            !(process.platform === 'win32' && (failCode === 'EPERM' || failCode === 'EACCES'))
+          ) {
+            throw failure;
+          }
         }
         if (Date.now() >= deadline) throw new Error('Хранилище авторизации занято другим процессом.');
         await delay(30, undefined, { signal: options?.signal });

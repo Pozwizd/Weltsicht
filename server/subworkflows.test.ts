@@ -12,8 +12,11 @@ import {
   makeLink,
   makeNode,
   subworkflowToolName,
+  templateDiagram,
+  validateWorkflow,
   type AgentReadinessReport,
   type RunState,
+  type TemplateKind,
 } from '../shared/workflow.js';
 import { openRuntime } from './runtime.js';
 import { createApi } from './http.js';
@@ -410,3 +413,22 @@ test(
     }
   },
 );
+
+test('all 9 built-in workflow templates validate with zero issues', () => {
+  const kinds: TemplateKind[] = [
+    'verify_fix',
+    'webhook_triage',
+    'scheduled_monitor',
+    'codemode_research',
+    'perspectives',
+    'compaction',
+    'research',
+    'decision',
+    'starter',
+  ];
+  for (const kind of kinds) {
+    const wf = templateDiagram(kind);
+    const issues = validateWorkflow(wf);
+    assert.deepEqual(issues, [], `Template ${kind} has validation issues`);
+  }
+});

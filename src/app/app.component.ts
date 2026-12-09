@@ -18,6 +18,7 @@ import {
   CanvasLink,
   CanvasNode,
   COLORS,
+  collectTransitiveGraphs,
   CompactionStrategy,
   ConditionOperator,
   Diagram,
@@ -49,6 +50,7 @@ import {
   SavedWorkflow,
   SessionJson,
   StopOutcomeMode,
+  subworkflowToolName,
   TemplateKind,
   templateDiagram,
   ToolExecutionModeChoice,
@@ -217,7 +219,7 @@ export class AppComponent {
   readonly publishBusy = signal(false);
   readonly publishError = signal('');
   readonly publishedToken = signal<string | null>(null);
-  readonly publishSnippetMode = signal<'run' | 'stream'>('run');
+  readonly publishSnippetMode = signal<'run' | 'stream' | 'mcp'>('run');
   readonly publishTriggerOperator = signal<ConditionOperator>('contains');
   readonly publishTriggerValue = signal('');
   readonly publishInputTemplate = signal('');
@@ -237,10 +239,15 @@ export class AppComponent {
   );
   readonly agentReadiness = computed<AgentReadinessReport | null>(() => {
     if (!this.health() || !this.nodes().length) return null;
+    const lib = this.library();
     return evaluateAgentReadiness(this.diagram(), {
       providers: this.providers(),
       mcpServers: this.mcpServers(),
-      savedWorkflowIds: this.library().map((item) => item.workflow.id),
+      savedWorkflowIds: lib.map((item) => item.workflow.id),
+      extraGraphs: collectTransitiveGraphs(
+        this.diagram(),
+        (id) => lib.find((item) => item.workflow.id === id)?.workflow,
+      ),
     });
   });
   readonly hasAgentDependencies = computed(() => {
@@ -249,6 +256,7 @@ export class AppComponent {
     return (
       report.requirements.providers.length > 0 ||
       report.requirements.mcpServers.length > 0 ||
+      report.requirements.subworkflowIds.length > 0 ||
       report.missing.length > 0
     );
   });
@@ -260,8 +268,18 @@ export class AppComponent {
     if (!ep) return '';
     const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3001';
     const tokenHint = this.publishedToken() ?? (ep.requireAuth ? '<BEARER_TOKEN>' : '');
-    const authHeader = ep.requireAuth ? ` -H "Authorization: Bearer ${tokenHint}"` : '';
     const mode = this.publishSnippetMode();
+    if (mode === 'mcp') {
+      return JSON.stringify(
+        {
+          url: `${origin}/api/published/${ep.slug}/mcp`,
+          ...(ep.requireAuth ? { headers: { Authorization: `Bearer ${tokenHint}` } } : {}),
+        },
+        null,
+        2,
+      );
+    }
+    const authHeader = ep.requireAuth ? ` -H "Authorization: Bearer ${tokenHint}"` : '';
     const flag = mode === 'stream' ? '-N ' : '';
     return `curl ${flag}-X POST ${origin}/api/published/${ep.slug}/${mode} -H "Content-Type: application/json"${authHeader} -d '{"input":"Привет"}'`;
   });
@@ -314,6 +332,76 @@ export class AppComponent {
   readonly canvasMenu = signal<CanvasMenu | null>(null);
   readonly connectionPreview = signal<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   readonly shapes = NODE_TYPES;
+  readonly templates: readonly {
+    id: TemplateKind;
+    tag: string;
+    title: string;
+    subtitle: string;
+    art?: 'flow-art' | 'branch-art' | 'mindmap-art';
+  }[] = [
+    {
+      id: 'verify_fix',
+      tag: '5 узлов · цикл',
+      title: 'Код → Проверка → Правка (цикл)',
+      subtitle: 'Исполнитель и ревьюер повторяют правки до PASS или лимита итераций',
+    },
+    {
+      id: 'webhook_triage',
+      tag: '5 узлов · JSON + ветвление',
+      title: 'Webhook-триаж инцидентов',
+      subtitle: 'Строгий JSON-классификатор с проверкой onYield и веткой эскалации по json_path',
+    },
+    {
+      id: 'scheduled_monitor',
+      tag: '4 узла · цикл + стоп-политика',
+      title: 'Циклический монитор со стоп-политикой',
+      subtitle: 'Перепроверяет цель по циклу до STATUS: OK или достижения лимитов stopPolicy',
+    },
+    {
+      id: 'codemode_research',
+      tag: '3 узла · Code Mode',
+      title: 'Code Mode синтез по базе знаний',
+      subtitle: 'QuickJS-песочница объединяет knowledge_list/read и calculator с проверкой onYield',
+    },
+    {
+      id: 'perspectives',
+      tag: '5 узлов · без модели',
+      title: 'Две точки зрения → общий вывод',
+      subtitle: 'Возможности и риски собираются в один результат',
+    },
+    {
+      id: 'compaction',
+      tag: '5 узлов · без API-ключа',
+      title: 'Граф-компрессор контекста',
+      subtitle: 'Извлекает цели, решения и файлы из истории сессии в сжатое резюме',
+    },
+    {
+      id: 'research',
+      tag: '5 узлов · нужна модель',
+      title: 'Исследование → критика → синтез',
+      subtitle: 'Три роли и общий результат',
+      art: 'flow-art',
+    },
+    {
+      id: 'decision',
+      tag: '4 узла · без API-ключа',
+      title: 'Разбор по условию',
+      subtitle: 'Разные пути для разных задач',
+      art: 'branch-art',
+    },
+    {
+      id: 'starter',
+      tag: '3 узла · без API-ключа',
+      title: 'Первый граф',
+      subtitle: 'Задача, контекст и результат',
+      art: 'mindmap-art',
+    },
+  ];
+  readonly nodeSelectableTools = computed(() => {
+    const selfTool = subworkflowToolName(this.diagram().id);
+    const selected = new Set(this.selectedNode()?.config.tools ?? []);
+    return this.availableTools().filter((tool) => tool.name !== selfTool || selected.has(tool.name));
+  });
   readonly fragmentName = signal('');
   readonly fragmentBusy = signal(false);
   readonly fragmentFormOpen = signal(false);
@@ -1844,6 +1932,7 @@ export class AppComponent {
       const saved = await runtimeApi.restoreWorkflowRevision(id, targetRev, this.revision());
       this.docStore.openSaved(saved);
       this.runStore.library.update((all) => [saved, ...all.filter((item) => item.workflow.id !== id)]);
+      void this.runStore.refreshTools();
       this.resetSelection();
       this.selectedRevision.set(null);
       await this.loadRevisions(id);
@@ -1853,6 +1942,10 @@ export class AppComponent {
     } finally {
       this.restoreBusy.set(false);
     }
+  }
+
+  isSubworkflowSaved(workflowId: string): boolean {
+    return this.library().some((item) => item.workflow.id === workflowId);
   }
 
   async loadPublished(): Promise<void> {

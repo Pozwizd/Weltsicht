@@ -101,7 +101,16 @@ export type Diagram = {
   links: CanvasLink[];
   stopPolicy?: WorkflowStopPolicy;
 };
-export type TemplateKind = 'research' | 'decision' | 'starter' | 'perspectives' | 'compaction' | 'verify_fix';
+export type TemplateKind =
+  | 'research'
+  | 'decision'
+  | 'starter'
+  | 'perspectives'
+  | 'compaction'
+  | 'verify_fix'
+  | 'webhook_triage'
+  | 'scheduled_monitor'
+  | 'codemode_research';
 export type RunStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted';
 export type StepStatus = 'running' | 'waiting' | 'completed' | 'failed' | 'aborted' | 'skipped';
 export type Artifact = {
@@ -636,6 +645,85 @@ export function templateDiagram(type: TemplateKind): Diagram {
       makeLink(cond.id, out.id, 'true'),
       { ...makeLink(cond.id, impl.id, 'false'), loop: true, dashed: true, label: 'Нет · повтор' },
     ];
+  } else if (type === 'webhook_triage') {
+    workflow.title = 'Webhook-триаж инцидентов';
+    const evt = makeNode('input', 80, 240, 'Событие webhook');
+    const clf = makeNode('agent', 390, 240, 'Классификатор инцидента');
+    clf.config.responseFormat = 'json';
+    clf.config.outputSchema =
+      '{"type":"object","required":["severity","summary","action"],"properties":{"severity":{"type":"string","enum":["critical","warning","info"]},"summary":{"type":"string"},"action":{"type":"string"}}}';
+    clf.config.yieldCheckOperator = 'json_path';
+    clf.config.yieldCheckValue = 'summary';
+    clf.config.maxTurns = 4;
+    clf.config.instructions =
+      'Оцени входящее webhook-событие. Верни JSON {"severity":"critical|warning|info","summary":"...","action":"..."}.';
+    clf.config.prompt = 'Событие: {{input}}';
+    const gate = makeNode('condition', 710, 240, 'Критичный инцидент?');
+    gate.config.source = 'previous';
+    gate.config.operator = 'json_path';
+    gate.config.value = 'severity=critical';
+    const escalate = makeNode('output', 1050, 110, 'Экстренная эскалация');
+    escalate.color = 'rose';
+    escalate.config.text = 'КРИТИЧНЫЙ ИНЦИДЕНТ:\n{{previous}}';
+    const normal = makeNode('output', 1050, 360, 'Штатный журнал');
+    normal.config.text = 'Штатная обработка:\n{{previous}}';
+    workflow.nodes = [evt, clf, gate, escalate, normal];
+    workflow.links = [
+      makeLink(evt.id, clf.id),
+      makeLink(clf.id, gate.id),
+      makeLink(gate.id, escalate.id, 'true'),
+      makeLink(gate.id, normal.id, 'false'),
+    ];
+  } else if (type === 'scheduled_monitor') {
+    workflow.title = 'Циклический монитор со стоп-политикой';
+    workflow.stopPolicy = normalizeStopPolicy({
+      maxLoops: 4,
+      maxTokens: 30000,
+      maxDurationSeconds: 180,
+      maxToolErrors: 3,
+      goalOperator: 'contains',
+      goalValue: 'STATUS: OK',
+      onLimit: 'completed',
+    });
+    const goal = makeNode('input', 80, 240, 'Цель мониторинга');
+    const checker = makeNode('agent', 390, 240, 'Агент проверки');
+    checker.config.sessionMode = 'shared';
+    checker.config.maxTurns = 5;
+    checker.config.tools = ['fetch_url'];
+    checker.config.instructions =
+      'Проверь указанный ресурс или сервис. Если всё в порядке, верни "STATUS: OK" и краткую сводку. Если есть проблема, укажи "STATUS: RETRY" и детали.';
+    checker.config.prompt = 'Цель: {{input}}\n\nПредыдущая проверка:\n{{previous}}';
+    const cond = makeNode('condition', 710, 240, 'Статус в норме?');
+    cond.config.source = 'previous';
+    cond.config.operator = 'contains';
+    cond.config.value = 'STATUS: OK';
+    cond.config.maxIterations = 3;
+    const out = makeNode('output', 1050, 140, 'Отчёт монитора');
+    out.config.text = '{{previous}}';
+    workflow.nodes = [goal, checker, cond, out];
+    workflow.links = [
+      makeLink(goal.id, checker.id),
+      makeLink(checker.id, cond.id),
+      makeLink(cond.id, out.id, 'true'),
+      { ...makeLink(cond.id, checker.id, 'false'), loop: true, dashed: true, label: 'Нет · повтор' },
+    ];
+  } else if (type === 'codemode_research') {
+    workflow.title = 'Code Mode синтез по базе знаний';
+    const req = makeNode('input', 80, 240, 'Исследовательский запрос');
+    const analyst = makeNode('agent', 400, 240, 'Code Mode Аналитик');
+    analyst.color = 'blue';
+    analyst.config.toolExecutionMode = 'codemode';
+    analyst.config.maxTurns = 4;
+    analyst.config.tools = ['knowledge_list', 'knowledge_read', 'calculator'];
+    analyst.config.yieldCheckOperator = 'contains';
+    analyst.config.yieldCheckValue = 'Вывод:';
+    analyst.config.instructions =
+      'Используй Code Mode (`await tools.knowledge_list()`, `knowledge_read()`, `calculator()`), чтобы за один-два шага собрать факты и сформулировать ответ, начинающийся или содержащий секцию "Вывод:".';
+    analyst.config.prompt = 'Запрос: {{input}}';
+    const out = makeNode('output', 740, 240, 'Синтезированный отчёт');
+    out.config.text = '{{previous}}';
+    workflow.nodes = [req, analyst, out];
+    workflow.links = [makeLink(req.id, analyst.id), makeLink(analyst.id, out.id)];
   } else {
     workflow.title = 'Разбор по условию';
     workflow.nodes = [

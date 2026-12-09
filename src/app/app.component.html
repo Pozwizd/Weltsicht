@@ -191,35 +191,23 @@
           </div>
           <p class="library-hint">Добавляйте узлы и связывайте их выходы со следующим шагом.</p>
         } @else if (tab() === 'templates') {
-          <div class="section-label">ГОТОВЫЕ СТРУКТУРЫ<span>06</span></div>
-          <button class="template-card" (click)="requestDiagram('verify_fix')">
-            <span class="template-tag">5 узлов · цикл</span><strong>Код → Проверка → Правка (цикл)</strong
-            ><small>Исполнитель и ревьюер повторяют правки до PASS или лимита итераций</small>
-          </button>
-          <button class="template-card" (click)="requestDiagram('perspectives')">
-            <span class="template-tag">5 узлов · без модели</span
-            ><strong>Две точки зрения → общий вывод</strong
-            ><small>Возможности и риски собираются в один результат</small>
-          </button>
-          <button class="template-card" (click)="requestDiagram('compaction')">
-            <span class="template-tag">5 узлов · без API-ключа</span><strong>Граф-компрессор контекста</strong
-            ><small>Извлекает цели, решения и файлы из истории сессии в сжатое резюме</small>
-          </button>
-          <button class="template-card" (click)="requestDiagram('research')">
-            <span class="template-art flow-art"><i></i><b></b><i></i><b></b><i></i></span
-            ><strong>Исследование → критика → синтез</strong><small>Три роли и общий результат</small
-            ><span class="template-tag">5 узлов · нужна модель</span>
-          </button>
-          <button class="template-card" (click)="requestDiagram('decision')">
-            <span class="template-art branch-art"><i></i><b></b><i></i><b></b><i></i></span
-            ><strong>Разбор по условию</strong><small>Разные пути для разных задач</small
-            ><span class="template-tag">4 узла · без API-ключа</span>
-          </button>
-          <button class="template-card" (click)="requestDiagram('starter')">
-            <span class="template-art mindmap-art"><i></i><b></b><i></i><b></b><i></i></span
-            ><strong>Первый граф</strong><small>Задача, контекст и результат</small
-            ><span class="template-tag">3 узла · без API-ключа</span>
-          </button>
+          <div class="section-label">
+            ГОТОВЫЕ СТРУКТУРЫ<span>{{ templates.length.toString().padStart(2, '0') }}</span>
+          </div>
+          @for (tpl of templates; track tpl.id) {
+            <button class="template-card" (click)="requestDiagram(tpl.id)">
+              @if (tpl.art) {
+                <span class="template-art" [class]="tpl.art"><i></i><b></b><i></i><b></b><i></i></span
+                ><strong>{{ tpl.title }}</strong
+                ><small>{{ tpl.subtitle }}</small
+                ><span class="template-tag">{{ tpl.tag }}</span>
+              } @else {
+                <span class="template-tag">{{ tpl.tag }}</span
+                ><strong>{{ tpl.title }}</strong
+                ><small>{{ tpl.subtitle }}</small>
+              }
+            </button>
+          }
         } @else if (tab() === 'graphs') {
           <div class="section-label">
             СОХРАНЕНО В SQLITE<span>{{ library().length }}</span>
@@ -1359,10 +1347,10 @@
               }
             </div>
             @if (node.type === 'agent') {
-              @if (availableTools().length) {
+              @if (nodeSelectableTools().length) {
                 <div class="node-tools">
                   <span class="field-caption">Инструменты узла</span>
-                  @for (tool of availableTools(); track tool.name) {
+                  @for (tool of nodeSelectableTools(); track tool.name) {
                     <label class="tool-option">
                       <input
                         type="checkbox"
@@ -1374,6 +1362,8 @@
                           >{{ tool.name }}
                           @if (tool.source === 'mcp') {
                             <span class="tool-badge">MCP</span>
+                          } @else if (tool.source === 'workflow') {
+                            <span class="tool-badge">AGENT</span>
                           } @else if (tool.source === 'extension') {
                             <span class="tool-badge">EXT</span>
                           } @else if (tool.source === 'coding') {
@@ -1576,8 +1566,18 @@
                   }
                 </div>
               }
+              @for (wfId of readiness.requirements.subworkflowIds; track wfId) {
+                <div class="readiness-row">
+                  <span>Подграф: {{ wfId }}</span>
+                  @if (isSubworkflowSaved(wfId)) {
+                    <span class="readiness-ok">✓</span>
+                  } @else {
+                    <span class="schedule-error">не сохранён</span>
+                  }
+                </div>
+              }
               @for (issue of readiness.missing; track issue.kind + ':' + issue.targetId) {
-                @if (issue.kind === 'compaction_workflow') {
+                @if (issue.kind === 'compaction_workflow' || issue.kind === 'subworkflow') {
                   <div class="readiness-row">
                     <span class="schedule-error">{{ issue.message }}</span>
                   </div>
@@ -1891,6 +1891,14 @@
                     (click)="publishSnippetMode.set('stream')"
                   >
                     SSE (/stream)
+                  </button>
+                  <button
+                    type="button"
+                    class="show-skipped"
+                    [class.active]="publishSnippetMode() === 'mcp'"
+                    (click)="publishSnippetMode.set('mcp')"
+                  >
+                    MCP (/mcp)
                   </button>
                   <a class="show-skipped" href="/api/published/openapi.json" target="_blank" rel="noopener"
                     >OpenAPI 3.1</a
