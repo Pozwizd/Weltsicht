@@ -91,7 +91,6 @@ import { createExtensionLoader } from './extensions.js';
 import {
   buildCompactionSummary,
   type CompactionWorkflowRunner,
-  createApprovalGate,
   createCodingExtension,
   createHarnessHooksExtension,
   createSessionManager,
@@ -1130,7 +1129,6 @@ export async function openRuntime(
   const providerAuth = new ProviderAuthManager(models, credentials, deviceId, auth);
   const knowledge = createKnowledgeStore(`${database}.knowledge`);
   const builtinTools = createBuiltinTools(knowledge, options);
-  const approvalGate = createApprovalGate();
   const harnessRef: { current?: Harness } = {};
   const compactionRunnerRef: { current?: CompactionWorkflowRunner } = {};
   const registry = createRegistry();
@@ -1142,7 +1140,7 @@ export async function openRuntime(
     }),
   );
   registry.install(createCodingExtension());
-  registry.install(createHarnessHooksExtension(harnessRef, approvalGate, compactionRunnerRef));
+  registry.install(createHarnessHooksExtension(harnessRef, compactionRunnerRef));
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
     {
@@ -1475,7 +1473,6 @@ export async function openRuntime(
     models,
     registry,
     workspaceDoc: WorkspaceDoc,
-    approvalGate,
     runCompactionWorkflow,
     ...(options?.compaction ? { compactionSettings: options.compaction } : {}),
     context,
@@ -3022,7 +3019,6 @@ export async function openRuntime(
     close: async () => {
       closed = true;
       if (scheduleTimer) clearInterval(scheduleTimer);
-      approvalGate.rejectAll('Сервер исполнения завершает работу.');
       await providerAuth.close();
       await harness.close(context);
     },

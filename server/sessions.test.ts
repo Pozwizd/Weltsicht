@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import type { SessionBranchComparison, SessionContextView, SessionState } from '../shared/session.js';
@@ -765,6 +766,75 @@ test(
       assert.ok(cmp.divergedRight.some((entry) => entry.role === 'toolResult' && Boolean(entry.toolCallId)));
     } finally {
       await api.close();
+    }
+  },
+);
+
+test(
+  'beforeTool durable signal gate survives SQLite close/reopen and resumes tool execution with edited arguments',
+  { timeout: 15000 },
+  async (t) => {
+    const { cwd, database } = await tempEnv(t);
+    const faux1 = fauxProvider({
+      provider: 'openai',
+      models: [{ id: 'gpt-6-sol' }],
+      tokensPerSecond: 100000,
+    });
+    faux1.setResponses([
+      () =>
+        fauxAssistantMessage([fauxToolCall('write', { path: 'note.txt', content: 'draft' })], {
+          stopReason: 'toolUse',
+        }),
+    ]);
+    const runtime1 = await openRuntime(database, await createTestModels(database, faux1.provider));
+    let sessionId = '';
+    let approvalId = '';
+    let taskId = 0;
+    try {
+      const session = await runtime1.sessions.create({
+        title: 'Переживёт рестарт',
+        cwd,
+        tools: ['write'],
+        toolPolicy: 'confirm',
+      });
+      sessionId = session.id;
+      await runtime1.sessions.submitMessage(sessionId, { content: 'Запиши note.txt' });
+      const parked = await waitFor(
+        () => runtime1.sessions.get(sessionId),
+        (s) => s.pendingTool?.toolName === 'write',
+      );
+      approvalId = parked.pendingTool!.id;
+      taskId = parked.pendingTool!.taskId!;
+      assert.ok(taskId > 0);
+    } finally {
+      await runtime1.close();
+    }
+
+    const faux2 = fauxProvider({
+      provider: 'openai',
+      models: [{ id: 'gpt-6-sol' }],
+      tokensPerSecond: 100000,
+    });
+    faux2.setResponses([() => fauxAssistantMessage('Готово после рестарта')]);
+    const runtime2 = await openRuntime(database, await createTestModels(database, faux2.provider));
+    try {
+      const restored = await runtime2.sessions.get(sessionId);
+      assert.equal(restored.pendingTool?.id, approvalId);
+      assert.equal(restored.pendingTool?.taskId, taskId);
+
+      await runtime2.sessions.decideTool(sessionId, {
+        approvalId,
+        decision: 'allow',
+        args: { path: 'note.txt', content: 'edited-after-reopen' },
+      });
+      await runtime2.harness.waitForIdle(BACKGROUND_CONTEXT);
+
+      assert.equal(await readFile(resolve(cwd, 'note.txt'), 'utf8'), 'edited-after-reopen');
+      const ctx = await runtime2.sessions.context(sessionId);
+      assert.ok(ctx.entries.some((entry) => entry.text.includes('Готово после рестарта')));
+      assert.equal((await runtime2.sessions.get(sessionId)).pendingTool, null);
+    } finally {
+      await runtime2.close();
     }
   },
 );

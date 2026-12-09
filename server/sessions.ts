@@ -1,6 +1,6 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { awaitWithContext, BACKGROUND_CONTEXT, withoutAbortSignal } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { Message, TextContent } from '@earendil-works/pi-ai';
 import type { Models } from '@earendil-works/pi-ai/models';
@@ -13,6 +13,7 @@ import {
   defineDoc,
   defineDocFamily,
   defineExtension,
+  defineSignal,
   hook,
   ResetEntry,
   SystemEntry,
@@ -21,6 +22,7 @@ import {
   UsageDoc,
   UserEntry,
 } from '@earendil-works/pi-durable';
+import { map, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
 import type {
   CompactionPolicy,
   CompactionSettings,
@@ -127,37 +129,15 @@ export type ToolDecisionPayload = {
   reason?: string;
 };
 
-export type ApprovalGate = {
-  wait(approvalId: string): Promise<ToolDecisionPayload>;
-  resolve(approvalId: string, payload: ToolDecisionPayload): boolean;
-  rejectAll(reason: string): void;
-};
-
-export function createApprovalGate(): ApprovalGate {
-  const waiters = new Map<
-    string,
-    { resolve: (value: ToolDecisionPayload) => void; reject: (error: Error) => void }
-  >();
-  return {
-    wait: (approvalId) =>
-      new Promise<ToolDecisionPayload>((resolvePromise, rejectPromise) => {
-        waiters.set(approvalId, { resolve: resolvePromise, reject: rejectPromise });
-      }),
-    resolve: (approvalId, payload) => {
-      const waiter = waiters.get(approvalId);
-      if (!waiter) return false;
-      waiters.delete(approvalId);
-      waiter.resolve(payload);
-      return true;
-    },
-    rejectAll: (reason) => {
-      for (const [id, waiter] of waiters) {
-        waiters.delete(id);
-        waiter.reject(new Error(reason));
-      }
-    },
-  };
-}
+export const ToolApprovalSignal = defineSignal({
+  name: 'weltsicht.tool-approval',
+  version: 1,
+  schema: obj({
+    decision: oneOf(['allow', 'allow_session', 'deny'] as const),
+    args: opt(map(unknown())),
+    reason: opt(str()),
+  }),
+});
 
 function isRelativeEscape(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
@@ -403,7 +383,6 @@ async function buildToolApprovalPreview(
 
 export function createHarnessHooksExtension(
   harnessRef: { current?: Harness },
-  gate: ApprovalGate,
   compactionRunnerRef?: { current?: CompactionWorkflowRunner },
 ) {
   return defineExtension({
@@ -428,6 +407,25 @@ export function createHarnessHooksExtension(
             target = relative(root, resolvedPath).replace(/\\/g, '/');
           } else if (call.name === 'bash' || call.name === 'powershell') {
             target = typeof call.arguments['command'] === 'string' ? call.arguments['command'] : '';
+          }
+
+          const signalKey = `approval:${call.id}`;
+          const settled = await api.readSignal(ToolApprovalSignal, signalKey, context);
+          if (settled?.kind === 'value') {
+            const payload = settled.value;
+            if (payload.decision === 'deny') {
+              return { block: payload.reason?.trim() || 'Вызов инструмента отклонён пользователем.' };
+            }
+            if (payload.args) {
+              if (PATH_TOOLS.has(call.name)) {
+                const editedPath = payload.args['path'];
+                if (typeof editedPath !== 'string' || !(await assertInsideCwd(ctxDoc.cwd, editedPath))) {
+                  return { block: `Изменённый путь выходит за пределы рабочего каталога (${ctxDoc.cwd}).` };
+                }
+              }
+              return { arguments: payload.args as JsonObject };
+            }
+            return undefined;
           }
 
           const sessionDoc = ctxDoc.sessionId
@@ -463,14 +461,20 @@ export function createHarnessHooksExtension(
             resolvedPath,
             target,
           );
-          const approvalId = crypto.randomUUID();
+          const existingPending =
+            sessionDoc.pendingTool?.callId === call.id &&
+            sessionDoc.pendingTool?.taskId === Number(api.taskId)
+              ? sessionDoc.pendingTool
+              : undefined;
+          const approvalId = existingPending?.id ?? crypto.randomUUID();
           const pending: PendingToolApproval = {
             id: approvalId,
             callId: call.id,
+            taskId: Number(api.taskId),
             toolName: call.name,
-            args: structuredClone(call.arguments) as Record<string, SessionJson>,
+            args: JSON.parse(JSON.stringify(call.arguments)) as Record<string, SessionJson>,
             ...(preview ? { preview } : {}),
-            createdAt: Date.now(),
+            createdAt: existingPending?.createdAt ?? api.now(),
           };
           await harness.commit(async (tx) => {
             const doc = await tx.doc(SessionDoc, ctxDoc.sessionId, ctxDoc.sessionId);
@@ -478,34 +482,11 @@ export function createHarnessHooksExtension(
             doc.updatedAt = Date.now();
           }, context);
 
-          try {
-            const payload = await awaitWithContext(gate.wait(approvalId), context);
-            if (payload.decision === 'deny') {
-              return { block: payload.reason?.trim() || 'Вызов инструмента отклонён пользователем.' };
-            }
-            if (payload.args) {
-              if (PATH_TOOLS.has(call.name)) {
-                const editedPath = payload.args['path'];
-                if (typeof editedPath !== 'string' || !(await assertInsideCwd(ctxDoc.cwd, editedPath))) {
-                  return { block: `Изменённый путь выходит за пределы рабочего каталога (${ctxDoc.cwd}).` };
-                }
-              }
-              return { arguments: payload.args as JsonObject };
-            }
-            return undefined;
-          } catch {
-            return { block: 'Выполнение инструмента отменено.' };
-          } finally {
-            await harness
-              .commit(async (tx) => {
-                const doc = await tx.doc(SessionDoc, ctxDoc.sessionId, ctxDoc.sessionId);
-                if (doc.pendingTool?.id === approvalId) {
-                  doc.pendingTool = null;
-                  doc.updatedAt = Date.now();
-                }
-              }, withoutAbortSignal(context))
-              .catch(() => undefined);
-          }
+          return {
+            sleep: {
+              signals: [ToolApprovalSignal.key(signalKey)],
+            },
+          };
         },
       }),
       hook(CompactionTask, {
@@ -726,7 +707,6 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
   models: Models;
   registry: Registry;
   workspaceDoc: SessionDocToken<TWorkspace>;
-  approvalGate: ApprovalGate;
   runCompactionWorkflow: CompactionWorkflowRunner;
   compactionSettings?: CompactionSettings;
   context?: Context;
@@ -1025,12 +1005,6 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
   const remove = async (id: string): Promise<void> => {
     const session = await get(id);
     const conversation = await deps.harness.conversation(session.conversationId as ConversationId, ctx);
-    if (session.pendingTool) {
-      deps.approvalGate.resolve(session.pendingTool.id, {
-        decision: 'deny',
-        reason: 'Сессия удалена.',
-      });
-    }
     if (conversation) await conversation.abort(ctx).catch(() => undefined);
     await deps.harness.commit(async (tx) => {
       const workspace = await tx.doc(deps.workspaceDoc);
@@ -1069,12 +1043,6 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
 
   const abort = async (id: string): Promise<SessionState> => {
     const session = await get(id);
-    if (session.pendingTool) {
-      deps.approvalGate.resolve(session.pendingTool.id, {
-        decision: 'deny',
-        reason: 'Выполнение сессии остановлено.',
-      });
-    }
     const conversation = await requireConversation(session);
     await conversation.abort(ctx);
     await deps.harness.commit(async (tx) => {
@@ -1373,7 +1341,8 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     },
   ): Promise<SessionState> => {
     const session = await get(id);
-    if (!session.pendingTool || session.pendingTool.id !== input.approvalId)
+    const pending = session.pendingTool;
+    if (!pending || pending.id !== input.approvalId)
       throw new ApiError(409, 'Запрос подтверждения инструмента уже закрыт или устарел.');
     if (!['allow', 'allow_session', 'deny'].includes(input.decision))
       throw new ApiError(400, 'Некорректное решение по инструменту.');
@@ -1395,11 +1364,19 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       }, ctx);
     }
 
-    deps.approvalGate.resolve(input.approvalId, {
-      decision: input.decision,
-      ...(input.args ? { args: input.args } : {}),
-      ...(input.reason ? { reason: input.reason } : {}),
-    });
+    if (pending.taskId !== undefined) {
+      await deps.harness.signal(
+        pending.taskId as TaskId,
+        ToolApprovalSignal,
+        `approval:${pending.callId}`,
+        {
+          decision: input.decision,
+          ...(input.args ? { args: input.args } : {}),
+          ...(input.reason ? { reason: input.reason } : {}),
+        },
+        ctx,
+      );
+    }
     return get(id);
   };
 

@@ -29,6 +29,7 @@ export type CompactionStrategy = 'default' | 'prune_tools' | 'structured_memory'
 export type PendingToolApproval = {
   id: string;
   callId: string;
+  taskId?: number;
   toolName: string;
   args: Record<string, SessionJson>;
   preview?: ToolApprovalPreview;
