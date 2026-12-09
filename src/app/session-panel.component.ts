@@ -5,6 +5,7 @@ import type {
   SessionEventSnapshot,
   SessionJson,
   SessionState,
+  ToolExecutionModeChoice,
   ToolPolicy,
   ToolPolicyRule,
   ToolRuleEffect,
@@ -69,6 +70,31 @@ import type {
           </label>
           <div class="session-create-row">
             <label>
+              Режим инструментов
+              <select
+                aria-label="Режим инструментов при создании"
+                [value]="newExecutionMode()"
+                (change)="newExecutionMode.set(executionModeValue($event))"
+              >
+                <option value="direct">Прямой вызов</option>
+                <option value="codemode">Code Mode (QuickJS)</option>
+                <option value="tool_search">Поиск (tool_search)</option>
+              </select>
+            </label>
+            <label>
+              Лимит раундов (0 — без лимита)
+              <input
+                type="number"
+                aria-label="Лимит раундов при создании"
+                min="0"
+                max="50"
+                [value]="newMaxTurns()"
+                (input)="newMaxTurns.set(maxTurnsValue($event))"
+              />
+            </label>
+          </div>
+          <div class="session-create-row">
+            <label>
               Политика инструментов
               <select
                 aria-label="Политика инструментов при создании"
@@ -126,6 +152,33 @@ import type {
             </span>
           </div>
 
+          <div class="session-settings-grid">
+            <label>
+              <span>Режим вызова</span>
+              <select
+                aria-label="Режим инструментов сессии"
+                [value]="session.toolExecutionMode ?? 'direct'"
+                [disabled]="busy()"
+                (change)="updateSession.emit({ toolExecutionMode: executionModeValue($event) })"
+              >
+                <option value="direct">Прямой вызов</option>
+                <option value="codemode">Code Mode (QuickJS)</option>
+                <option value="tool_search">Поиск (tool_search)</option>
+              </select>
+            </label>
+            <label>
+              <span>Макс. раундов</span>
+              <input
+                type="number"
+                aria-label="Лимит раундов сессии"
+                min="0"
+                max="50"
+                [value]="session.maxTurns ?? 0"
+                [disabled]="busy()"
+                (change)="updateSession.emit({ maxTurns: maxTurnsValue($event) })"
+              />
+            </label>
+          </div>
           <div class="session-settings-grid">
             <label>
               <span>Инструменты</span>
@@ -435,6 +488,9 @@ import type {
         @if (snapshot()?.streamingText || snapshot()?.activeTools?.length) {
           <section class="session-live-box" aria-label="Текущий вывод сессии">
             <span class="eyebrow">ПОТОК СЕССИИ</span>
+            @if (snapshot()?.turns) {
+              <small> · Раунд инструментов: #{{ snapshot()!.turns }}</small>
+            }
             @if (snapshot()?.activeTools?.length) {
               <div class="session-active-tools">
                 @for (t of snapshot()!.activeTools; track t.id) {
@@ -477,6 +533,22 @@ import type {
             }
           </div>
         </details>
+
+        @if (!snapshot()?.busy && snapshot()?.runFailure; as failure) {
+          <section class="run-error" role="alert" aria-label="Сбой выполнения сессии">
+            <strong>{{ runFailureLabel(failure.reason) }}</strong>
+            @if (failure.detail) {
+              <div>{{ failure.detail }}</div>
+            }
+            @if (failure.recoverable) {
+              <div style="margin-top: 8px">
+                <button type="button" class="button primary" [disabled]="busy()" (click)="continueRun.emit()">
+                  Продолжить генерацию
+                </button>
+              </div>
+            }
+          </section>
+        }
 
         <form class="session-steer-form" (submit)="$event.preventDefault(); sendSteer('steer')">
           <textarea
@@ -547,6 +619,8 @@ export class SessionPanelComponent {
   readonly createSession = output<{
     title?: string;
     cwd?: string;
+    toolExecutionMode?: ToolExecutionModeChoice;
+    maxTurns?: number;
     toolPolicy?: ToolPolicy;
     compactionStrategy?: CompactionStrategy;
     compactionWorkflowId?: string;
@@ -554,6 +628,8 @@ export class SessionPanelComponent {
   }>();
   readonly updateSession = output<
     Partial<{
+      toolExecutionMode: ToolExecutionModeChoice;
+      maxTurns: number;
       toolPolicy: ToolPolicy;
       toolRules: ToolPolicyRule[];
       compactionStrategy: CompactionStrategy;
@@ -562,6 +638,7 @@ export class SessionPanelComponent {
   >();
   readonly deleteSession = output<string>();
   readonly steer = output<{ content: string; mode: 'steer' | 'followUp' }>();
+  readonly continueRun = output<void>();
   readonly abort = output<void>();
   readonly reset = output<string>();
   readonly compact = output<{
@@ -582,6 +659,8 @@ export class SessionPanelComponent {
   readonly createOpen = signal(false);
   readonly newTitle = signal('');
   readonly newCwd = signal('');
+  readonly newExecutionMode = signal<ToolExecutionModeChoice>('direct');
+  readonly newMaxTurns = signal(0);
   readonly newToolPolicy = signal<ToolPolicy>('confirm');
   readonly newStrategy = signal<CompactionStrategy>('default');
   readonly newCompactionWorkflowId = signal('');
@@ -626,6 +705,8 @@ export class SessionPanelComponent {
     this.createSession.emit({
       ...(title ? { title } : {}),
       ...(cwd ? { cwd } : {}),
+      toolExecutionMode: this.newExecutionMode(),
+      ...(this.newMaxTurns() > 0 ? { maxTurns: this.newMaxTurns() } : {}),
       toolPolicy: this.newToolPolicy(),
       compactionStrategy: strategy,
       ...(compactionWorkflowId ? { compactionWorkflowId } : {}),
@@ -633,6 +714,8 @@ export class SessionPanelComponent {
     });
     this.newTitle.set('');
     this.newCwd.set('');
+    this.newExecutionMode.set('direct');
+    this.newMaxTurns.set(0);
     this.newCompactionWorkflowId.set('');
     this.createOpen.set(false);
   }
@@ -708,6 +791,27 @@ export class SessionPanelComponent {
 
   policyValue(event: Event): ToolPolicy {
     return (event.target as HTMLSelectElement).value === 'auto' ? 'auto' : 'confirm';
+  }
+
+  executionModeValue(event: Event): ToolExecutionModeChoice {
+    const val = (event.target as HTMLSelectElement).value;
+    if (val === 'codemode' || val === 'tool_search') return val;
+    return 'direct';
+  }
+
+  maxTurnsValue(event: Event): number {
+    const raw = Number((event.target as HTMLInputElement).value);
+    if (!Number.isFinite(raw)) return 0;
+    return Math.max(0, Math.min(50, Math.round(raw)));
+  }
+
+  runFailureLabel(reason: string): string {
+    if (reason === 'turn_limit') return 'Достигнут лимит раундов инструментов (maxTurns)';
+    if (reason === 'interrupted') return 'Генерация была прервана';
+    if (reason === 'model_error') return 'Ошибка запроса к модели';
+    if (reason === 'restart_limit') return 'Превышен лимит перезапусков шага';
+    if (reason === 'no_model') return 'Модель не настроена или недоступна';
+    return `Генерация остановлена (${reason})`;
   }
 
   strategyValue(event: Event): CompactionStrategy {

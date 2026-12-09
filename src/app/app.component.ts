@@ -51,6 +51,7 @@ import {
   StopOutcomeMode,
   TemplateKind,
   templateDiagram,
+  ToolExecutionModeChoice,
   ToolPolicy,
   ToolPolicyRule,
   WorkflowDiff,
@@ -1600,7 +1601,15 @@ export class AppComponent {
   }
 
   nodeSummary(node: CanvasNode): string {
-    if (node.type === 'agent') return `${node.config.provider} / ${node.config.model}`;
+    if (node.type === 'agent') {
+      const modeSuffix =
+        node.config.toolExecutionMode === 'codemode'
+          ? ' · Code Mode'
+          : node.config.toolExecutionMode === 'tool_search'
+            ? ' · tool_search'
+            : '';
+      return `${node.config.provider} / ${node.config.model}${modeSuffix}`;
+    }
     if (node.type === 'context') return node.config.text ? 'Контекст настроен' : 'Добавьте контекст';
     if (node.type === 'condition')
       return node.config.value
@@ -1663,7 +1672,9 @@ export class AppComponent {
               ? Math.max(0, Math.min(86400, this.numberValue(event)))
               : field === 'maxIterations'
                 ? Math.max(1, Math.min(50, Math.round(this.numberValue(event)) || 1))
-                : this.textValue(event),
+                : field === 'maxTurns'
+                  ? Math.max(0, Math.min(50, Math.round(this.numberValue(event)) || 0))
+                  : this.textValue(event),
         },
       });
   }
@@ -2293,6 +2304,8 @@ export class AppComponent {
 
   async updateSession(
     patch: Partial<{
+      toolExecutionMode: ToolExecutionModeChoice;
+      maxTurns: number;
       toolPolicy: ToolPolicy;
       toolRules: ToolPolicyRule[];
       compactionStrategy: CompactionStrategy;
@@ -2303,6 +2316,14 @@ export class AppComponent {
       await this.sessionStore.updateActiveSession(patch);
     } catch (error) {
       this.notify(error instanceof Error ? error.message : 'Не удалось обновить сессию.');
+    }
+  }
+
+  async continueSession(): Promise<void> {
+    try {
+      await this.sessionStore.continueRun();
+    } catch (error) {
+      this.notify(error instanceof Error ? error.message : 'Не удалось продолжить генерацию сессии.');
     }
   }
 

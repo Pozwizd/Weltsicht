@@ -423,3 +423,46 @@ test('supports Evals v2 json_schema rule and A/B comparison across saved workflo
   await expect(matrix).toContainText('A: ✓');
   await expect(matrix).toContainText('B: ✓');
 });
+
+test('persists AI node Code Mode, maxTurns, and onYield settings plus Session mode controls', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/');
+
+  await page.getByRole('button', { name: 'Добавить: AI-узел', exact: true }).click();
+  await page.getByLabel('Режим вызова инструментов').selectOption('codemode');
+  const maxTurnsInput = page.getByLabel('Лимит раундов инструментов');
+  await maxTurnsInput.fill('4');
+  await maxTurnsInput.press('Tab');
+  await page.getByLabel('Оператор проверки ответа').selectOption('regex');
+  await page.getByLabel('Условие проверки ответа').fill('VERIFIED_[0-9]+');
+  await page.getByLabel('Условие проверки ответа').press('Tab');
+
+  await expect(page.locator('.thinking-node-summary')).toContainText('Code Mode');
+
+  await page.reload();
+  await page.locator('.element').click();
+  await expect(page.getByLabel('Режим вызова инструментов')).toHaveValue('codemode');
+  await expect(page.getByLabel('Лимит раундов инструментов')).toHaveValue('4');
+  await expect(page.getByLabel('Оператор проверки ответа')).toHaveValue('regex');
+  await expect(page.getByLabel('Условие проверки ответа')).toHaveValue('VERIFIED_[0-9]+');
+
+  await page.getByRole('button', { name: 'Журнал выполнения' }).click();
+  await page.getByRole('button', { name: 'Сессия', exact: true }).click();
+  await page.getByRole('button', { name: '+ Новая сессия', exact: true }).click();
+  await page.getByLabel('Название сессии').fill('Code Mode UI');
+  await page.getByLabel('Режим инструментов при создании').selectOption('codemode');
+  await page.getByLabel('Лимит раундов при создании').fill('3');
+  await page.getByRole('button', { name: 'Создать сессию', exact: true }).click();
+
+  await expect(page.getByLabel('Режим инструментов сессии')).toHaveValue('codemode');
+  await expect(page.getByLabel('Лимит раундов сессии')).toHaveValue('3');
+
+  await page.getByLabel('Режим инструментов сессии').selectOption('tool_search');
+  await page.reload();
+  await page.getByRole('button', { name: 'Журнал выполнения' }).click();
+  await page.getByRole('button', { name: 'Сессия', exact: true }).click();
+  await expect(page.getByLabel('Режим инструментов сессии')).toHaveValue('tool_search');
+  await expect(page.getByLabel('Лимит раундов сессии')).toHaveValue('3');
+});

@@ -106,6 +106,12 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
 - **Гибкие триггеры расписаний и HTTP API webhook-ов:** `ScheduleDoc` поддерживает активные часы (`windowStartHour..windowEndHour`), дни недели (`activeDays`) и авто-остановку расписания по `maxRuns`, `stopOnConsecutiveFailures` или совпадению результата (`stopWhenOutputMatches`). Published HTTP API поддерживает фильтрацию входящих `payload` (`triggerOperator` / `triggerValue`) и шаблон входа (`inputTemplate` с `{{payload}}`).
 - **Evals v2:** вкладка «Проверка» поддерживает `not_empty`, `contains`, `not_contains`, `equals`, `regex`, `json_path`, `json_schema`, `llm_judge`, лимиты токенов/времени на кейс, прогон по выбранной ревизии или модели-переопределению (`modelOverride`) и матрицу **A/B сравнения прогонов**.
 
+### Нативные возможности Pi 1.8.0: Code Mode, `tool_search` и гейты генерации (v0.8)
+
+- **Code Mode (`@earendil-works/pi-codemode`):** AI-узлы и coding-сессии поддерживают режим `codemode` — изолированную QuickJS/WASM-песочницу, в которой модель выполняет компактный JS-скрипт оркестрации инструментов (`await tools.<name>(args)`, `searchTools()`, `describeNamespace()`) и сохраняет вложенные трассировки `codemode → <tool>`.
+- **Динамический поиск MCP-инструментов (`tool_search`):** подключённые MCP-серверы регистрируются как именованные `ToolNamespace` (`weltsicht-mcp:<name>`) с `deferred: true`. В режиме `tool_search` LLM получает только схему `tool_search` и подгружает нужные MCP-инструменты по BM25-запросу без раздувания начального промпта.
+- **Гейты генерации (`maxTurns`, `onYield`, `continue`):** AI-узлы и сессии поддерживают лимит tool-раундов `maxTurns` (`0..50`), durable-проверку финального ответа `onYield` (JSON Schema + условные операторы с автоматическим однократным самоисправлением) и восстановление сессии после `runFailure` (`turn_limit`, `interrupted`, `model_error`) кнопкой «Продолжить генерацию» (`POST /api/sessions/:id/continue`).
+
 ## Проверки и структура репозитория
 
 ```powershell

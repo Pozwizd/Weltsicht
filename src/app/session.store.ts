@@ -8,6 +8,7 @@ import type {
   SessionEventSnapshot,
   SessionJson,
   SessionState,
+  ToolExecutionModeChoice,
   ToolPolicy,
   ToolPolicyRule,
 } from './diagram.model';
@@ -41,6 +42,8 @@ export type CreateSessionPayload = {
   thinkingLevel?: NodeConfig['thinkingLevel'];
   instructions?: string;
   tools?: string[];
+  toolExecutionMode?: ToolExecutionModeChoice;
+  maxTurns?: number;
   toolPolicy?: ToolPolicy;
   toolRules?: ToolPolicyRule[];
   compactionStrategy?: CompactionStrategy;
@@ -135,6 +138,8 @@ export class SessionStore {
       thinkingLevel: NodeConfig['thinkingLevel'];
       instructions: string;
       tools: string[];
+      toolExecutionMode: ToolExecutionModeChoice;
+      maxTurns: number;
       toolPolicy: ToolPolicy;
       toolRules: ToolPolicyRule[];
       compactionStrategy: CompactionStrategy;
@@ -228,6 +233,23 @@ export class SessionStore {
       await this.refreshContext();
     } catch (err) {
       this.setError(err, 'Не удалось отправить сообщение в сессию.');
+      throw err;
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async continueRun(): Promise<void> {
+    const active = this.activeSession();
+    if (!active) return;
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      const res = await runtimeApi.continueSession(active.id);
+      this.upsertSession(res.session);
+      await this.refreshContext();
+    } catch (err) {
+      this.setError(err, 'Не удалось продолжить генерацию сессии.');
       throw err;
     } finally {
       this.busy.set(false);
