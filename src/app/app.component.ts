@@ -684,7 +684,7 @@ export class AppComponent {
     const targetAgent = this.selectedNode()?.type === 'agent' ? this.selectedNode() : undefined;
     if (targetAgent && isAttachmentNode(kind)) {
       const pos = this.viewport.freePosition(targetAgent.x - 10, targetAgent.y - 160, this.nodes());
-      const node = makeNode(kind, pos.x, pos.y, this.i18n.locale());
+      const node = makeNode(kind, pos.x, pos.y, undefined, this.i18n.locale());
       this.placeNodeOnCanvas(node, targetAgent.id);
       this.setTool('select');
       this.sidebarOpen.set(false);
@@ -1016,7 +1016,7 @@ export class AppComponent {
       menu.point.y - NODE_H / 2,
       this.nodes()
     );
-    const node = makeNode(type, position.x, position.y, locale);
+    const node = makeNode(type, position.x, position.y, undefined, locale);
     let nodes = [...this.nodes(), node];
     let links = this.links();
     let autoStateAdded = false;
@@ -1388,7 +1388,7 @@ export class AppComponent {
     const nextNodes = [...nodes];
     if (!stateNode) {
       const pos = this.viewport.freePosition(target.x - 280, target.y - 160, nodes);
-      stateNode = makeNode('memory_state', pos.x, pos.y, this.i18n.locale());
+      stateNode = makeNode('memory_state', pos.x, pos.y, undefined, this.i18n.locale());
       nextNodes.push(stateNode);
     }
     const existingLink = links.find(
@@ -2234,7 +2234,7 @@ export class AppComponent {
     const targetAgent = this.selectedNode();
     if (!targetAgent || targetAgent.type !== 'agent') return;
     const pos = this.viewport.freePosition(targetAgent.x + 120, targetAgent.y - 160, this.nodes());
-    this.placeNodeOnCanvas(makeNode(kind, pos.x, pos.y, this.i18n.locale()), targetAgent.id);
+    this.placeNodeOnCanvas(makeNode(kind, pos.x, pos.y, undefined, this.i18n.locale()), targetAgent.id);
   }
 
   private centerFreePosition(): { x: number; y: number } {
@@ -2767,7 +2767,7 @@ export class AppComponent {
       return;
     }
     const p = this.viewport.clamp(x, y);
-    const node = makeNode(kind, p.x, p.y, this.i18n.locale());
+    const node = makeNode(kind, p.x, p.y, undefined, this.i18n.locale());
     this.docStore.commit({ ...this.diagram(), nodes: [...this.nodes(), node] });
     this.selection.set({ type: 'node', id: node.id });
   }

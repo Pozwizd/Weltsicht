@@ -1,5 +1,7 @@
 # Примеры харнесов и расширений Weltsicht
 
+**Язык / Language:** Русский | [English](README.en.md)
+
 В этом каталоге собраны готовые open-source примеры для визуального редактора, Headless CLI и совместимости с `@earendil-works/pi-durable`:
 
 1. **[verify-fix.harness.json](verify-fix.harness.json)** — переносимый пакет харнеса (`weltsicht.harness-bundle` v1) без секретов и локальных путей:
