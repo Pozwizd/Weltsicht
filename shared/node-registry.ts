@@ -1,3 +1,4 @@
+import { getActiveLocale, tr, type Locale } from './i18n';
 import type { NodeColor, NodeConfig, NodeType, ShapeKind } from './workflow';
 
 export type DataType = 'text' | 'bundle' | 'memory' | 'compaction';
@@ -887,10 +888,31 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
   },
 ];
 
-export function nodeDefinition(type: NodeType): NodeDefinition {
+export function nodeDefinition(type: NodeType, locale?: Locale): NodeDefinition {
   const definition = NODE_DEFINITIONS.find((item) => item.type === type);
-  if (!definition) throw new Error('Неизвестный тип узла.');
-  return definition;
+  if (!definition) throw new Error(tr('Неизвестный тип узла.', locale));
+  return locale ? localizeNodeDefinition(definition, locale) : definition;
+}
+
+export function localizeNodeDefinition(
+  definition: NodeDefinition,
+  locale: Locale = getActiveLocale(),
+): NodeDefinition {
+  if (locale === 'ru') return definition;
+  return {
+    ...definition,
+    name: tr(definition.name, locale),
+    description: tr(definition.description, locale),
+    hint: tr(definition.hint, locale),
+    inputs: definition.inputs.map((port) => ({ ...port, name: tr(port.name, locale) })),
+    outputs: definition.outputs.map((port) => ({ ...port, name: tr(port.name, locale) })),
+    fields: definition.fields.map((field) => ({
+      ...field,
+      name: tr(field.name, locale),
+      label: tr(field.label, locale),
+      options: field.options?.map((opt) => ({ ...opt, label: tr(opt.label, locale) })),
+    })),
+  };
 }
 export const isBranchNode = (type: NodeType) =>
   nodeDefinition(type).outputs.some((port) => port.id === 'true');

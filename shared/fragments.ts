@@ -1,4 +1,4 @@
-import { defaultInputPort, nodeDefinition, parseDiagram } from './workflow';
+import { defaultInputPort, nodeDefinition, parseDiagram, tr } from './workflow';
 import type { CanvasNode, CanvasLink, Diagram } from './workflow';
 
 export type FragmentPort = { nodeId: string; portId: string; name: string };
@@ -15,14 +15,14 @@ export type WorkflowFragment = {
 
 export function extractFragment(graph: Diagram, nodeIds: string[], title: string): WorkflowFragment {
   if (!title.trim() || title.length > 120)
-    throw new Error('Название приёма должно содержать от 1 до 120 символов.');
+    throw new Error(tr('Название приёма должно содержать от 1 до 120 символов.'));
   const ids = new Set(nodeIds);
   if (
     !ids.size ||
     ids.size !== nodeIds.length ||
     nodeIds.some((id) => !graph.nodes.some((node) => node.id === id))
   )
-    throw new Error('Выберите существующие узлы без повторений.');
+    throw new Error(tr('Выберите существующие узлы без повторений.'));
   const selected = graph.nodes.filter((node) => ids.has(node.id));
   const x = Math.min(...selected.map((node) => node.x));
   const y = Math.min(...selected.map((node) => node.y));

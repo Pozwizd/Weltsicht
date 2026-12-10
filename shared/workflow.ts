@@ -1,5 +1,7 @@
 import { NODE_DEFINITIONS, nodeDefinition, defaultInputPort, isBranchNode } from './node-registry';
+import { getActiveLocale, tr, type Locale } from './i18n';
 export * from './node-registry';
+export * from './i18n';
 export { layoutDiagram } from './layout';
 export type ShapeKind = 'process' | 'decision' | 'terminal' | 'note';
 export type NodeColor = 'sage' | 'blue' | 'amber' | 'rose' | 'slate';
@@ -596,6 +598,12 @@ export const COLORS: { id: NodeColor; name: string; hex: string; fill: string }[
   { id: 'rose', name: 'Розовый', hex: '#dda6bb', fill: '#3b2933' },
   { id: 'slate', name: 'Серый', hex: '#b1bcb7', fill: '#2b3330' },
 ];
+export function localizeColors(
+  locale: Locale = getActiveLocale(),
+): { id: NodeColor; name: string; hex: string; fill: string }[] {
+  if (locale === 'ru') return COLORS;
+  return COLORS.map((color) => ({ ...color, name: tr(color.name, locale) }));
+}
 export function resolveMemoryConnectionId(node: Pick<CanvasNode, 'config'>): string {
   return node.config.memoryConnectionId.trim() || `${node.config.memoryBackend}-default`;
 }
@@ -624,9 +632,12 @@ const SLOT_SHORT_LABELS: Record<MemorySlot, string> = {
 export function formatMemorySlotsLabel(slots: readonly MemorySlot[]): string {
   return slots.map((slot) => SLOT_SHORT_LABELS[slot]).join(' · ');
 }
-export function defaultConfig(): NodeConfig {
+export function defaultConfig(locale: Locale = getActiveLocale()): NodeConfig {
   return {
-    instructions: 'Ты — аналитик. Дай ясный, обоснованный ответ на задачу. Учитывай переданный контекст.',
+    instructions: tr(
+      'Ты — аналитик. Дай ясный, обоснованный ответ на задачу. Учитывай переданный контекст.',
+      locale,
+    ),
     prompt: '{{previous}}',
     provider: 'openai',
     model: 'gpt-6-sol',
@@ -659,15 +670,27 @@ export function defaultConfig(): NodeConfig {
     memoryStreamScope: 'dialogue',
   };
 }
-export function emptyDiagram(): Diagram {
-  return { version: 3, id: crypto.randomUUID(), title: 'Новый граф мышления', nodes: [], links: [] };
+export function emptyDiagram(locale: Locale = getActiveLocale()): Diagram {
+  return {
+    version: 3,
+    id: crypto.randomUUID(),
+    title: tr('Новый граф мышления', locale),
+    nodes: [],
+    links: [],
+  };
 }
-export function makeNode(type: NodeType, x: number, y: number, label?: string): CanvasNode {
-  const definition = NODE_TYPES.find((item) => item.type === type)!;
-  const config = defaultConfig();
+export function makeNode(
+  type: NodeType,
+  x: number,
+  y: number,
+  label?: string,
+  locale: Locale = getActiveLocale(),
+): CanvasNode {
+  const definition = nodeDefinition(type, locale);
+  const config = defaultConfig(locale);
   if (type === 'output' || type === 'transform') config.text = '{{previous}}';
   if (type === 'approval') {
-    config.text = 'Проверьте результат и выберите, продолжать ли работу.\n\n{{previous}}';
+    config.text = tr('Проверьте результат и выберите, продолжать ли работу.\n\n{{previous}}', locale);
     config.seconds = 0;
   }
   if (type === 'compact') {
@@ -678,7 +701,7 @@ export function makeNode(type: NodeType, x: number, y: number, label?: string): 
     config.memoryBackend = 'markdown_inline';
     config.memorySourcePath = 'SOUL.md';
     config.memoryPushTokens = 0;
-    config.text = '# Правила и инварианты агента\n- Действуй точно в рамках задачи.';
+    config.text = tr('# Правила и инварианты агента\n- Действуй точно в рамках задачи.', locale);
   } else if (type === 'memory_state') {
     config.memoryBackend = 'sqlite_local';
     config.memoryRawLedger = 'on';
@@ -688,7 +711,7 @@ export function makeNode(type: NodeType, x: number, y: number, label?: string): 
     config.memorySourcePath = 'project-wiki';
     config.memoryStreamScope = 'repo_docs';
     config.memoryPushTokens = 400;
-    config.text = '# Index Wiki\n- [hot](hot.md) — актуальная карта проекта';
+    config.text = tr('# Index Wiki\n- [hot](hot.md) — актуальная карта проекта', locale);
   } else if (type === 'memory_rag') {
     config.memoryBackend = 'local_bm25';
     config.memoryPushTokens = 0;
@@ -719,7 +742,7 @@ export function makeNode(type: NodeType, x: number, y: number, label?: string): 
     config.compactionKeepRecentTokens = 20000;
     config.compactionBackgroundTokens = 0;
     config.compactionFlushToMemory = 'on';
-    config.text = 'Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.';
+    config.text = tr('Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.', locale);
   } else if (type === 'compaction_custom') {
     config.compactionStrategy = 'custom_prompt';
     config.compactionReserveTokens = 16384;
@@ -745,12 +768,13 @@ export function makeLink(
   to: string,
   output: CanvasLink['output'] = 'default',
   targetPort = 'input',
+  locale: Locale = getActiveLocale(),
 ): CanvasLink {
   return {
     id: crypto.randomUUID(),
     from,
     to,
-    label: output === 'true' ? 'Да' : output === 'false' ? 'Нет' : '',
+    label: output === 'true' ? tr('Да', locale) : output === 'false' ? tr('Нет', locale) : '',
     style: 'curve',
     dashed: false,
     output,
@@ -777,12 +801,17 @@ export function makeMemoryLink(
     memorySlots: resolved,
   };
 }
-export function makeCompactionLink(from: string, to: string, label = 'Сжатие'): CanvasLink {
+export function makeCompactionLink(
+  from: string,
+  to: string,
+  label?: string,
+  locale: Locale = getActiveLocale(),
+): CanvasLink {
   return {
     id: crypto.randomUUID(),
     from,
     to,
-    label,
+    label: label ?? tr('Сжатие', locale),
     style: 'curve',
     dashed: true,
     output: 'default',
@@ -803,24 +832,24 @@ export function parseCustomMemoryType(raw: unknown): CustomMemoryTypeSpec {
   const src = object(raw);
   const specId = id(src['id'] ?? crypto.randomUUID());
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(specId)) {
-    throw new Error('Некорректный ID пользовательского типа памяти.');
+    throw new Error(tr('Некорректный ID пользовательского типа памяти.'));
   }
   const name = text(src['name'], 80).trim();
-  if (!name) throw new Error('Укажите название типа памяти.');
+  if (!name) throw new Error(tr('Укажите название типа памяти.'));
   const description = text(src['description'] ?? '', 240).trim();
   const colorRaw = String(src['color'] ?? 'blue');
-  if (!COLORS.some((c) => c.id === colorRaw)) throw new Error('Некорректный цвет типа памяти.');
+  if (!COLORS.some((c) => c.id === colorRaw)) throw new Error(tr('Некорректный цвет типа памяти.'));
   const backendRaw = String(src['backend'] ?? 'http_webhook');
   if (!(ALL_MEMORY_BACKENDS as readonly string[]).includes(backendRaw)) {
-    throw new Error('Неизвестный бэкенд пользовательского типа памяти.');
+    throw new Error(tr('Неизвестный бэкенд пользовательского типа памяти.'));
   }
   const connectionId = text(src['connectionId'] ?? '', 80).trim();
   if (connectionId && !/^[a-zA-Z0-9_-]{1,80}$/.test(connectionId)) {
-    throw new Error('Некорректный ID подключения памяти.');
+    throw new Error(tr('Некорректный ID подключения памяти.'));
   }
   const sourcePath = text(src['sourcePath'] ?? '', 120).trim();
   if (sourcePath && (sourcePath.includes('..') || sourcePath.includes('\0'))) {
-    throw new Error('Некорректный путь источника памяти.');
+    throw new Error(tr('Некорректный путь источника памяти.'));
   }
   const rawSlots = Array.isArray(src['defaultSlots'])
     ? src['defaultSlots']
@@ -828,22 +857,22 @@ export function parseCustomMemoryType(raw: unknown): CustomMemoryTypeSpec {
   const slots = new Set<MemorySlot>();
   for (const s of rawSlots) {
     if (typeof s !== 'string' || !(MEMORY_SLOTS as readonly string[]).includes(s)) {
-      throw new Error('Некорректный слот врезки памяти.');
+      throw new Error(tr('Некорректный слот врезки памяти.'));
     }
     slots.add(s as MemorySlot);
   }
-  if (!slots.size) throw new Error('Выберите хотя бы один слот врезки по умолчанию.');
+  if (!slots.size) throw new Error(tr('Выберите хотя бы один слот врезки по умолчанию.'));
   const pushTokens = Number(src['pushTokens'] ?? 400);
   if (!Number.isInteger(pushTokens) || pushTokens < 0 || pushTokens > MAX_MEMORY_PUSH_TOKENS) {
-    throw new Error(`Лимит Push-впрыска должен быть от 0 до ${MAX_MEMORY_PUSH_TOKENS} токенов.`);
+    throw new Error(tr(`Лимит Push-впрыска должен быть от 0 до ${MAX_MEMORY_PUSH_TOKENS} токенов.`));
   }
   const rawLedgerRaw = String(src['rawLedger'] ?? 'on');
   if (rawLedgerRaw !== 'on' && rawLedgerRaw !== 'off') {
-    throw new Error('Поле rawLedger должно быть on или off.');
+    throw new Error(tr('Поле rawLedger должно быть on или off.'));
   }
   const streamScopeRaw = String(src['streamScope'] ?? 'dialogue');
   if (streamScopeRaw !== 'dialogue' && streamScopeRaw !== 'repo_docs' && streamScopeRaw !== 'user_profile') {
-    throw new Error('Некорректный поток записи памяти.');
+    throw new Error(tr('Некорректный поток записи памяти.'));
   }
   const templateText = text(src['templateText'] ?? '', 20000);
   const now = Date.now();
@@ -871,36 +900,36 @@ export function parseCustomCompactionType(raw: unknown): CustomCompactionTypeSpe
   const src = object(raw);
   const specId = id(src['id'] ?? crypto.randomUUID());
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(specId)) {
-    throw new Error('Некорректный ID пользовательского типа сжатия.');
+    throw new Error(tr('Некорректный ID пользовательского типа сжатия.'));
   }
   const name = text(src['name'], 80).trim();
-  if (!name) throw new Error('Укажите название типа сжатия.');
+  if (!name) throw new Error(tr('Укажите название типа сжатия.'));
   const description = text(src['description'] ?? '', 240).trim();
   const colorRaw = String(src['color'] ?? 'rose');
-  if (!COLORS.some((c) => c.id === colorRaw)) throw new Error('Некорректный цвет типа сжатия.');
+  if (!COLORS.some((c) => c.id === colorRaw)) throw new Error(tr('Некорректный цвет типа сжатия.'));
   const strategyRaw = String(src['strategy'] ?? 'custom_prompt');
   if (!(ALL_COMPACTION_STRATEGIES as readonly string[]).includes(strategyRaw)) {
-    throw new Error('Неизвестная стратегия сжатия.');
+    throw new Error(tr('Неизвестная стратегия сжатия.'));
   }
   const reserveTokens = Number(src['reserveTokens'] ?? 16384);
   if (!Number.isInteger(reserveTokens) || reserveTokens < 1000 || reserveTokens > 200000) {
-    throw new Error('Порог reserveTokens должен быть целым числом от 1000 до 200000.');
+    throw new Error(tr('Порог reserveTokens должен быть целым числом от 1000 до 200000.'));
   }
   const keepRecentTokens = Number(src['keepRecentTokens'] ?? 20000);
   if (!Number.isInteger(keepRecentTokens) || keepRecentTokens < 500 || keepRecentTokens > 100000) {
-    throw new Error('Параметр keepRecentTokens должен быть целым числом от 500 до 100000.');
+    throw new Error(tr('Параметр keepRecentTokens должен быть целым числом от 500 до 100000.'));
   }
   const backgroundTokens = Number(src['backgroundTokens'] ?? 0);
   if (!Number.isInteger(backgroundTokens) || backgroundTokens < 0 || backgroundTokens > 200000) {
-    throw new Error('Параметр backgroundTokens должен быть целым числом от 0 до 200000.');
+    throw new Error(tr('Параметр backgroundTokens должен быть целым числом от 0 до 200000.'));
   }
   const flushRaw = String(src['flushToMemory'] ?? 'on');
   if (flushRaw !== 'on' && flushRaw !== 'off') {
-    throw new Error('Поле flushToMemory должно быть on или off.');
+    throw new Error(tr('Поле flushToMemory должно быть on или off.'));
   }
   const compactionWorkflowId = text(src['compactionWorkflowId'] ?? '', 100).trim();
   if (compactionWorkflowId && !/^[a-zA-Z0-9_-]{1,100}$/.test(compactionWorkflowId)) {
-    throw new Error('Некорректный идентификатор графа-компрессора.');
+    throw new Error(tr('Некорректный идентификатор графа-компрессора.'));
   }
   const promptText = text(src['promptText'] ?? '', 20000);
   const now = Date.now();
@@ -923,8 +952,13 @@ export function parseCustomCompactionType(raw: unknown): CustomCompactionTypeSpe
   };
 }
 
-export function instantiateCustomMemoryNode(spec: CustomMemoryTypeSpec, x: number, y: number): CanvasNode {
-  const node = makeNode('memory_custom', x, y, spec.name);
+export function instantiateCustomMemoryNode(
+  spec: CustomMemoryTypeSpec,
+  x: number,
+  y: number,
+  locale: Locale = getActiveLocale(),
+): CanvasNode {
+  const node = makeNode('memory_custom', x, y, spec.name, locale);
   node.color = spec.color;
   node.description = spec.description;
   node.config.memoryBackend = spec.backend;
@@ -942,8 +976,9 @@ export function instantiateCustomCompactionNode(
   spec: CustomCompactionTypeSpec,
   x: number,
   y: number,
+  locale: Locale = getActiveLocale(),
 ): CanvasNode {
-  const node = makeNode('compaction_custom', x, y, spec.name);
+  const node = makeNode('compaction_custom', x, y, spec.name, locale);
   node.color = spec.color;
   node.description = spec.description;
   node.config.compactionStrategy = spec.strategy;
@@ -957,27 +992,28 @@ export function instantiateCustomCompactionNode(
   return node;
 }
 function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Ожидался объект графа.');
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error(tr('Ожидался объект графа.'));
   return value as Record<string, unknown>;
 }
 function text(value: unknown, limit: number): string {
   if (typeof value !== 'string' || value.length > limit)
-    throw new Error('Некорректный текст или превышена его длина.');
+    throw new Error(tr('Некорректный текст или превышена его длина.'));
   return value;
 }
 function id(value: unknown): string {
   const result = text(value, 100);
-  if (!/^[a-zA-Z0-9_-]+$/.test(result)) throw new Error('Некорректный идентификатор.');
+  if (!/^[a-zA-Z0-9_-]+$/.test(result)) throw new Error(tr('Некорректный идентификатор.'));
   return result;
 }
 function coordinate(value: unknown, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Некорректные координаты.');
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(tr('Некорректные координаты.'));
   return Math.max(0, Math.min(max, value));
 }
 export function normalizeStopPolicy(raw: unknown): WorkflowStopPolicy | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Некорректные настройки авто-остановки агента.');
+    throw new Error(tr('Некорректные настройки авто-остановки агента.'));
   }
   const src = raw as Record<string, unknown>;
   const policy: WorkflowStopPolicy = {};
@@ -985,7 +1021,7 @@ export function normalizeStopPolicy(raw: unknown): WorkflowStopPolicy | undefine
     const val = src[key];
     if (val === undefined || val === null || val === '') return;
     if (typeof val !== 'number' || !Number.isInteger(val) || val < 0 || val > max) {
-      throw new Error(`Поле ${key} должно быть целым числом от 0 до ${max}.`);
+      throw new Error(tr(`Поле ${key} должно быть целым числом от 0 до ${max}.`));
     }
     if (val > 0) policy[key] = val;
   };
@@ -997,13 +1033,13 @@ export function normalizeStopPolicy(raw: unknown): WorkflowStopPolicy | undefine
   const goalValueRaw = src['goalValue'];
   if (goalValueRaw !== undefined && goalValueRaw !== null) {
     if (typeof goalValueRaw !== 'string' || goalValueRaw.length > 2000) {
-      throw new Error('Стоп-сигнал агента должен быть строкой до 2000 символов.');
+      throw new Error(tr('Стоп-сигнал агента должен быть строкой до 2000 символов.'));
     }
     if (goalValueRaw.trim()) {
       policy.goalValue = goalValueRaw.trim();
       const op = src['goalOperator'] ?? 'contains';
       if (typeof op !== 'string' || !CONDITION_OPERATORS.includes(op as ConditionOperator)) {
-        throw new Error('Некорректный оператор стоп-сигнала агента.');
+        throw new Error(tr('Некорректный оператор стоп-сигнала агента.'));
       }
       policy.goalOperator = op as ConditionOperator;
     }
@@ -1019,7 +1055,7 @@ export function normalizeStopPolicy(raw: unknown): WorkflowStopPolicy | undefine
 
   if (src['onLimit'] !== undefined && src['onLimit'] !== null) {
     if (src['onLimit'] !== 'completed' && src['onLimit'] !== 'failed') {
-      throw new Error('Поле onLimit должно быть completed или failed.');
+      throw new Error(tr('Поле onLimit должно быть completed или failed.'));
     }
     policy.onLimit = src['onLimit'];
   }
@@ -1055,20 +1091,20 @@ export function parseDiagram(value: unknown): Diagram {
   const data = object(value);
   const legacy = data['version'] === 2;
   if ((!legacy && data['version'] !== 3) || !Array.isArray(data['nodes']) || !Array.isArray(data['links']))
-    throw new Error('Выберите JSON-файл графа Weltsicht версии 2 или 3.');
+    throw new Error(tr('Выберите JSON-файл графа Weltsicht версии 2 или 3.'));
   if (data['nodes'].length > 200 || data['links'].length > 600)
-    throw new Error('Допускается до 200 узлов и 600 связей.');
+    throw new Error(tr('Допускается до 200 узлов и 600 связей.'));
   const ids = new Set<string>();
   const nodes = data['nodes'].map((raw): CanvasNode => {
     const n = object(raw);
     const nodeId = id(n['id']);
-    if (ids.has(nodeId)) throw new Error('Идентификаторы узлов должны быть уникальны.');
+    if (ids.has(nodeId)) throw new Error(tr('Идентификаторы узлов должны быть уникальны.'));
     ids.add(nodeId);
     const definition = NODE_TYPES.find((item) => item.type === n['type']);
     const color = COLORS.find((item) => item.id === n['color']);
-    if (!definition || !color) throw new Error('Неизвестный тип или цвет узла.');
+    if (!definition || !color) throw new Error(tr('Неизвестный тип или цвет узла.'));
     if (!legacy && n['schemaVersion'] !== definition.version)
-      throw new Error('Не поддерживается версия настроек узла.');
+      throw new Error(tr('Не поддерживается версия настроек узла.'));
     const rawConfig = object(n['config']);
     const config = defaultConfig();
     for (const key of Object.keys(config) as (keyof NodeConfig)[]) {
@@ -1076,36 +1112,36 @@ export function parseDiagram(value: unknown): Diagram {
       const value = rawConfig[key] ?? config[key];
       if (key === 'seconds') {
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 86400)
-          throw new Error('Длительность должна быть от 0 до 86400 секунд.');
+          throw new Error(tr('Длительность должна быть от 0 до 86400 секунд.'));
         config.seconds = value;
       } else if (key === 'maxIterations') {
         if (rawConfig['maxIterations'] !== undefined) {
           if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 50)
-            throw new Error('Лимит итераций цикла должен быть целым числом от 1 до 50.');
+            throw new Error(tr('Лимит итераций цикла должен быть целым числом от 1 до 50.'));
           config.maxIterations = value;
         }
       } else if (key === 'maxTurns') {
         if (rawConfig['maxTurns'] !== undefined) {
           if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 50)
-            throw new Error('Лимит шагов инструментов должен быть целым числом от 0 до 50.');
+            throw new Error(tr('Лимит шагов инструментов должен быть целым числом от 0 до 50.'));
           config.maxTurns = value;
         }
       } else if (key === 'compactionReserveTokens') {
         if (rawConfig['compactionReserveTokens'] !== undefined) {
           if (typeof value !== 'number' || !Number.isInteger(value) || value < 1000 || value > 200000)
-            throw new Error('Порог reserveTokens должен быть целым числом от 1000 до 200000.');
+            throw new Error(tr('Порог reserveTokens должен быть целым числом от 1000 до 200000.'));
           config.compactionReserveTokens = value;
         }
       } else if (key === 'compactionKeepRecentTokens') {
         if (rawConfig['compactionKeepRecentTokens'] !== undefined) {
           if (typeof value !== 'number' || !Number.isInteger(value) || value < 500 || value > 100000)
-            throw new Error('Параметр keepRecentTokens должен быть целым числом от 500 до 100000.');
+            throw new Error(tr('Параметр keepRecentTokens должен быть целым числом от 500 до 100000.'));
           config.compactionKeepRecentTokens = value;
         }
       } else if (key === 'compactionBackgroundTokens') {
         if (rawConfig['compactionBackgroundTokens'] !== undefined) {
           if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 200000)
-            throw new Error('Параметр backgroundTokens должен быть целым числом от 0 до 200000.');
+            throw new Error(tr('Параметр backgroundTokens должен быть целым числом от 0 до 200000.'));
           config.compactionBackgroundTokens = value;
         }
       } else if (key === 'memoryPushTokens') {
@@ -1116,7 +1152,9 @@ export function parseDiagram(value: unknown): Diagram {
             value < 0 ||
             value > MAX_MEMORY_PUSH_TOKENS
           )
-            throw new Error(`Лимит Push-впрыска должен быть целым числом от 0 до ${MAX_MEMORY_PUSH_TOKENS}.`);
+            throw new Error(
+              tr(`Лимит Push-впрыска должен быть целым числом от 0 до ${MAX_MEMORY_PUSH_TOKENS}.`),
+            );
           config.memoryPushTokens = value;
         }
       } else if (key === 'tools') {
@@ -1124,11 +1162,11 @@ export function parseDiagram(value: unknown): Diagram {
           config.tools = [];
         } else {
           if (!Array.isArray(rawConfig['tools']) || rawConfig['tools'].length > 200)
-            throw new Error('Некорректный список инструментов узла.');
+            throw new Error(tr('Некорректный список инструментов узла.'));
           const seen = new Set<string>();
           for (const entry of rawConfig['tools']) {
             if (typeof entry !== 'string' || !/^[a-zA-Z0-9_.:-]{1,120}$/.test(entry))
-              throw new Error('Некорректное имя инструмента.');
+              throw new Error(tr('Некорректное имя инструмента.'));
             seen.add(entry);
           }
           config.tools = [...seen];
@@ -1140,15 +1178,15 @@ export function parseDiagram(value: unknown): Diagram {
             (key === 'model' ? 150 : key === 'value' ? 2000 : key === 'compactionWorkflowId' ? 100 : 20000),
         );
         if (definition.type === 'agent' && key === 'provider' && !isValidProviderId(parsed))
-          throw new Error('Некорректный идентификатор провайдера.');
+          throw new Error(tr('Некорректный идентификатор провайдера.'));
         if (key === 'compactionWorkflowId' && parsed && !/^[a-zA-Z0-9_-]{1,100}$/.test(parsed))
-          throw new Error('Некорректный идентификатор графа-компрессора.');
+          throw new Error(tr('Некорректный идентификатор графа-компрессора.'));
         if (key === 'memoryConnectionId' && parsed && !/^[a-zA-Z0-9_-]{1,80}$/.test(parsed))
-          throw new Error('Некорректный ID подключения памяти.');
+          throw new Error(tr('Некорректный ID подключения памяти.'));
         if (key === 'memorySourcePath' && parsed && (parsed.includes('..') || parsed.includes('\0')))
-          throw new Error('Некорректный путь источника памяти.');
+          throw new Error(tr('Некорректный путь источника памяти.'));
         if (field?.options && !field.options.some((option) => option.value === parsed))
-          throw new Error('Некорректное значение настройки: ' + field.name);
+          throw new Error(tr(`Некорректное значение настройки: ${tr(field.name)}`));
         Object.assign(config, { [key]: parsed });
       }
     }
@@ -1156,7 +1194,7 @@ export function parseDiagram(value: unknown): Diagram {
       const customTypeId = text(rawConfig['customTypeId'], 80).trim();
       if (customTypeId) {
         if (!/^[a-zA-Z0-9_-]{1,80}$/.test(customTypeId)) {
-          throw new Error('Некорректный ID пользовательского типа.');
+          throw new Error(tr('Некорректный ID пользовательского типа.'));
         }
         config.customTypeId = customTypeId;
       }
@@ -1190,18 +1228,19 @@ export function parseDiagram(value: unknown): Diagram {
       typeof link['dashed'] !== 'boolean' ||
       (link['loop'] !== undefined && typeof link['loop'] !== 'boolean')
     )
-      throw new Error('Некорректная связь графа.');
+      throw new Error(tr('Некорректная связь графа.'));
     linkIds.add(linkId);
     const targetPort = legacy
       ? defaultInputPort(nodes.find((node) => node.id === to)!.type)
       : id(link['targetPort']);
     let memorySlots: MemorySlot[] | undefined;
     if (link['memorySlots'] !== undefined) {
-      if (!Array.isArray(link['memorySlots'])) throw new Error('Некорректный список слотов памяти на связи.');
+      if (!Array.isArray(link['memorySlots']))
+        throw new Error(tr('Некорректный список слотов памяти на связи.'));
       const seenSlots = new Set<MemorySlot>();
       for (const slot of link['memorySlots']) {
         if (typeof slot !== 'string' || !(MEMORY_SLOTS as readonly string[]).includes(slot))
-          throw new Error('Неизвестный слот врезки памяти.');
+          throw new Error(tr('Неизвестный слот врезки памяти.'));
         seenSlots.add(slot as MemorySlot);
       }
       memorySlots = [...seenSlots];
@@ -1263,36 +1302,41 @@ export function collectLoopBodyNodes(graph: Diagram): Set<string> {
   return all;
 }
 
-export function connectionIssue(graph: Diagram, link: CanvasLink): string | null {
+export function connectionIssue(
+  graph: Diagram,
+  link: CanvasLink,
+  locale: Locale = getActiveLocale(),
+): string | null {
+  const t = (ru: string) => tr(ru, locale);
   const source = graph.nodes.find((node) => node.id === link.from);
   const target = graph.nodes.find((node) => node.id === link.to);
   if (!source || !target || source.id === target.id)
-    return 'Связь должна соединять два разных существующих узла.';
+    return t('Связь должна соединять два разных существующих узла.');
   if (isMemoryNode(source.type)) {
-    if (link.loop) return 'Обратная связь цикла недоступна для модулей памяти.';
+    if (link.loop) return t('Обратная связь цикла недоступна для модулей памяти.');
     if (target.type !== 'agent' || link.targetPort !== 'memory')
-      return 'Модуль памяти подключается только к входу «Память» AI-узла.';
+      return t('Модуль памяти подключается только к входу «Память» AI-узла.');
   } else if (link.targetPort === 'memory') {
-    return 'К порту «Память» подключаются только модули памяти.';
+    return t('К порту «Память» подключаются только модули памяти.');
   }
   if (isCompactionNode(source.type)) {
-    if (link.loop) return 'Обратная связь цикла недоступна для модулей сжатия.';
+    if (link.loop) return t('Обратная связь цикла недоступна для модулей сжатия.');
     if (target.type !== 'agent' || link.targetPort !== 'compaction')
-      return 'Модуль сжатия подключается только к входу «Сжатие» AI-узла.';
+      return t('Модуль сжатия подключается только к входу «Сжатие» AI-узла.');
   } else if (link.targetPort === 'compaction') {
-    return 'К порту «Сжатие» подключаются только модули сжатия контекста.';
+    return t('К порту «Сжатие» подключаются только модули сжатия контекста.');
   }
   const output = nodeDefinition(source.type).outputs.find((port) => port.id === link.output);
   const input = nodeDefinition(target.type).inputs.find((port) => port.id === link.targetPort);
-  if (!output || !input) return 'Указан несуществующий вход или выход узла.';
-  if (!input.accepts.includes(output.dataType)) return 'Тип результата не подходит для выбранного входа.';
+  if (!output || !input) return t('Указан несуществующий вход или выход узла.');
+  if (!input.accepts.includes(output.dataType)) return t('Тип результата не подходит для выбранного входа.');
   const others = graph.links.filter(
     (item) => item.id !== link.id && item.to === link.to && item.targetPort === link.targetPort,
   );
   const otherForward = others.filter((item) => !item.loop);
   const otherLoops = others.filter((item) => item.loop);
   if (others.some((item) => item.from === link.from && item.output === link.output))
-    return 'Эти порты уже соединены.';
+    return t('Эти порты уже соединены.');
 
   const reachesForward = (startId: string, goalId: string): boolean => {
     const visited = new Set<string>();
@@ -1312,32 +1356,36 @@ export function connectionIssue(graph: Diagram, link: CanvasLink): string | null
 
   if (link.loop) {
     if (!isBranchNode(source.type))
-      return 'Обратная связь цикла разрешена только от узла «Решение» или «Подтверждение».';
+      return t('Обратная связь цикла разрешена только от узла «Решение» или «Подтверждение».');
     if (target.type === 'input' || target.type === 'output')
-      return 'Обратная связь цикла не может вести в «Задача» или «Результат».';
+      return t('Обратная связь цикла не может вести в «Задача» или «Результат».');
     if (!reachesForward(target.id, source.id))
-      return 'Обратная связь цикла должна вести к предшествующему узлу на пути к этому решению.';
+      return t('Обратная связь цикла должна вести к предшествующему узлу на пути к этому решению.');
     if (graph.links.some((item) => item.id !== link.id && item.from === link.from && item.loop))
-      return 'У одного узла решения допускается только одна обратная связь цикла.';
-    if (otherLoops.length) return 'В один узел допускается только одна обратная связь цикла.';
+      return t('У одного узла решения допускается только одна обратная связь цикла.');
+    if (otherLoops.length) return t('В один узел допускается только одна обратная связь цикла.');
     return null;
   }
 
   if (!input.multiple && otherForward.length) {
-    return link.targetPort === 'compaction'
-      ? 'К одному AI-узлу можно подключить только один модуль сжатия.'
-      : 'Для нескольких ветвей добавьте узел «Сбор результатов».';
+    return t(
+      link.targetPort === 'compaction'
+        ? 'К одному AI-узлу можно подключить только один модуль сжатия.'
+        : 'Для нескольких ветвей добавьте узел «Сбор результатов».',
+    );
   }
   if (reachesForward(target.id, source.id))
-    return 'Связь создаёт цикл. Для возврата используйте ветку «Решение» или «Подтверждение».';
+    return t('Связь создаёт цикл. Для возврата используйте ветку «Решение» или «Подтверждение».');
   return null;
 }
 
-export function validateWorkflow(graph: Diagram): ValidationIssue[] {
+export function validateWorkflow(graph: Diagram, locale: Locale = getActiveLocale()): ValidationIssue[] {
+  const t = (ru: string) => tr(ru, locale);
   const issues: ValidationIssue[] = [];
   const add = (nodeId: string | null, message: string) => {
-    if (!issues.some((item) => item.nodeId === nodeId && item.message === message))
-      issues.push({ nodeId, message });
+    const translated = t(message);
+    if (!issues.some((item) => item.nodeId === nodeId && item.message === translated))
+      issues.push({ nodeId, message: translated });
   };
   const inputs = graph.nodes.filter((node) => node.type === 'input');
   if (inputs.length !== 1) add(null, 'Граф должен содержать ровно один узел «Задача».');
@@ -1370,10 +1418,11 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
       add(node.id, 'Подключите обе ветки: «Да» и «Нет».');
     for (const field of definition.fields) {
       const value = node.config[field.key];
+      const fieldLabel = t(field.name);
       if (field.required && (typeof value !== 'string' || !value.trim()))
-        add(node.id, 'Заполните поле «' + field.name + '».');
+        add(node.id, `Заполните поле «${fieldLabel}».`);
       if (field.options && !field.options.some((option) => option.value === value))
-        add(node.id, 'Проверьте поле «' + field.name + '».');
+        add(node.id, `Проверьте поле «${fieldLabel}».`);
       if (
         field.editor === 'number' &&
         (typeof value !== 'number' ||
@@ -1404,7 +1453,7 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
                       : 'Некорректная длительность.',
         );
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
-        add(node.id, 'Слишком длинное значение «' + field.name + '».');
+        add(node.id, `Слишком длинное значение «${fieldLabel}».`);
     }
     if (isMemoryNode(node.type)) {
       if (node.config.memoryConnectionId && !/^[a-zA-Z0-9_-]{1,80}$/.test(node.config.memoryConnectionId))
@@ -1462,14 +1511,16 @@ export function validateWorkflow(graph: Diagram): ValidationIssue[] {
     if (node.config.tools.length > 200) add(node.id, 'Слишком много инструментов у одного узла (до 200).');
     for (const toolName of node.config.tools) {
       if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(toolName)) {
-        add(node.id, 'Некорректное имя инструмента: ' + toolName);
+        add(node.id, `Некорректное имя инструмента: ${toolName}`);
         break;
       }
     }
   }
   for (const link of graph.links) {
-    const issue = connectionIssue(graph, link);
-    if (issue) add(link.to, issue);
+    const issue = connectionIssue(graph, link, locale);
+    if (issue)
+      issues.some((item) => item.nodeId === link.to && item.message === issue) ||
+        issues.push({ nodeId: link.to, message: issue });
     if (link.targetPort === 'memory' && (!link.memorySlots || !link.memorySlots.length)) {
       add(link.from, 'Выберите хотя бы один слот врезки памяти на связи.');
     }
@@ -1694,33 +1745,33 @@ function checkJsonSchemaNode(
   const expectedType = schema['type'];
   if (typeof expectedType === 'string') {
     if (expectedType === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) {
-      return `Поле ${pathLabel} должно быть JSON-объектом.`;
+      return tr(`Поле ${pathLabel} должно быть JSON-объектом.`);
     }
     if (expectedType === 'array' && !Array.isArray(value)) {
-      return `Поле ${pathLabel} должно быть массивом.`;
+      return tr(`Поле ${pathLabel} должно быть массивом.`);
     }
     if (expectedType === 'string' && typeof value !== 'string') {
-      return `Поле ${pathLabel} должно быть строкой.`;
+      return tr(`Поле ${pathLabel} должно быть строкой.`);
     }
     if (expectedType === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
-      return `Поле ${pathLabel} должно быть числом.`;
+      return tr(`Поле ${pathLabel} должно быть числом.`);
     }
     if (expectedType === 'integer' && (typeof value !== 'number' || !Number.isInteger(value))) {
-      return `Поле ${pathLabel} должно быть целым числом.`;
+      return tr(`Поле ${pathLabel} должно быть целым числом.`);
     }
     if (expectedType === 'boolean' && typeof value !== 'boolean') {
-      return `Поле ${pathLabel} должно быть булевым значением.`;
+      return tr(`Поле ${pathLabel} должно быть булевым значением.`);
     }
   }
   if (Array.isArray(schema['enum']) && !schema['enum'].some((item) => item === value)) {
-    return `Поле ${pathLabel} не входит в допустимые значения enum.`;
+    return tr(`Поле ${pathLabel} не входит в допустимые значения enum.`);
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const rec = value as Record<string, unknown>;
     if (Array.isArray(schema['required'])) {
       for (const reqKey of schema['required']) {
         if (typeof reqKey === 'string' && !Object.hasOwn(rec, reqKey)) {
-          return `Отсутствует обязательное поле «${reqKey}».`;
+          return tr(`Отсутствует обязательное поле «${reqKey}».`);
         }
       }
     }
@@ -1766,17 +1817,17 @@ export function validateJsonOutput(
   try {
     parsed = JSON.parse(extractJsonCandidate(rawOutput));
   } catch {
-    return { ok: false, error: 'Ответ не является корректным JSON.' };
+    return { ok: false, error: tr('Ответ не является корректным JSON.') };
   }
   if (rawSchema.trim()) {
     let schemaObj: unknown;
     try {
       schemaObj = JSON.parse(rawSchema);
     } catch {
-      return { ok: false, error: 'Указана некорректная JSON Schema в настройках узла.' };
+      return { ok: false, error: tr('Указана некорректная JSON Schema в настройках узла.') };
     }
     if (!schemaObj || typeof schemaObj !== 'object' || Array.isArray(schemaObj)) {
-      return { ok: false, error: 'JSON Schema должна быть JSON-объектом.' };
+      return { ok: false, error: tr('JSON Schema должна быть JSON-объектом.') };
     }
     const err = checkJsonSchemaNode(parsed, schemaObj as Record<string, unknown>, '$');
     if (err) return { ok: false, error: err };
@@ -1979,7 +2030,9 @@ export function evaluateAgentReadiness(
     savedWorkflowIds?: string[];
     extraGraphs?: Diagram[];
   },
+  locale: Locale = getActiveLocale(),
 ): AgentReadinessReport {
+  const t = (ru: string) => tr(ru, locale);
   const requirements = extractAgentRequirements(graph, env.extraGraphs ?? []);
   const missing: AgentReadinessIssue[] = [];
 
@@ -1991,7 +2044,7 @@ export function evaluateAgentReadiness(
         kind: 'provider',
         targetId: providerId,
         label,
-        message: `Подключите ключ или OAuth для провайдера ${label}.`,
+        message: t(`Подключите ключ или OAuth для провайдера ${label}.`),
       });
     }
   }
@@ -2003,14 +2056,14 @@ export function evaluateAgentReadiness(
         kind: 'mcp',
         targetId: serverName,
         label: `MCP: ${serverName}`,
-        message: `Добавьте и подключите MCP-сервер «${serverName}».`,
+        message: t(`Добавьте и подключите MCP-сервер «${serverName}».`),
       });
     } else if (!srv.connected) {
       missing.push({
         kind: 'mcp',
         targetId: serverName,
         label: `MCP: ${serverName}`,
-        message: `MCP-сервер «${serverName}» недоступен${srv.error ? ': ' + srv.error : '.'}`,
+        message: t(`MCP-сервер «${serverName}» недоступен${srv.error ? ': ' + srv.error : '.'}`),
       });
     }
   }
@@ -2021,8 +2074,8 @@ export function evaluateAgentReadiness(
         missing.push({
           kind: 'compaction_workflow',
           targetId: wfId,
-          label: `Граф сжатия: ${wfId}`,
-          message: `Сохраните граф-компрессор «${wfId}» в библиотеке.`,
+          label: t(`Граф сжатия: ${wfId}`),
+          message: t(`Сохраните граф-компрессор «${wfId}» в библиотеке.`),
         });
       }
     }
@@ -2031,8 +2084,8 @@ export function evaluateAgentReadiness(
         missing.push({
           kind: 'subworkflow',
           targetId: wfId,
-          label: `Дочерний граф: ${wfId}`,
-          message: `Сохраните дочерний граф-агент «${wfId}» в библиотеке.`,
+          label: t(`Дочерний граф: ${wfId}`),
+          message: t(`Сохраните дочерний граф-агент «${wfId}» в библиотеке.`),
         });
       }
     }
@@ -2045,11 +2098,12 @@ export function evaluateAgentReadiness(
         missing.push({
           kind: 'memory_connection',
           targetId: reqConn.id,
-          label: `Память (${reqConn.backend}): ${reqConn.id}`,
-          message:
+          label: t(`Память (${reqConn.backend}): ${reqConn.id}`),
+          message: t(
             conn && conn.backend !== reqConn.backend
               ? `Подключение памяти «${reqConn.id}» настроено для ${conn.backend}, требуется ${reqConn.backend}.`
               : `Настройте подключение памяти «${reqConn.id}» (${reqConn.backend}).`,
+          ),
         });
       }
     }
@@ -2059,5 +2113,28 @@ export function evaluateAgentReadiness(
     ready: missing.length === 0,
     requirements,
     missing,
+  };
+}
+
+export function localizeValidationIssues(
+  issues: readonly ValidationIssue[],
+  locale: Locale = getActiveLocale(),
+): ValidationIssue[] {
+  if (locale === 'ru') return [...issues];
+  return issues.map((issue) => ({ ...issue, message: tr(issue.message, locale) }));
+}
+
+export function localizeReadinessReport(
+  report: AgentReadinessReport,
+  locale: Locale = getActiveLocale(),
+): AgentReadinessReport {
+  if (locale === 'ru') return report;
+  return {
+    ...report,
+    missing: report.missing.map((item) => ({
+      ...item,
+      label: tr(item.label, locale),
+      message: tr(item.message, locale),
+    })),
   };
 }

@@ -1,4 +1,10 @@
-import { extractAgentRequirements, isValidProviderId, parseDiagram, TOOL_EXECUTION_MODES } from './workflow';
+import {
+  extractAgentRequirements,
+  isValidProviderId,
+  parseDiagram,
+  TOOL_EXECUTION_MODES,
+  tr,
+} from './workflow';
 import type { AgentRequirements, Diagram, NodeConfig, ToolExecutionModeChoice } from './workflow';
 import type { CompactionStrategy, SessionState, ToolPolicy, ToolPolicyRule, ToolRuleEffect } from './session';
 
@@ -90,11 +96,11 @@ export function buildHarnessBundle(input: {
 
 export function parseHarnessBundle(raw: unknown): HarnessBundle {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Выберите корректный JSON-пакет харнеса Weltsicht.');
+    throw new Error(tr('Выберите корректный JSON-пакет харнеса Weltsicht.'));
   }
   const data = raw as Record<string, unknown>;
   if (data['kind'] !== 'weltsicht.harness-bundle' || data['version'] !== 1) {
-    throw new Error('Ожидается пакет харнеса Weltsicht версии 1 (weltsicht.harness-bundle).');
+    throw new Error(tr('Ожидается пакет харнеса Weltsicht версии 1 (weltsicht.harness-bundle).'));
   }
   const workflow = parseDiagram(data['workflow']);
   const compactionWorkflow =
@@ -107,11 +113,11 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
   let session: HarnessSessionSpec | undefined;
   if (data['session'] !== undefined) {
     if (!data['session'] || typeof data['session'] !== 'object' || Array.isArray(data['session'])) {
-      throw new Error('Некорректный блок session в пакете харнеса.');
+      throw new Error(tr('Некорректный блок session в пакете харнеса.'));
     }
     const s = data['session'] as Record<string, unknown>;
     const provider = typeof s['provider'] === 'string' ? s['provider'].trim() : 'openai';
-    if (!isValidProviderId(provider)) throw new Error('Некорректный провайдер в пакете харнеса.');
+    if (!isValidProviderId(provider)) throw new Error(tr('Некорректный провайдер в пакете харнеса.'));
     const model =
       typeof s['model'] === 'string' && s['model'].trim() ? s['model'].trim().slice(0, 150) : 'gpt-6-sol';
     const thinkingLevel =
