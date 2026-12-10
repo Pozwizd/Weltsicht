@@ -1,6 +1,8 @@
 import type {
   AgentReadinessReport,
   ConditionOperator,
+  CustomCompactionTypeSpec,
+  CustomMemoryTypeSpec,
   Diagram,
   EvalCase,
   EvalModelOverride,
@@ -336,4 +338,26 @@ export const runtimeApi = {
     api<SessionBranchComparison>(
       `/sessions/${encodeURIComponent(id)}/compare?other=${encodeURIComponent(otherId)}`,
     ),
+  customTypes: () =>
+    api<{ memoryTypes: CustomMemoryTypeSpec[]; compactionTypes: CustomCompactionTypeSpec[] }>(
+      '/custom-types',
+    ),
+  saveCustomMemoryType: (spec: CustomMemoryTypeSpec) =>
+    api<CustomMemoryTypeSpec>('/custom-types/memory', {
+      method: 'POST',
+      body: JSON.stringify(spec),
+    }),
+  deleteCustomMemoryType: (id: string) =>
+    api<{ deleted: true; id: string }>(`/custom-types/memory/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  saveCustomCompactionType: (spec: CustomCompactionTypeSpec) =>
+    api<CustomCompactionTypeSpec>('/custom-types/compaction', {
+      method: 'POST',
+      body: JSON.stringify(spec),
+    }),
+  deleteCustomCompactionType: (id: string) =>
+    api<{ deleted: true; id: string }>(`/custom-types/compaction/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };

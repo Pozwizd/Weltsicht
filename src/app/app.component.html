@@ -208,10 +208,125 @@
               </button>
             }
           </div>
-          <button type="button" class="show-skipped memory-manage-btn" (click)="openMemoryConnections()">
-            Подключения памяти ({{ memoryConnections().length }})
+          @if (filteredCustomMemoryTypes().length) {
+            <div class="custom-type-list">
+              @for (spec of filteredCustomMemoryTypes(); track spec.id) {
+                <div class="custom-type-row">
+                  <button
+                    type="button"
+                    class="custom-type-card"
+                    [attr.aria-label]="'Добавить свой тип памяти: ' + spec.name"
+                    (click)="addCustomMemory(spec)"
+                  >
+                    <span class="shape-preview" [attr.data-color]="spec.color"
+                      ><svg><use href="#i-spark" /></svg></span
+                    ><span class="shape-caption"
+                      ><strong>{{ spec.name }} <span class="custom-type-badge">СВОЙ</span></strong>
+                      <small>{{ spec.description || spec.backend }}</small></span
+                    ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="custom-type-action"
+                    [attr.aria-label]="'Редактировать тип памяти ' + spec.name"
+                    title="Редактировать"
+                    (click)="openCustomBuilder('memory', spec)"
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    class="custom-type-action danger"
+                    [attr.aria-label]="'Удалить тип памяти ' + spec.name"
+                    title="Удалить"
+                    (click)="deleteCustomMemory(spec.id, $event)"
+                  >
+                    ×
+                  </button>
+                </div>
+              }
+            </div>
+          }
+          <div class="memory-palette-actions">
+            <button
+              type="button"
+              class="show-skipped custom-create-btn"
+              data-testid="open-custom-memory-builder"
+              (click)="openCustomBuilder('memory')"
+            >
+              + Тип памяти
+            </button>
+            <button type="button" class="show-skipped memory-manage-btn" (click)="openMemoryConnections()">
+              Подключения памяти ({{ memoryConnections().length }})
+            </button>
+          </div>
+          <div class="section-label memory-section-label">
+            СЖАТИЕ КОНТЕКСТА<span>{{ compactionShapeTotal }}</span>
+          </div>
+          <div class="shape-list">
+            @for (item of compactionShapes(); track item.type) {
+              <button
+                class="shape-card compaction-shape-card"
+                [attr.aria-label]="'Добавить: ' + item.name"
+                (click)="addShape(item.type)"
+              >
+                <span class="shape-preview" [attr.data-color]="item.color"
+                  ><svg><use [attr.href]="'#i-' + item.icon" /></svg></span
+                ><span class="shape-caption"
+                  ><strong>{{ item.name }}</strong
+                  ><small>{{ item.description }}</small></span
+                ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+              </button>
+            }
+          </div>
+          @if (filteredCustomCompactionTypes().length) {
+            <div class="custom-type-list">
+              @for (spec of filteredCustomCompactionTypes(); track spec.id) {
+                <div class="custom-type-row">
+                  <button
+                    type="button"
+                    class="custom-type-card"
+                    [attr.aria-label]="'Добавить свой тип сжатия: ' + spec.name"
+                    (click)="addCustomCompaction(spec)"
+                  >
+                    <span class="shape-preview" [attr.data-color]="spec.color"
+                      ><svg><use href="#i-layers" /></svg></span
+                    ><span class="shape-caption"
+                      ><strong>{{ spec.name }} <span class="custom-type-badge">СВОЙ</span></strong>
+                      <small>{{ spec.description || spec.strategy }}</small></span
+                    ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="custom-type-action"
+                    [attr.aria-label]="'Редактировать тип сжатия ' + spec.name"
+                    title="Редактировать"
+                    (click)="openCustomBuilder('compaction', spec)"
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    class="custom-type-action danger"
+                    [attr.aria-label]="'Удалить тип сжатия ' + spec.name"
+                    title="Удалить"
+                    (click)="deleteCustomCompaction(spec.id, $event)"
+                  >
+                    ×
+                  </button>
+                </div>
+              }
+            </div>
+          }
+          <button
+            type="button"
+            class="show-skipped custom-create-btn full-width"
+            data-testid="open-custom-compaction-builder"
+            (click)="openCustomBuilder('compaction')"
+          >
+            + Тип сжатия
           </button>
-          <p class="library-hint">Добавляйте узлы и связывайте их выходы со следующим шагом.</p>
+          <p class="library-hint">Добавляйте узлы, память и политики сжатия к AI-узлу.</p>
         } @else if (tab() === 'templates') {
           <div class="section-label">
             ГОТОВЫЕ СТРУКТУРЫ<span>{{ templates.length.toString().padStart(2, '0') }}</span>
@@ -485,6 +600,7 @@
                   [class.selected]="selectedLink()?.id === link.id"
                   [class.loop-link]="link.loop"
                   [class.memory-link]="link.targetPort === 'memory'"
+                  [class.compaction-link]="link.targetPort === 'compaction'"
                   role="button"
                   tabindex="0"
                   [attr.aria-label]="'Связь: ' + (link.label || 'основной выход')"
@@ -544,6 +660,7 @@
               <article
                 class="element thinking-node"
                 [class.memory-node]="isMemoryNode(node.type)"
+                [class.compaction-node]="isCompactionNode(node.type)"
                 [attr.data-type]="node.type"
                 [attr.data-node-id]="node.id"
                 [attr.data-color]="node.color"
@@ -601,6 +718,15 @@
                     class="input-port"
                     [title]="definition(node.type).inputs[0]?.name || 'Вход'"
                     [attr.aria-label]="'Вход узла ' + node.label"
+                    (pointerdown)="$event.stopPropagation()"
+                    (click)="pickTarget(node.id, $event)"
+                  ></button>
+                }
+                @if (node.type === 'agent') {
+                  <button
+                    class="input-port compaction-port"
+                    title="Вход сжатия контекста (Сжатие)"
+                    [attr.aria-label]="'Вход сжатия узла ' + node.label"
                     (pointerdown)="$event.stopPropagation()"
                     (click)="pickTarget(node.id, $event)"
                   ></button>
@@ -1024,7 +1150,11 @@
                 <strong>{{ port.name }} · {{ port.multiple ? 'несколько ветвей' : 'одна ветвь' }}</strong>
               } @empty {
                 <strong>{{
-                  isMemoryNode(node.type) ? 'Модуль памяти (без входящих шагов)' : 'Начало графа'
+                  isMemoryNode(node.type)
+                    ? 'Модуль памяти (без входящих шагов)'
+                    : isCompactionNode(node.type)
+                      ? 'Модуль сжатия (без входящих шагов)'
+                      : 'Начало графа'
                 }}</strong>
               }
               <span>Выходы</span>
@@ -1036,7 +1166,9 @@
                       ? 'набор результатов'
                       : port.dataType === 'memory'
                         ? 'память к AI-узлу'
-                        : 'текст'
+                        : port.dataType === 'compaction'
+                          ? 'политика сжатия к AI-узлу'
+                          : 'текст'
                   }}</strong
                 >
               } @empty {
@@ -1089,6 +1221,47 @@
                   }
                 </div>
               }
+              <div class="agent-compaction-summary" aria-label="Сжатие контекста узла">
+                <div class="agent-memory-head">
+                  <span class="field-caption">Сжатие контекста узла</span>
+                  @if (selectedAgentCompactionLink(); as comp) {
+                    <span class="compaction-pill">
+                      {{ comp.source.config.compactionStrategy }} ·
+                      {{ comp.source.config.compactionReserveTokens }}
+                    </span>
+                  } @else {
+                    <span class="compaction-pill off">по умолчанию</span>
+                  }
+                </div>
+                @if (selectedAgentCompactionLink(); as comp) {
+                  <button
+                    type="button"
+                    class="agent-memory-row compaction-row"
+                    (click)="selectNode(comp.source.id)"
+                  >
+                    <strong>{{ comp.source.label }}</strong>
+                    <small>{{
+                      comp.source.config.compactionFlushToMemory === 'off' ? 'без flush' : 'flush в память'
+                    }}</small>
+                  </button>
+                } @else {
+                  <div class="agent-compaction-quick">
+                    <button type="button" (click)="attachBuiltInCompactionToSelected('compaction_sliding')">
+                      + Окно
+                    </button>
+                    <button
+                      type="button"
+                      (click)="attachBuiltInCompactionToSelected('compaction_structured')"
+                    >
+                      + Секции
+                    </button>
+                    <button type="button" (click)="attachBuiltInCompactionToSelected('compaction_llm')">
+                      + LLM
+                    </button>
+                    <button type="button" (click)="openCustomBuilder('compaction')">+ Свой тип</button>
+                  </div>
+                }
+              </div>
               @if (nodeSelectableTools().length) {
                 <div class="node-tools">
                   <span class="field-caption">Инструменты узла</span>
@@ -1214,11 +1387,19 @@
               ><svg class="icon"><use href="#i-link" /></svg
             ></span>
             <div>
-              <strong>{{ link.targetPort === 'memory' ? 'Привязка памяти к циклу' : 'Связь шагов' }}</strong
+              <strong>{{
+                link.targetPort === 'memory'
+                  ? 'Привязка памяти к циклу'
+                  : link.targetPort === 'compaction'
+                    ? 'Привязка сжатия контекста'
+                    : 'Связь шагов'
+              }}</strong
               ><small>{{
                 link.targetPort === 'memory'
                   ? 'Точки врезки модуля памяти в AI-узел'
-                  : 'Передача результата следующему узлу'
+                  : link.targetPort === 'compaction'
+                    ? 'Политика автоматического сжатия контекста AI-узла'
+                    : 'Передача результата следующему узлу'
               }}</small>
             </div>
           </div>
@@ -1230,6 +1411,20 @@
               (change)="updateLink({ label: textValue($event) })"
           /></label>
           <p class="config-hint">{{ linkPortNames(link) }}</p>
+          @if (link.targetPort === 'compaction' && selectedCompactionLinkSource(); as compSource) {
+            <div class="inspector-section compaction-link-panel">
+              <h2>Параметры сжатия</h2>
+              <p class="config-hint">
+                Стратегия: <strong>{{ compSource.config.compactionStrategy }}</strong
+                ><br />Reserve: {{ compSource.config.compactionReserveTokens }} · KeepRecent:
+                {{ compSource.config.compactionKeepRecentTokens }} · Flush:
+                {{ compSource.config.compactionFlushToMemory === 'off' ? 'выкл' : 'вкл' }}
+              </p>
+              <button type="button" class="show-skipped" (click)="selectNode(compSource.id)">
+                Открыть модуль «{{ compSource.label }}»
+              </button>
+            </div>
+          }
           @if (link.targetPort === 'memory') {
             <div class="inspector-section memory-slots-panel" aria-label="Слоты жизненного цикла памяти">
               <h2>Слоты врезки в цикл</h2>
@@ -1655,6 +1850,22 @@
       (saveConnection)="saveMemoryConnection($event)"
       (deleteConnection)="deleteMemoryConnection($event)"
       (closed)="closeMemoryConnections()"
+    />
+  }
+}
+@defer (when customBuilderOpen()) {
+  @if (customBuilderOpen()) {
+    <app-custom-type-builder
+      [mode]="customBuilderMode()"
+      [initialMemory]="customBuilderEditMemory()"
+      [initialCompaction]="customBuilderEditCompaction()"
+      [memoryConnections]="memoryConnections()"
+      [savedWorkflows]="library()"
+      [busy]="customBuilderBusy()"
+      [error]="customBuilderError()"
+      (saveMemory)="saveCustomMemory($event)"
+      (saveCompaction)="saveCustomCompaction($event)"
+      (closed)="closeCustomBuilder()"
     />
   }
 }

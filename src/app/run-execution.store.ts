@@ -1,5 +1,7 @@
 import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
 import type {
+  CustomCompactionTypeSpec,
+  CustomMemoryTypeSpec,
   EvalCase,
   EvalModelOverride,
   ExternalMemoryBackend,
@@ -44,6 +46,8 @@ export class RunExecutionStore {
   readonly knowledgeDocs = signal<KnowledgeDocSummary[]>([]);
   readonly mcpServers = signal<McpServerStatus[]>([]);
   readonly memoryConnections = signal<MemoryConnectionStatus[]>([]);
+  readonly customMemoryTypes = signal<CustomMemoryTypeSpec[]>([]);
+  readonly customCompactionTypes = signal<CustomCompactionTypeSpec[]>([]);
   readonly workspaceExtensions = signal<WorkspaceExtensionStatus[]>([]);
   readonly evalSuite = signal<WorkflowEvalSuite | null>(null);
   readonly evalBusy = signal(false);
@@ -120,13 +124,14 @@ export class RunExecutionStore {
       this.health.set(await runtimeApi.health());
       this.library.set(await runtimeApi.list());
       this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
-      const [providers, tools, knowledge, mcp, memConns, extensions] = await Promise.all([
+      const [providers, tools, knowledge, mcp, memConns, extensions, customTypes] = await Promise.all([
         runtimeApi.providers().catch(() => []),
         runtimeApi.tools().catch(() => []),
         runtimeApi.knowledge().catch(() => []),
         runtimeApi.mcpStatus().catch(() => []),
         runtimeApi.memoryConnections().catch(() => []),
         runtimeApi.extensions().catch(() => []),
+        runtimeApi.customTypes().catch(() => ({ memoryTypes: [], compactionTypes: [] })),
       ]);
       this.providers.set(providers);
       this.modelsByProvider.set({});
@@ -136,6 +141,8 @@ export class RunExecutionStore {
       this.mcpServers.set(mcp);
       this.memoryConnections.set(memConns);
       this.workspaceExtensions.set(extensions);
+      this.customMemoryTypes.set(customTypes.memoryTypes);
+      this.customCompactionTypes.set(customTypes.compactionTypes);
       this.serverError.set('');
       const runId = this.runId();
       if (runId && !this.stream) {
@@ -165,6 +172,28 @@ export class RunExecutionStore {
 
   async deleteMemoryConnection(id: string): Promise<void> {
     this.memoryConnections.set(await runtimeApi.deleteMemoryConnection(id));
+  }
+
+  async saveCustomMemoryType(spec: CustomMemoryTypeSpec): Promise<CustomMemoryTypeSpec> {
+    const saved = await runtimeApi.saveCustomMemoryType(spec);
+    this.customMemoryTypes.update((all) => [saved, ...all.filter((item) => item.id !== saved.id)]);
+    return saved;
+  }
+
+  async deleteCustomMemoryType(id: string): Promise<void> {
+    await runtimeApi.deleteCustomMemoryType(id);
+    this.customMemoryTypes.update((all) => all.filter((item) => item.id !== id));
+  }
+
+  async saveCustomCompactionType(spec: CustomCompactionTypeSpec): Promise<CustomCompactionTypeSpec> {
+    const saved = await runtimeApi.saveCustomCompactionType(spec);
+    this.customCompactionTypes.update((all) => [saved, ...all.filter((item) => item.id !== saved.id)]);
+    return saved;
+  }
+
+  async deleteCustomCompactionType(id: string): Promise<void> {
+    await runtimeApi.deleteCustomCompactionType(id);
+    this.customCompactionTypes.update((all) => all.filter((item) => item.id !== id));
   }
 
   async saveWorkflow(): Promise<SavedWorkflow | undefined> {

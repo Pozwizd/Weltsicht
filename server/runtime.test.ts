@@ -11,9 +11,9 @@ import {
   makeLink,
   makeNode,
   parseDiagram,
-  templateDiagram,
   validateWorkflow,
 } from '../shared/workflow.js';
+import { templateDiagram } from '../shared/templates.js';
 import type { RunState, SavedWorkflow, WorkflowRevisionSnapshot } from '../shared/workflow.js';
 import { ApiError, openRuntime, WorkflowDoc, WorkspaceDoc } from './runtime.js';
 import { createApi } from './http.js';

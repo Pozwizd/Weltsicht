@@ -11,12 +11,12 @@ import type { HarnessBundle } from '../shared/pi-export.js';
 import {
   defaultConfig,
   parseDiagram,
-  templateDiagram,
   validateWorkflow,
   type Diagram,
   type TemplateKind,
   type ValidationIssue,
 } from '../shared/workflow.js';
+import { templateDiagram } from '../shared/templates.js';
 import { openRuntime } from './runtime.js';
 
 export type CliCommand = 'run' | 'validate' | 'export' | 'help';

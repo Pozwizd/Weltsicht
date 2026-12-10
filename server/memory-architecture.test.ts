@@ -11,10 +11,10 @@ import {
   makeMemoryLink,
   makeNode,
   parseDiagram,
-  templateDiagram,
   validateWorkflow,
   type TemplateKind,
 } from '../shared/workflow.js';
+import { templateDiagram } from '../shared/templates.js';
 
 function minimalAgentGraph() {
   const wf = emptyDiagram();

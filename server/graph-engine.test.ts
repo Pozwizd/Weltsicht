@@ -12,9 +12,9 @@ import {
   makeLink,
   makeNode,
   parseDiagram,
-  templateDiagram,
   validateWorkflow,
 } from '../shared/workflow.js';
+import { templateDiagram } from '../shared/templates.js';
 import type { Diagram, RunState } from '../shared/workflow.js';
 import { openRuntime, ApiError } from './runtime.js';
 

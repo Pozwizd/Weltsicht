@@ -4,10 +4,10 @@ import {
   makeLink,
   makeNode,
   STORAGE_KEY,
-  templateDiagram,
   type Diagram,
   type RunState,
 } from '../shared/workflow';
+import { templateDiagram } from '../shared/templates';
 
 test('human decisions remain accessible on a narrow touch screen', async ({ browser }, testInfo) => {
   const context = await browser.newContext({

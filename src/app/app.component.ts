@@ -14,13 +14,14 @@ import {
 import {
   AgentReadinessIssue,
   AgentReadinessReport,
-  buildHarnessBundle,
   CanvasLink,
   CanvasNode,
   COLORS,
   collectTransitiveGraphs,
   CompactionStrategy,
   ConditionOperator,
+  CustomCompactionTypeSpec,
+  CustomMemoryTypeSpec,
   Diagram,
   defaultInputPort,
   defaultMemorySlots,
@@ -30,10 +31,16 @@ import {
   evaluateAgentReadiness,
   ExternalMemoryBackend,
   formatMemorySlotsLabel,
+  instantiateCustomCompactionNode,
+  instantiateCustomMemoryNode,
+  isAttachmentNode,
+  isAttachmentPort,
   isBranchNode,
+  isCompactionNode,
   isMemoryNode,
   connectionIssue,
   layoutDiagram,
+  makeCompactionLink,
   makeLink,
   makeMemoryLink,
   makeNode,
@@ -56,7 +63,6 @@ import {
   StopOutcomeMode,
   subworkflowToolName,
   TemplateKind,
-  templateDiagram,
   WARN_MEMORY_PUSH_TOKENS,
   WorkflowRevisionSnapshot,
   WorkflowSchedule,
@@ -70,6 +76,7 @@ import { ProvidersAuthComponent } from './providers-auth.component';
 import { CanvasMenuComponent, CanvasMenu } from './canvas-menu.component';
 import { McpManagerComponent } from './mcp-manager.component';
 import { MemoryConnectionsComponent } from './memory-connections.component';
+import { CustomTypeBuilderComponent } from './custom-type-builder.component';
 import { RunnerPanelComponent } from './runner-panel.component';
 import { WorkflowOpsPanelComponent } from './workflow-ops-panel.component';
 import { extractFragment, instantiateFragment } from '../../shared/fragments';
@@ -95,6 +102,7 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
     CanvasMenuComponent,
     McpManagerComponent,
     MemoryConnectionsComponent,
+    CustomTypeBuilderComponent,
     RunnerPanelComponent,
     WorkflowOpsPanelComponent,
   ],
@@ -123,6 +131,14 @@ export class AppComponent {
   readonly memoryConnectionsInitialBackend = signal<ExternalMemoryBackend | undefined>(undefined);
   readonly memoryConnectionsBusy = signal(false);
   readonly memoryConnectionsError = signal('');
+  readonly customMemoryTypes = this.runStore.customMemoryTypes;
+  readonly customCompactionTypes = this.runStore.customCompactionTypes;
+  readonly customBuilderOpen = signal(false);
+  readonly customBuilderMode = signal<'memory' | 'compaction'>('memory');
+  readonly customBuilderEditMemory = signal<CustomMemoryTypeSpec | null>(null);
+  readonly customBuilderEditCompaction = signal<CustomCompactionTypeSpec | null>(null);
+  readonly customBuilderBusy = signal(false);
+  readonly customBuilderError = signal('');
   private drag: {
     id: string;
     x: number;
@@ -370,6 +386,8 @@ export class AppComponent {
   readonly showValidation = signal(false);
   readonly isBranchNode = isBranchNode;
   readonly isMemoryNode = isMemoryNode;
+  readonly isCompactionNode = isCompactionNode;
+  readonly isAttachmentNode = isAttachmentNode;
   readonly requiresMemoryConnection = requiresMemoryConnection;
   readonly resolveMemoryConnectionId = resolveMemoryConnectionId;
   readonly maxMemoryPushTokens = MAX_MEMORY_PUSH_TOKENS;
@@ -381,8 +399,12 @@ export class AppComponent {
     { id: 'onAfterStep', label: 'onAfterStep · Быстрая запись после шага' },
     { id: 'onCycleComplete', label: 'onCycleComplete · Консолидация на выходе из цикла' },
   ];
-  readonly flowShapeTotal = this.shapes.filter((s) => !isMemoryNode(s.type)).length;
-  readonly memoryShapeTotal = this.shapes.filter((s) => isMemoryNode(s.type)).length;
+  readonly builtInShapes = this.shapes.filter(
+    (s) => s.type !== 'memory_custom' && s.type !== 'compaction_custom',
+  );
+  readonly flowShapeTotal = this.builtInShapes.filter((s) => !isAttachmentNode(s.type)).length;
+  readonly memoryShapeTotal = this.builtInShapes.filter((s) => isMemoryNode(s.type)).length;
+  readonly compactionShapeTotal = this.builtInShapes.filter((s) => isCompactionNode(s.type)).length;
   readonly linkOutput = signal<CanvasLink['output']>('default');
   readonly colors = COLORS;
   readonly worldW = WORLD_W;
@@ -460,6 +482,19 @@ export class AppComponent {
       return slots.includes('onBeforeStep') ? sum + (item.source.config.memoryPushTokens ?? 0) : sum;
     }, 0),
   );
+  readonly selectedAgentCompactionLink = computed(() => {
+    const node = this.selectedNode();
+    if (node?.type !== 'agent') return undefined;
+    const link = this.links().find((l) => l.to === node.id && l.targetPort === 'compaction');
+    if (!link) return undefined;
+    const source = this.nodes().find((n) => n.id === link.from);
+    return source ? { link, source } : undefined;
+  });
+  readonly selectedCompactionLinkSource = computed(() => {
+    const link = this.selectedLink();
+    if (!link || link.targetPort !== 'compaction') return undefined;
+    return this.nodes().find((n) => n.id === link.from);
+  });
   readonly selectionToolbar = computed(() => {
     const node = this.selectedNode();
     const link = this.selectedLink();
@@ -476,8 +511,27 @@ export class AppComponent {
       `${s.name} ${s.description}`.toLowerCase().includes(this.search().toLowerCase()),
     ),
   );
-  readonly flowShapes = computed(() => this.filteredShapes().filter((s) => !isMemoryNode(s.type)));
-  readonly memoryShapes = computed(() => this.filteredShapes().filter((s) => isMemoryNode(s.type)));
+  readonly flowShapes = computed(() =>
+    this.filteredShapes().filter(
+      (s) => s.type !== 'memory_custom' && s.type !== 'compaction_custom' && !isAttachmentNode(s.type),
+    ),
+  );
+  readonly memoryShapes = computed(() =>
+    this.filteredShapes().filter((s) => s.type !== 'memory_custom' && isMemoryNode(s.type)),
+  );
+  readonly compactionShapes = computed(() =>
+    this.filteredShapes().filter((s) => s.type !== 'compaction_custom' && isCompactionNode(s.type)),
+  );
+  readonly filteredCustomMemoryTypes = computed(() =>
+    this.customMemoryTypes().filter((item) =>
+      `${item.name} ${item.description} ${item.backend}`.toLowerCase().includes(this.search().toLowerCase()),
+    ),
+  );
+  readonly filteredCustomCompactionTypes = computed(() =>
+    this.customCompactionTypes().filter((item) =>
+      `${item.name} ${item.description} ${item.strategy}`.toLowerCase().includes(this.search().toLowerCase()),
+    ),
+  );
   readonly filteredNodes = computed(() =>
     this.nodes().filter((n) => n.label.toLowerCase().includes(this.search().toLowerCase())),
   );
@@ -563,6 +617,15 @@ export class AppComponent {
       return;
     }
     this.shape.set(kind);
+    const targetAgent = this.selectedNode()?.type === 'agent' ? this.selectedNode() : undefined;
+    if (targetAgent && isAttachmentNode(kind)) {
+      const pos = this.viewport.freePosition(targetAgent.x - 10, targetAgent.y - 160, this.nodes());
+      const node = makeNode(kind, pos.x, pos.y);
+      this.placeNodeOnCanvas(node, targetAgent.id);
+      this.setTool('select');
+      this.sidebarOpen.set(false);
+      return;
+    }
     const { w, h } = this.size();
     const v = this.view();
     const offset = (this.nodes().length % 5) * 24;
@@ -669,9 +732,11 @@ export class AppComponent {
                     ]
                   : node && isMemoryNode(node.type)
                     ? [{ id: 'next', label: 'Подключить к AI-узлу…', icon: 'plus' }]
-                    : node?.type !== 'output'
-                      ? [{ id: 'next', label: 'Добавить следующий шаг…', icon: 'plus' }]
-                      : []),
+                    : node && isCompactionNode(node.type)
+                      ? [{ id: 'next', label: 'Подключить сжатие к AI-узлу…', icon: 'plus' }]
+                      : node?.type !== 'output'
+                        ? [{ id: 'next', label: 'Добавить следующий шаг…', icon: 'plus' }]
+                        : []),
                 { id: 'duplicate', label: 'Дублировать', icon: 'copy', shortcut: 'Ctrl D' },
                 { id: 'copy', label: 'Скопировать', icon: 'copy', shortcut: 'Ctrl C' },
                 { id: 'save-fragment', label: 'Сохранить как приём…', icon: 'layers' },
@@ -769,15 +834,19 @@ export class AppComponent {
   ): void {
     const sourceNode = source ? this.nodes().find((item) => item.id === source) : undefined;
     const memorySource = Boolean(sourceNode && isMemoryNode(sourceNode.type));
-    const choices = memorySource
-      ? (['agent'] as NodeType[])
-      : this.shapes
-          .filter(
-            (item) =>
-              (!source || (!isMemoryNode(item.type) && item.inputs.length > 0)) &&
-              (!linkId || (item.outputs.length === 1 && item.outputs[0].id === 'default')),
-          )
-          .map((item) => item.type);
+    const compSource = Boolean(sourceNode && isCompactionNode(sourceNode.type));
+    const choices =
+      memorySource || compSource
+        ? (['agent'] as NodeType[])
+        : this.shapes
+            .filter(
+              (item) =>
+                item.type !== 'memory_custom' &&
+                item.type !== 'compaction_custom' &&
+                (!source || (!isAttachmentNode(item.type) && item.inputs.length > 0)) &&
+                (!linkId || (item.outputs.length === 1 && item.outputs[0].id === 'default')),
+            )
+            .map((item) => item.type);
     this.showCanvasMenu({
       x,
       y,
@@ -789,13 +858,15 @@ export class AppComponent {
         ? 'Вставить шаг в связь'
         : memorySource
           ? 'Подключить память к AI-узлу'
-          : source
-            ? output === 'true'
-              ? 'Следующий шаг · Да'
-              : output === 'false'
-                ? 'Следующий шаг · Нет'
-                : 'Следующий шаг'
-            : 'Добавить узел',
+          : compSource
+            ? 'Подключить сжатие к AI-узлу'
+            : source
+              ? output === 'true'
+                ? 'Следующий шаг · Да'
+                : output === 'false'
+                  ? 'Следующий шаг · Нет'
+                  : 'Следующий шаг'
+              : 'Добавить узел',
       actions: [],
       choices,
     });
@@ -869,13 +940,18 @@ export class AppComponent {
     } else if (menu.source) {
       const sourceNode = nodes.find((item) => item.id === menu.source);
       if (sourceNode && isMemoryNode(sourceNode.type) && type === 'agent') {
-        links = [...links, makeMemoryLink(sourceNode.id, node.id, sourceNode.type)];
+        links = [
+          ...links,
+          makeMemoryLink(sourceNode.id, node.id, sourceNode.type, undefined, sourceNode.config.memoryBackend),
+        ];
         if (sourceNode.type === 'memory_experiential') {
           const guarded = this.ensureRawLedgerForExperiential(nodes, links, node.id);
           nodes = guarded.nodes;
           links = guarded.links;
           autoStateAdded = guarded.autoAdded;
         }
+      } else if (sourceNode && isCompactionNode(sourceNode.type) && type === 'agent') {
+        links = [...links, makeCompactionLink(sourceNode.id, node.id, sourceNode.label)];
       } else {
         links = [...links, makeLink(menu.source, node.id, menu.output, defaultInputPort(node.type))];
       }
@@ -1256,8 +1332,8 @@ export class AppComponent {
       this.notify('У задачи нет входящих связей.');
       return;
     }
-    if (isMemoryNode(target.type)) {
-      this.notify('У модуля памяти нет входящих связей.');
+    if (isAttachmentNode(target.type)) {
+      this.notify('У модулей памяти и сжатия нет входящих связей.');
       return;
     }
     if (this.links().length >= 600) {
@@ -1273,7 +1349,7 @@ export class AppComponent {
         this.notify('Этот модуль памяти уже подключён к AI-узлу.');
         return;
       }
-      const memLink = makeMemoryLink(from, id, source.type);
+      const memLink = makeMemoryLink(from, id, source.type, undefined, source.config.memoryBackend);
       const memIssue = connectionIssue(this.diagram(), memLink);
       if (memIssue) {
         this.notify(memIssue);
@@ -1294,6 +1370,22 @@ export class AppComponent {
       if (autoAdded) {
         this.notify('Автоматически подключён State & Ledger (сырой журнал) для страховки Hindsight.');
       }
+      return;
+    }
+    if (isCompactionNode(source.type)) {
+      if (target.type !== 'agent') {
+        this.notify('Модуль сжатия подключается только к входу «Сжатие» AI-узла.');
+        return;
+      }
+      const compLink = makeCompactionLink(from, id, source.label);
+      const compIssue = connectionIssue(this.diagram(), compLink);
+      if (compIssue) {
+        this.notify(compIssue);
+        return;
+      }
+      this.docStore.commit({ ...this.diagram(), links: [...this.links(), compLink] });
+      this.selection.set({ type: 'link', id: compLink.id });
+      this.linkFrom.set(null);
       return;
     }
     if (this.links().some((l) => l.from === from && l.to === id && l.output === this.linkOutput())) {
@@ -1480,12 +1572,13 @@ export class AppComponent {
   confirmDiagram(): void {
     const action = this.pendingAction();
     if (action === 'saved' && this.savedToOpen) this.openSaved(this.savedToOpen);
-    else if (action && action !== 'saved') this.loadDiagram(action);
+    else if (action && action !== 'saved') void this.loadDiagram(action);
     this.pendingAction.set(null);
   }
 
-  private loadDiagram(action: 'new' | TemplateKind): void {
-    const graph = action === 'new' ? emptyDiagram() : templateDiagram(action);
+  private async loadDiagram(action: 'new' | TemplateKind): Promise<void> {
+    const graph =
+      action === 'new' ? emptyDiagram() : (await import('../../shared/templates')).templateDiagram(action);
     if (this.size().w < 600 && (action === 'starter' || action === 'research')) {
       graph.nodes = graph.nodes.map((node, index) => ({ ...node, x: 100, y: 80 + index * 180 }));
     }
@@ -1799,6 +1892,16 @@ export class AppComponent {
         ? 'SQLite опыт · без подключения'
         : `${node.config.memoryBackend} · ${resolveMemoryConnectionId(node)}`;
     }
+    if (node.type === 'memory_custom') {
+      return requiresMemoryConnection(node.config.memoryBackend)
+        ? `${node.config.memoryBackend} · ${resolveMemoryConnectionId(node)}`
+        : `${node.config.memoryBackend} · свой`;
+    }
+    if (isCompactionNode(node.type)) {
+      const strat = node.config.compactionStrategy ?? 'default';
+      const flushTag = node.config.compactionFlushToMemory === 'off' ? '' : ' · flush';
+      return `${strat} · ${node.config.compactionReserveTokens}/${node.config.compactionKeepRecentTokens}${flushTag}`;
+    }
     return this.definition(node.type).description;
   }
 
@@ -1852,7 +1955,13 @@ export class AppComponent {
                   ? Math.max(0, Math.min(50, Math.round(this.numberValue(event)) || 0))
                   : field === 'memoryPushTokens'
                     ? Math.max(0, Math.min(MAX_MEMORY_PUSH_TOKENS, Math.round(this.numberValue(event)) || 0))
-                    : this.textValue(event),
+                    : field === 'compactionReserveTokens'
+                      ? Math.max(1000, Math.min(200000, Math.round(this.numberValue(event)) || 16384))
+                      : field === 'compactionKeepRecentTokens'
+                        ? Math.max(500, Math.min(100000, Math.round(this.numberValue(event)) || 20000))
+                        : field === 'compactionBackgroundTokens'
+                          ? Math.max(0, Math.min(200000, Math.round(this.numberValue(event)) || 0))
+                          : this.textValue(event),
         },
       });
   }
@@ -1909,6 +2018,150 @@ export class AppComponent {
     } finally {
       this.memoryConnectionsBusy.set(false);
     }
+  }
+
+  openCustomBuilder(
+    mode: 'memory' | 'compaction',
+    editItem?: CustomMemoryTypeSpec | CustomCompactionTypeSpec,
+  ): void {
+    this.customBuilderError.set('');
+    this.customBuilderMode.set(mode);
+    this.customBuilderEditMemory.set(mode === 'memory' ? ((editItem as CustomMemoryTypeSpec) ?? null) : null);
+    this.customBuilderEditCompaction.set(
+      mode === 'compaction' ? ((editItem as CustomCompactionTypeSpec) ?? null) : null,
+    );
+    this.customBuilderOpen.set(true);
+  }
+
+  closeCustomBuilder(): void {
+    this.customBuilderOpen.set(false);
+    this.customBuilderError.set('');
+    this.customBuilderEditMemory.set(null);
+    this.customBuilderEditCompaction.set(null);
+  }
+
+  async saveCustomMemory(event: { spec: CustomMemoryTypeSpec; placeOnCanvas: boolean }): Promise<void> {
+    this.customBuilderBusy.set(true);
+    this.customBuilderError.set('');
+    try {
+      const saved = await this.runStore.saveCustomMemoryType(event.spec);
+      this.closeCustomBuilder();
+      if (event.placeOnCanvas) {
+        this.addCustomMemory(saved);
+      } else {
+        this.notify(`Тип памяти «${saved.name}» сохранён в палитру.`);
+      }
+    } catch (error) {
+      this.customBuilderError.set(
+        error instanceof Error ? error.message : 'Не удалось сохранить пользовательский тип памяти.',
+      );
+    } finally {
+      this.customBuilderBusy.set(false);
+    }
+  }
+
+  async saveCustomCompaction(event: {
+    spec: CustomCompactionTypeSpec;
+    placeOnCanvas: boolean;
+  }): Promise<void> {
+    this.customBuilderBusy.set(true);
+    this.customBuilderError.set('');
+    try {
+      const saved = await this.runStore.saveCustomCompactionType(event.spec);
+      this.closeCustomBuilder();
+      if (event.placeOnCanvas) {
+        this.addCustomCompaction(saved);
+      } else {
+        this.notify(`Тип сжатия «${saved.name}» сохранён в палитру.`);
+      }
+    } catch (error) {
+      this.customBuilderError.set(
+        error instanceof Error ? error.message : 'Не удалось сохранить пользовательский тип сжатия.',
+      );
+    } finally {
+      this.customBuilderBusy.set(false);
+    }
+  }
+
+  async deleteCustomMemory(id: string, event: Event): Promise<void> {
+    event.stopPropagation();
+    await this.runStore.deleteCustomMemoryType(id).catch(() => undefined);
+  }
+
+  async deleteCustomCompaction(id: string, event: Event): Promise<void> {
+    event.stopPropagation();
+    await this.runStore.deleteCustomCompactionType(id).catch(() => undefined);
+  }
+
+  addCustomMemory(spec: CustomMemoryTypeSpec): void {
+    const targetAgent = this.selectedNode()?.type === 'agent' ? this.selectedNode() : undefined;
+    const pos = targetAgent
+      ? this.viewport.freePosition(targetAgent.x - 10, targetAgent.y - 160, this.nodes())
+      : this.centerFreePosition();
+    const node = instantiateCustomMemoryNode(spec, pos.x, pos.y);
+    this.placeNodeOnCanvas(node, targetAgent?.id, spec.defaultSlots);
+    this.setTool('select');
+    this.sidebarOpen.set(false);
+  }
+
+  addCustomCompaction(spec: CustomCompactionTypeSpec): void {
+    const targetAgent = this.selectedNode()?.type === 'agent' ? this.selectedNode() : undefined;
+    const pos = targetAgent
+      ? this.viewport.freePosition(targetAgent.x + 120, targetAgent.y - 160, this.nodes())
+      : this.centerFreePosition();
+    const node = instantiateCustomCompactionNode(spec, pos.x, pos.y);
+    this.placeNodeOnCanvas(node, targetAgent?.id);
+    this.setTool('select');
+    this.sidebarOpen.set(false);
+  }
+
+  attachBuiltInCompactionToSelected(
+    kind: 'compaction_sliding' | 'compaction_structured' | 'compaction_llm',
+  ): void {
+    const targetAgent = this.selectedNode();
+    if (!targetAgent || targetAgent.type !== 'agent') return;
+    const pos = this.viewport.freePosition(targetAgent.x + 120, targetAgent.y - 160, this.nodes());
+    this.placeNodeOnCanvas(makeNode(kind, pos.x, pos.y), targetAgent.id);
+  }
+
+  private centerFreePosition(): { x: number; y: number } {
+    const { w, h } = this.size();
+    const v = this.view();
+    const offset = (this.nodes().length % 5) * 24;
+    return this.viewport.freePosition(
+      (w / 2 - v.x) / v.zoom - NODE_W / 2 + offset,
+      (h / 2 - v.y) / v.zoom - NODE_H / 2 + offset,
+      this.nodes(),
+    );
+  }
+
+  private placeNodeOnCanvas(node: CanvasNode, attachAgentId?: string, defaultSlots?: MemorySlot[]): void {
+    if (this.nodes().length >= 200) {
+      this.notify('В графе уже 200 узлов.');
+      return;
+    }
+    const p = this.viewport.clamp(node.x, node.y);
+    const placed: CanvasNode = { ...node, x: p.x, y: p.y };
+    const nextNodes = [...this.nodes(), placed];
+    let nextLinks = this.links();
+    if (attachAgentId) {
+      if (isMemoryNode(placed.type)) {
+        nextLinks = [
+          ...nextLinks,
+          makeMemoryLink(placed.id, attachAgentId, placed.type, defaultSlots, placed.config.memoryBackend),
+        ];
+      } else if (isCompactionNode(placed.type)) {
+        const existingComp = nextLinks.some((l) => l.to === attachAgentId && l.targetPort === 'compaction');
+        if (existingComp) {
+          this.notify('К AI-узлу уже подключён модуль сжатия (удалите старую связь, чтобы заменить).');
+        } else {
+          nextLinks = [...nextLinks, makeCompactionLink(placed.id, attachAgentId, placed.label)];
+        }
+      }
+    }
+    this.docStore.commit({ ...this.diagram(), nodes: nextNodes, links: nextLinks });
+    this.selection.set({ type: 'node', id: placed.id });
+    this.viewport.revealNode(placed);
   }
 
   async deleteMemoryConnection(id: string): Promise<void> {

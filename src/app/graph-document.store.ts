@@ -4,7 +4,9 @@ import {
   defaultMemorySlots,
   emptyDiagram,
   formatMemorySlotsLabel,
+  isAttachmentPort,
   isBranchNode,
+  isCompactionNode,
   isMemoryNode,
   makeNode,
   nodeDefinition,
@@ -195,7 +197,7 @@ export class GraphDocumentStore {
     for (const link of current.links) {
       const next = { ...link };
       if (next.to === id) {
-        if (next.targetPort === 'memory') {
+        if (isAttachmentPort(next.targetPort)) {
           if (type !== 'agent') continue;
         } else {
           if (!definition.inputs.length) continue;
@@ -214,11 +216,18 @@ export class GraphDocumentStore {
           next.output = 'default';
           next.targetPort = 'memory';
           next.dashed = true;
-          const slots = defaultMemorySlots(type);
+          const slots = defaultMemorySlots(type, fresh.config.memoryBackend);
           next.memorySlots = slots;
           next.label = formatMemorySlotsLabel(slots);
+        } else if (isCompactionNode(type)) {
+          if (!target || target.type !== 'agent') continue;
+          next.output = 'default';
+          next.targetPort = 'compaction';
+          next.dashed = true;
+          delete next.memorySlots;
+          next.label = 'Сжатие';
         } else {
-          if (isMemoryNode(node.type)) {
+          if (isMemoryNode(node.type) || isCompactionNode(node.type)) {
             if (!target || !nodeDefinition(target.type).inputs.length) continue;
             next.targetPort = defaultInputPort(target.type);
             next.dashed = false;

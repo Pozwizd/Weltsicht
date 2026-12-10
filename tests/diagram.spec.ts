@@ -1,14 +1,15 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { emptyDiagram, makeLink, makeNode, templateDiagram } from '../shared/workflow';
+import { emptyDiagram, makeLink, makeNode } from '../shared/workflow';
+import { templateDiagram } from '../shared/templates';
 
 test('shows a thinking constructor and connected Pi Durable runtime', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Соберите ход мысли.' })).toBeVisible();
   await expect(page.locator('.runtime-badge')).toHaveClass(/online/);
-  await expect(page.locator('.shape-card')).toHaveCount(15);
+  await expect(page.locator('.shape-card')).toHaveCount(18);
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
   await page.screenshot({ path: testInfo.outputPath('thinking-workspace.png') });
 });

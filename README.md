@@ -131,7 +131,12 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
   - `Experiential Memory` (`memory_experiential`) — долгая биографическая память и ментальные модели (внешние `Hindsight` / `Graphiti` или локальный банк SQLite `ExperientialBankDoc`).
 - **4 стандартных слота жизненного цикла на связях (`CanvasLink.memorySlots`):** `onCycleBoot` (кэшируемая шапка), `onBeforeStep [Push]` (ограниченный авто-впрыск), `stepTools [Pull]` (инструменты `state_get/set`, `ledger_query`, `wiki_list/read/write`, `rag_search`, `hindsight_recall/retain` только связанному AI-узлу), `onAfterStep` и `onCycleComplete` (единовременная консолидация на выходе из цикла).
 - **4 архетипа («Структуры») и 4 жёстких правила валидации:** архетипы **Компаньон**, **Инженерный воркер**, **Гибрид Ментор** и **Исследователь знаний**; проверка одного экстрактора диалога (`dialogue`), обязательного сырого следа `State & Ledger` при `Experiential Memory` (с авто-подключением на холсте), запрет `onAfterStep` у `Experiential Memory` внутри цикла и бюджет `onBeforeStep <= 2500` токенов.
-- **Подключения памяти (`GET/PUT/DELETE /api/memory-connections`):** локальные `.md`/SQLite/BM25 узлы готовы сразу, а внешние `Hindsight`, `Graphiti`, `Qdrant`, `pgvector` и `PostgreSQL` настраиваются через **«Подключения памяти»** или чеклист **«Готовность агента»** с хранением секретов только в `${database}.memory-connections.json` на сервере.
+- **Подключения памяти (`GET/PUT/DELETE /api/memory-connections`):** локальные `.md`/SQLite/BM25 узлы готовы сразу, а внешние `Hindsight`, `Graphiti`, `Qdrant`, `pgvector`, `PostgreSQL` и `http_webhook` настраиваются через **«Подключения памяти»** или чеклист **«Готовность агента»** с хранением секретов только в `${database}.memory-connections.json` на сервере.
+
+### Конструктор типов памяти и визуальные политики сжатия контекста (v0.11)
+
+- **Пользовательские типы памяти (`+ Тип памяти`, `memory_custom`):** визуальный конструктор в палитре для сохранения переиспользуемых модулей памяти в SQLite (`/api/custom-types/memory`), включая адаптер **HTTP Webhook / Custom API (`http_webhook`)** с автоматическими вызовами `/recall`, `/retain` и Pull-инструментами `custom_memory_query` / `custom_memory_store`.
+- **Выделенный порт «Сжатие» и 3+1 политики сжатия контекста (`СЖАТИЕ КОНТЕКСТА`):** отдельные модули на холсте (`Скользящее окно` `compaction_sliding`, `Структурированное сжатие` `compaction_structured`, `LLM-суммаризатор` `compaction_llm` и свои типы `+ Тип сжатия` `compaction_custom`), подключаемые к верхнему порту **«Сжатие»** `AI-узла`. Позволяют настраивать пороги Pi Durable (`reserveTokens`, `keepRecentTokens`, `backgroundTokens`), стратегию (включая `custom_prompt` и граф-компрессор) и **Pre-Compaction Memory Flush** (сброс ключевых фактов в подключённые модули памяти до сжатия).
 
 ## Проверки и структура репозитория
 
@@ -145,7 +150,7 @@ npm run build
 
 - `shared/`: `workflow.ts`, `node-registry.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`.
 - `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `sessions.ts`, `memory-engine.ts`, `memory-connections.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `published-mcp.ts`, `http.ts` (API + статика SPA), `cli.ts`.
-- `src/app/`: редактор холста и lazy-панели на `@defer` (`runner-panel`, `workflow-ops-panel`, `memory-connections`, `providers-auth`, `mcp-manager`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
+- `src/app/`: редактор холста и lazy-панели на `@defer` (`custom-type-builder`, `runner-panel`, `workflow-ops-panel`, `memory-connections`, `providers-auth`, `mcp-manager`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
 - `examples/`: переносимый пакет [examples/verify-fix.harness.json](examples/verify-fix.harness.json) и расширение [examples/extensions/project-info.mjs](examples/extensions/project-info.mjs).
 
 ## Лицензия и участие

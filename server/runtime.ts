@@ -54,10 +54,10 @@ import {
   parseCustomMemoryType,
   parseDiagram,
   subworkflowToolName,
-  templateDiagram,
   validateJsonOutput,
   validateWorkflow,
 } from '../shared/workflow.js';
+import { templateDiagram } from '../shared/templates.js';
 import type {
   AgentReadinessReport,
   CanvasNode,

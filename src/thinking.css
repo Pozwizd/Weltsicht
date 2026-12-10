@@ -2864,3 +2864,137 @@ app-run-comparison {
   flex-direction: column;
   gap: 6px;
 }
+.thinking-node.compaction-node {
+  border-style: dotted;
+}
+.link-group.compaction-link .link {
+  stroke: #c29ef3;
+}
+.input-port.compaction-port {
+  left: auto;
+  right: 52px;
+  top: -7px;
+  border-color: #c29ef3;
+  background: #261b35;
+}
+.input-port.compaction-port:hover {
+  border-color: #dec8fb;
+  background: #4e3470;
+}
+.memory-palette-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+.memory-palette-actions .memory-manage-btn {
+  margin-top: 0;
+}
+.custom-create-btn {
+  justify-content: center;
+  border-color: #467862;
+  color: #bcebd6;
+}
+.custom-create-btn.full-width {
+  width: 100%;
+  margin-top: 8px;
+}
+.custom-type-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.custom-type-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 4px;
+  align-items: stretch;
+}
+.custom-type-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px dashed #3f6355;
+  border-radius: 8px;
+  background: #17231e;
+  color: #e4ede6;
+  text-align: left;
+  cursor: pointer;
+}
+.custom-type-card:hover {
+  border-color: #6ab597;
+  background: #1c2c26;
+}
+.custom-type-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  font-size: 9px;
+  font-weight: 700;
+  background: #27483b;
+  color: #9be2c9;
+  vertical-align: middle;
+}
+.custom-type-action {
+  width: 24px;
+  border: 1px solid #2e453b;
+  border-radius: 7px;
+  background: #151f1b;
+  color: #b5cbbf;
+  cursor: pointer;
+  font-size: 12px;
+}
+.custom-type-action:hover {
+  border-color: #5a8c78;
+}
+.custom-type-action.danger:hover {
+  border-color: #964955;
+  color: #f3b3bb;
+}
+.agent-compaction-summary {
+  margin-top: 10px;
+  padding: 9px;
+  border: 1px solid #44355a;
+  border-radius: 8px;
+  background: #191522;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.compaction-pill {
+  padding: 2px 7px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #36254e;
+  color: #dec8fb;
+}
+.compaction-pill.off {
+  background: #26292d;
+  color: #a9b2ba;
+}
+.agent-memory-row.compaction-row {
+  border-color: #4b3966;
+  background: #211a2e;
+}
+.agent-compaction-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.agent-compaction-quick button {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #473660;
+  background: #231c30;
+  color: #dec8fb;
+  font-size: 11px;
+  cursor: pointer;
+}
+.agent-compaction-quick button:hover {
+  border-color: #9d75d8;
+}

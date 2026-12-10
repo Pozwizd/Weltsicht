@@ -12,12 +12,12 @@ import {
   makeLink,
   makeNode,
   subworkflowToolName,
-  templateDiagram,
   validateWorkflow,
   type AgentReadinessReport,
   type RunState,
   type TemplateKind,
 } from '../shared/workflow.js';
+import { templateDiagram } from '../shared/templates.js';
 import { openRuntime } from './runtime.js';
 import { createApi } from './http.js';
 

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { type Diagram, emptyDiagram, makeNode, STORAGE_KEY, templateDiagram } from '../shared/workflow';
+import { type Diagram, emptyDiagram, makeNode, STORAGE_KEY } from '../shared/workflow';
+import { templateDiagram } from '../shared/templates';
 
 async function seed(page: Page, graph: Diagram) {
   await page.addInitScript(({ graph, key }) => localStorage.setItem(key, JSON.stringify({ graph })), {

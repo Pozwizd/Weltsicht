@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { buildHarnessBundle } from '../shared/pi-export';
-import { templateDiagram as buildTemplateDiagram } from '../shared/workflow';
+import { templateDiagram as buildTemplateDiagram } from '../shared/templates';
 import { emptyDiagram, makeLink, makeNode } from '../shared/workflow';
 
 test('supports session creation, Context X-Ray edits across reload, fork tree, and session-linked graph turns', async ({
