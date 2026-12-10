@@ -79,6 +79,7 @@ import type {
   ToolExecutionModeChoice,
 } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { type MemoryBinding, MemoryBindingsDoc } from './memory-engine.js';
 
 const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
 const MUTATING_TOOLS = new Set(['write', 'edit', 'bash', 'powershell']);
@@ -101,6 +102,34 @@ export type GenerationGuardState = {
   yieldCheckValue: string;
   maxRepairs: number;
 };
+
+export type AgentCompactionDocState = {
+  active: boolean;
+  strategy: CompactionStrategy;
+  compactionWorkflowId: string;
+  promptText: string;
+  flushToMemory: 'on' | 'off';
+  provider: string;
+  modelId: string;
+};
+
+export const AgentCompactionDoc = defineDoc<AgentCompactionDocState>({
+  kind: 'weltsicht.agent-compaction',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  initial: () => ({
+    active: false,
+    strategy: 'default',
+    compactionWorkflowId: '',
+    promptText: '',
+    flushToMemory: 'off',
+    provider: '',
+    modelId: '',
+  }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
+});
 
 export const MAX_SUBWORKFLOW_DEPTH = 3;
 
@@ -467,6 +496,14 @@ async function buildToolApprovalPreview(
 export function createHarnessHooksExtension(
   harnessRef: { current?: Harness },
   compactionRunnerRef?: { current?: CompactionWorkflowRunner },
+  preCompactFlushRef?: {
+    current?: (
+      bindings: readonly MemoryBinding[],
+      scopeFallback: string,
+      summaryText: string,
+      context: Context,
+    ) => Promise<void>;
+  },
 ) {
   return defineExtension({
     name: 'weltsicht-harness-hooks',
@@ -574,33 +611,108 @@ export function createHarnessHooksExtension(
       }),
       hook(CompactionTask, {
         beforeCompact: async (compaction, api, context) => {
+          const agentComp = await api.snapshot(AgentCompactionDoc, api.conversationId, context);
           const ctxDoc = await api.snapshot(SessionCtxDoc, api.conversationId, context);
           const sessionDoc = ctxDoc?.sessionId
             ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
             : undefined;
           const ownSession = sessionDoc && sessionDoc.conversationId === Number(api.conversationId);
-          const strategy = ownSession
-            ? sessionDoc.compactionStrategy
-            : (ctxDoc?.compactionStrategy ?? 'default');
+          const strategy = agentComp?.active
+            ? agentComp.strategy
+            : ownSession
+              ? sessionDoc.compactionStrategy
+              : (ctxDoc?.compactionStrategy ?? 'default');
+          const flushToMemory = agentComp?.active ? agentComp.flushToMemory : 'off';
+          if (flushToMemory === 'on' && preCompactFlushRef?.current) {
+            const memDoc = await api.snapshot(MemoryBindingsDoc, api.conversationId, context);
+            if (memDoc?.bindings?.length) {
+              const flushSummary = buildCompactionSummary(
+                'structured_memory',
+                compaction.messages,
+                agentComp?.promptText || compaction.instructions,
+              );
+              await preCompactFlushRef
+                .current(memDoc.bindings, memDoc.scopeFallback || '', flushSummary, context)
+                .catch(() => undefined);
+            }
+          }
           if (strategy === 'default') return undefined;
           if (strategy === 'workflow') {
-            const compactionWorkflowId = ownSession
-              ? (sessionDoc.compactionWorkflowId ?? '')
-              : (ctxDoc?.compactionWorkflowId ?? '');
+            const compactionWorkflowId = agentComp?.active
+              ? agentComp.compactionWorkflowId
+              : ownSession
+                ? (sessionDoc.compactionWorkflowId ?? '')
+                : (ctxDoc?.compactionWorkflowId ?? '');
             if (!compactionWorkflowId) throw new Error('Не выбран граф-компрессор для сжатия контекста.');
             const runner = compactionRunnerRef?.current;
             if (!runner) throw new Error('Исполнитель графа-компрессора недоступен.');
             const summary = await runner(
               compactionWorkflowId,
               compaction.messages,
-              compaction.instructions,
+              agentComp?.active && agentComp.promptText ? agentComp.promptText : compaction.instructions,
               context,
             );
             return { kind: 'summary', summary };
           }
+          if (strategy === 'custom_prompt') {
+            const customPrompt =
+              (agentComp?.active ? agentComp.promptText : '') ||
+              compaction.instructions ||
+              'Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.';
+            const prov = (agentComp?.active ? agentComp.provider : '') || sessionDoc?.provider || '';
+            const modId = (agentComp?.active ? agentComp.modelId : '') || sessionDoc?.model || '';
+            const model = prov && modId ? api.models.getModel(prov, modId) : undefined;
+            if (model) {
+              try {
+                const now = api.now();
+                const response = await api.models.completeSimple(
+                  model,
+                  {
+                    messages: [
+                      { role: 'system', content: customPrompt, timestamp: now },
+                      {
+                        role: 'user',
+                        content: [
+                          {
+                            type: 'text',
+                            text: formatCompressorInput(compaction.messages, compaction.instructions),
+                          },
+                        ],
+                        timestamp: now,
+                      },
+                    ],
+                  },
+                  {
+                    cacheRetention: 'none',
+                    maxTokens: 2048,
+                    signal: context.abortSignal,
+                  },
+                );
+                const summaryText =
+                  response.stopReason === 'stop'
+                    ? response.content
+                        .filter((part): part is TextContent => part.type === 'text')
+                        .map((part) => part.text)
+                        .join('\n')
+                        .trim()
+                    : '';
+                if (summaryText) return { kind: 'summary', summary: summaryText };
+              } catch {
+                // Fall back to deterministic summary below if model call fails during compaction
+              }
+            }
+            return {
+              kind: 'summary',
+              summary: buildCompactionSummary('structured_memory', compaction.messages, customPrompt),
+            };
+          }
           return {
             kind: 'summary',
-            summary: buildCompactionSummary(strategy, compaction.messages, compaction.instructions),
+            summary: buildCompactionSummary(
+              strategy,
+              compaction.messages,
+              (agentComp?.active && agentComp.promptText) || compaction.instructions,
+            ),
           };
         },
       }),

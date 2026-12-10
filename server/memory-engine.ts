@@ -201,6 +201,67 @@ export function createMemoryEngine(deps: {
   const bankScopeId = (node: CanvasNode, fallbackScope: string): string =>
     safeNamespace(node.config.memorySourcePath || fallbackScope || 'default-bank', 'default-bank');
 
+  const resolveEffectiveMemoryKind = (
+    node: CanvasNode,
+  ): 'canon' | 'state' | 'wiki' | 'rag' | 'experiential' | 'webhook' => {
+    if (node.type === 'memory_canon') return 'canon';
+    if (node.type === 'memory_state') return 'state';
+    if (node.type === 'memory_wiki') return 'wiki';
+    if (node.type === 'memory_rag') return 'rag';
+    if (node.type === 'memory_experiential') return 'experiential';
+    const backend = node.config.memoryBackend;
+    if (backend === 'markdown_inline' || backend === 'markdown_file') return 'canon';
+    if (backend === 'sqlite_local' || backend === 'postgres') return 'state';
+    if (backend === 'markdown_wiki') return 'wiki';
+    if (backend === 'local_bm25' || backend === 'qdrant' || backend === 'pgvector') return 'rag';
+    if (backend === 'http_webhook') return 'webhook';
+    return 'experiential';
+  };
+
+  const recallWebhook = async (node: CanvasNode, scopeFallback: string, query: string): Promise<string> => {
+    const conn = deps.getConnection(resolveMemoryConnectionId(node));
+    if (!conn) return '';
+    const remote = await httpMemoryCall(conn, '/recall', {
+      namespace: node.config.memorySourcePath || conn.namespace || scopeFallback,
+      query: query.slice(0, 2000),
+      customTypeId: node.config.customTypeId || '',
+      streamScope: node.config.memoryStreamScope,
+    });
+    if (!remote) return '';
+    if (typeof remote['summary'] === 'string' && remote['summary'].trim()) return remote['summary'].trim();
+    if (Array.isArray(remote['memories'])) {
+      return (remote['memories'] as unknown[])
+        .map((m) => (typeof m === 'string' ? `- ${m}` : `- ${JSON.stringify(m)}`))
+        .join('\n');
+    }
+    if (Array.isArray(remote['results'])) {
+      return (remote['results'] as unknown[])
+        .map((m) => (typeof m === 'string' ? `- ${m}` : `- ${JSON.stringify(m)}`))
+        .join('\n');
+    }
+    return JSON.stringify(remote).slice(0, 4000);
+  };
+
+  const retainWebhook = async (
+    node: CanvasNode,
+    scopeFallback: string,
+    fact: string,
+    category = 'experience',
+  ): Promise<string> => {
+    const conn = deps.getConnection(resolveMemoryConnectionId(node));
+    if (!conn) return `Подключение «${resolveMemoryConnectionId(node)}» не настроено.`;
+    const remote = await httpMemoryCall(conn, '/retain', {
+      namespace: node.config.memorySourcePath || conn.namespace || scopeFallback,
+      fact: fact.slice(0, 8000),
+      category,
+      customTypeId: node.config.customTypeId || '',
+      streamScope: node.config.memoryStreamScope,
+    });
+    return remote
+      ? `Сохранено в Webhook (${conn.id}).`
+      : `Не удалось отправить запись в Webhook (${conn.id}).`;
+  };
+
   const buildBootHeader = async (
     bindings: readonly MemoryBinding[],
     sessionCwd?: string,
@@ -208,7 +269,8 @@ export function createMemoryEngine(deps: {
     const sections: string[] = [];
     for (const { node, slots } of bindings) {
       if (!slots.includes('onCycleBoot')) continue;
-      if (node.type === 'memory_canon') {
+      const kind = resolveEffectiveMemoryKind(node);
+      if (kind === 'canon') {
         let body = '';
         if (node.config.memoryBackend === 'markdown_file') {
           const src = node.config.memorySourcePath.trim();
@@ -235,11 +297,13 @@ export function createMemoryEngine(deps: {
             `## [Canon / Rules: ${node.config.memorySourcePath || node.label}]\n${body.slice(0, 12000)}`,
           );
         }
-      } else if (node.type === 'memory_wiki') {
+      } else if (kind === 'wiki') {
         const indexMd = await readWikiFile(node, 'index.md');
         if (indexMd?.trim()) {
           sections.push(`## [Living Wiki Index: ${node.label}]\n${indexMd.trim().slice(0, 6000)}`);
         }
+      } else if (kind === 'webhook' && node.config.text.trim()) {
+        sections.push(`## [Custom Memory: ${node.label}]\n${node.config.text.trim().slice(0, 4000)}`);
       }
     }
     return sections.length ? `# Инициализация памяти (onCycleBoot)\n\n${sections.join('\n\n')}` : '';
@@ -263,9 +327,10 @@ export function createMemoryEngine(deps: {
       if (allowance <= 0) continue;
 
       let rawSection = '';
-      if (node.type === 'memory_canon') {
+      const kind = resolveEffectiveMemoryKind(node);
+      if (kind === 'canon') {
         rawSection = node.config.text.trim();
-      } else if (node.type === 'memory_state' && harness) {
+      } else if (kind === 'state' && harness) {
         const scope = stateScopeId(node, scopeFallback);
         const doc = await harness.snapshot(MemoryStateLedgerDoc, scope, withoutAbortSignal(ctx));
         const vars = doc?.vars ?? {};
@@ -283,13 +348,15 @@ export function createMemoryEngine(deps: {
           parts.push(`Последние события (${events.length}):\n${recent}`);
         }
         rawSection = parts.join('\n');
-      } else if (node.type === 'memory_wiki') {
+      } else if (kind === 'wiki') {
         const hot = await readWikiFile(node, 'hot.md');
         if (hot?.trim()) rawSection = hot.trim();
-      } else if (node.type === 'memory_rag') {
+      } else if (kind === 'rag') {
         const hits = await runRagSearch(node, queryText, 3);
         rawSection = hits;
-      } else if (node.type === 'memory_experiential') {
+      } else if (kind === 'webhook') {
+        rawSection = await recallWebhook(node, scopeFallback, queryText);
+      } else if (kind === 'experiential') {
         rawSection = await recallExperiential(node, scopeFallback, queryText, ctx);
       }
 
@@ -443,7 +510,7 @@ export function createMemoryEngine(deps: {
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
-        const stateNode = pullBindings.find((b) => b.node.type === 'memory_state')?.node;
+        const stateNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'state')?.node;
         if (!stateNode)
           return { isError: true, output: [{ type: 'text', text: 'State & Ledger не подключён.' }] };
         const doc = await api.snapshot(MemoryStateLedgerDoc, stateScopeId(stateNode, scopeFallback), toolCtx);
@@ -463,7 +530,7 @@ export function createMemoryEngine(deps: {
       replay: 'unsafe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
-        const stateNode = pullBindings.find((b) => b.node.type === 'memory_state')?.node;
+        const stateNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'state')?.node;
         const harness = deps.harnessRef.current;
         if (!stateNode || !harness)
           return { isError: true, output: [{ type: 'text', text: 'State & Ledger недоступен.' }] };
@@ -483,7 +550,7 @@ export function createMemoryEngine(deps: {
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
-        const stateNode = pullBindings.find((b) => b.node.type === 'memory_state')?.node;
+        const stateNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'state')?.node;
         if (!stateNode)
           return { isError: true, output: [{ type: 'text', text: 'State & Ledger не подключён.' }] };
         const doc = await api.snapshot(MemoryStateLedgerDoc, stateScopeId(stateNode, scopeFallback), toolCtx);
@@ -502,7 +569,7 @@ export function createMemoryEngine(deps: {
       replay: 'safe',
       execute: async (_args, api, toolCtx) => {
         const { pullBindings } = await loadPullBindings(api, toolCtx);
-        const wikiNode = pullBindings.find((b) => b.node.type === 'memory_wiki')?.node;
+        const wikiNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'wiki')?.node;
         if (!wikiNode)
           return { isError: true, output: [{ type: 'text', text: 'Living Wiki не подключена.' }] };
         const dir = await ensureWikiDefaults(wikiNode);
@@ -518,7 +585,7 @@ export function createMemoryEngine(deps: {
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings } = await loadPullBindings(api, toolCtx);
-        const wikiNode = pullBindings.find((b) => b.node.type === 'memory_wiki')?.node;
+        const wikiNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'wiki')?.node;
         if (!wikiNode)
           return { isError: true, output: [{ type: 'text', text: 'Living Wiki не подключена.' }] };
         const text = await readWikiFile(wikiNode, args.path);
@@ -541,7 +608,7 @@ export function createMemoryEngine(deps: {
       replay: 'unsafe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings } = await loadPullBindings(api, toolCtx);
-        const wikiNode = pullBindings.find((b) => b.node.type === 'memory_wiki')?.node;
+        const wikiNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'wiki')?.node;
         if (!wikiNode)
           return { isError: true, output: [{ type: 'text', text: 'Living Wiki не подключена.' }] };
         try {
@@ -565,7 +632,9 @@ export function createMemoryEngine(deps: {
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings } = await loadPullBindings(api, toolCtx);
-        const ragNodes = pullBindings.filter((b) => b.node.type === 'memory_rag').map((b) => b.node);
+        const ragNodes = pullBindings
+          .filter((b) => resolveEffectiveMemoryKind(b.node) === 'rag')
+          .map((b) => b.node);
         if (!ragNodes.length) {
           return { isError: true, output: [{ type: 'text', text: 'Reference RAG не подключён.' }] };
         }
@@ -581,7 +650,7 @@ export function createMemoryEngine(deps: {
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
-        const expNode = pullBindings.find((b) => b.node.type === 'memory_experiential')?.node;
+        const expNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'experiential')?.node;
         if (!expNode) {
           return { isError: true, output: [{ type: 'text', text: 'Experiential Memory не подключена.' }] };
         }
@@ -599,7 +668,7 @@ export function createMemoryEngine(deps: {
       replay: 'unsafe',
       execute: async (args, api, toolCtx) => {
         const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
-        const expNode = pullBindings.find((b) => b.node.type === 'memory_experiential')?.node;
+        const expNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'experiential')?.node;
         if (!expNode) {
           return { isError: true, output: [{ type: 'text', text: 'Experiential Memory не подключена.' }] };
         }
@@ -610,6 +679,51 @@ export function createMemoryEngine(deps: {
           args.category || 'experience',
           toolCtx,
         );
+        return { output: [{ type: 'text', text: msg }] };
+      },
+    }),
+    defineTool({
+      name: 'custom_memory_query',
+      description:
+        'Запрашивает данные из подключённого пользовательского модуля памяти (HTTP Webhook / API).',
+      parameters: obj({ query: str({ description: 'Поисковый запрос или ключ для внешней памяти.' }) }),
+      replay: 'safe',
+      execute: async (args, api, toolCtx) => {
+        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const nodes = pullBindings
+          .filter((b) => resolveEffectiveMemoryKind(b.node) === 'webhook')
+          .map((b) => b.node);
+        if (!nodes.length) {
+          return {
+            isError: true,
+            output: [{ type: 'text', text: 'Пользовательский Webhook памяти не подключён.' }],
+          };
+        }
+        const results = await Promise.all(nodes.map((n) => recallWebhook(n, scopeFallback, args.query)));
+        return {
+          output: [{ type: 'text', text: results.filter(Boolean).join('\n\n') || 'Данных не найдено.' }],
+        };
+      },
+    }),
+    defineTool({
+      name: 'custom_memory_store',
+      description:
+        'Сохраняет факт или запись в подключённый пользовательский модуль памяти (HTTP Webhook / API).',
+      parameters: obj({
+        fact: str({ description: 'Текст факта или записи для сохранения.' }),
+        category: opt(str({ description: 'Категория или тег записи.' })),
+      }),
+      replay: 'unsafe',
+      execute: async (args, api, toolCtx) => {
+        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const hookNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'webhook')?.node;
+        if (!hookNode) {
+          return {
+            isError: true,
+            output: [{ type: 'text', text: 'Пользовательский Webhook памяти не подключён.' }],
+          };
+        }
+        const msg = await retainWebhook(hookNode, scopeFallback, args.fact, args.category || 'custom');
         return { output: [{ type: 'text', text: msg }] };
       },
     }),
@@ -624,22 +738,25 @@ export function createMemoryEngine(deps: {
     const pullBindings = bindings.filter(({ slots }) => slots.includes('stepTools'));
     if (!pullBindings.length) return [];
     const allowed = new Set<string>();
-    if (pullBindings.some((b) => b.node.type === 'memory_state')) {
-      allowed.add('state_get');
-      allowed.add('state_set');
-      allowed.add('ledger_query');
-    }
-    if (pullBindings.some((b) => b.node.type === 'memory_wiki')) {
-      allowed.add('wiki_list');
-      allowed.add('wiki_read');
-      allowed.add('wiki_write');
-    }
-    if (pullBindings.some((b) => b.node.type === 'memory_rag')) {
-      allowed.add('rag_search');
-    }
-    if (pullBindings.some((b) => b.node.type === 'memory_experiential')) {
-      allowed.add('hindsight_recall');
-      allowed.add('hindsight_retain');
+    for (const b of pullBindings) {
+      const kind = resolveEffectiveMemoryKind(b.node);
+      if (kind === 'state') {
+        allowed.add('state_get');
+        allowed.add('state_set');
+        allowed.add('ledger_query');
+      } else if (kind === 'wiki') {
+        allowed.add('wiki_list');
+        allowed.add('wiki_read');
+        allowed.add('wiki_write');
+      } else if (kind === 'rag') {
+        allowed.add('rag_search');
+      } else if (kind === 'experiential') {
+        allowed.add('hindsight_recall');
+        allowed.add('hindsight_retain');
+      } else if (kind === 'webhook') {
+        allowed.add('custom_memory_query');
+        allowed.add('custom_memory_store');
+      }
     }
     return memoryExtensionTools.filter((tool) => allowed.has(tool.name));
   };
@@ -653,7 +770,8 @@ export function createMemoryEngine(deps: {
     if (!harness) return;
     for (const { node, slots } of bindings) {
       if (!slots.includes('onAfterStep')) continue;
-      if (node.type === 'memory_state') {
+      const kind = resolveEffectiveMemoryKind(node);
+      if (kind === 'state') {
         const scope = stateScopeId(node, event.workflowId);
         await harness.commit(async (tx) => {
           const doc = await tx.doc(MemoryStateLedgerDoc, scope, scope);
@@ -682,12 +800,48 @@ export function createMemoryEngine(deps: {
             });
           }
         }
-      } else if (node.type === 'memory_experiential') {
+      } else if (kind === 'experiential') {
         await retainExperiential(node, event.workflowId, `${event.nodeLabel}: ${event.summary}`, 'step', ctx);
-      } else if (node.type === 'memory_wiki') {
+      } else if (kind === 'webhook') {
+        await retainWebhook(node, event.workflowId, `${event.nodeLabel}: ${event.summary}`, 'step');
+      } else if (kind === 'wiki') {
         const prev = (await readWikiFile(node, 'hot.md')) ?? '';
         const next = `${prev ? prev + '\n' : ''}- [${event.nodeLabel}] ${event.summary.slice(0, 400)}`;
         await writeWikiFile(node, 'hot.md', next.slice(-20000));
+      }
+    }
+  };
+
+  const flushPreCompaction = async (
+    bindings: readonly MemoryBinding[],
+    scopeFallback: string,
+    summaryText: string,
+    ctx: Context = BACKGROUND_CONTEXT,
+  ): Promise<void> => {
+    for (const { node, slots } of bindings) {
+      const kind = resolveEffectiveMemoryKind(node);
+      if (kind === 'canon' || kind === 'rag') continue;
+      if (kind === 'webhook') {
+        await retainWebhook(node, scopeFallback, summaryText, 'pre_compaction');
+      } else if (kind === 'experiential') {
+        await retainExperiential(node, scopeFallback, summaryText, 'pre_compaction', ctx);
+      } else if (kind === 'wiki') {
+        const prev = (await readWikiFile(node, 'hot.md')) ?? '';
+        const next = `${prev ? prev + '\n' : ''}- [Pre-Compaction Flush] ${summaryText.slice(0, 600)}`;
+        await writeWikiFile(node, 'hot.md', next.slice(-20000));
+      } else if (kind === 'state' && slots.includes('onAfterStep')) {
+        await runAfterStep(
+          [{ node, slots: ['onAfterStep'] }],
+          {
+            at: Date.now(),
+            workflowId: scopeFallback,
+            runId: 'pre-compaction',
+            nodeId: '__pre_compaction__',
+            nodeLabel: 'Сброс перед сжатием',
+            summary: summaryText.slice(0, 1500),
+          },
+          ctx,
+        );
       }
     }
   };
@@ -711,13 +865,16 @@ export function createMemoryEngine(deps: {
         `Шагов: ${run.steps.length}`,
       ].join('\n');
 
-      if (memNode.type === 'memory_experiential') {
+      const kind = resolveEffectiveMemoryKind(memNode);
+      if (kind === 'experiential') {
         await retainExperiential(memNode, graph.id, summary, 'cycle_complete', ctx);
-      } else if (memNode.type === 'memory_wiki') {
+      } else if (kind === 'webhook') {
+        await retainWebhook(memNode, graph.id, summary, 'cycle_complete');
+      } else if (kind === 'wiki') {
         const prev = (await readWikiFile(memNode, 'hot.md')) ?? '';
         const entry = `\n## Цикл (${new Date(run.finishedAt || Date.now()).toISOString()})\n${summary}\n`;
         await writeWikiFile(memNode, 'hot.md', `${prev}${entry}`.slice(-20000));
-      } else if (memNode.type === 'memory_state') {
+      } else if (kind === 'state') {
         await runAfterStep(
           [{ node: memNode, slots: ['onAfterStep'] }],
           {
@@ -740,6 +897,7 @@ export function createMemoryEngine(deps: {
     buildBeforeStepPush,
     selectStepTools,
     runAfterStep,
+    flushPreCompaction,
     runCycleComplete,
   };
 }

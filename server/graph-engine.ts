@@ -1,7 +1,15 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId, TaskId, PhaseHandler } from '@earendil-works/pi-durable';
-import { evaluateCondition, interpolate, isMemoryNode, nodeDefinition } from '../shared/workflow.js';
+import {
+  evaluateCondition,
+  interpolate,
+  isAttachmentNode,
+  isAttachmentPort,
+  isCompactionNode,
+  isMemoryNode,
+  nodeDefinition,
+} from '../shared/workflow.js';
 import type {
   Artifact,
   CanvasNode,
@@ -51,7 +59,7 @@ type Phase =
   | { phase: 'consolidate' };
 
 function loopBodyNodes(graph: Diagram, loopLink: Diagram['links'][number]): Set<string> {
-  const flowLinks = graph.links.filter((link) => link.targetPort !== 'memory');
+  const flowLinks = graph.links.filter((link) => !isAttachmentPort(link.targetPort));
   const forwardFromTarget = new Set<string>();
   const stackF = [loopLink.to];
   while (stackF.length) {
@@ -76,7 +84,7 @@ function loopBodyNodes(graph: Diagram, loopLink: Diagram['links'][number]): Set<
 function allLoopBodyNodes(graph: Diagram): Set<string> {
   const all = new Set<string>();
   for (const link of graph.links) {
-    if (!link.loop || link.targetPort === 'memory') continue;
+    if (!link.loop || isAttachmentPort(link.targetPort)) continue;
     for (const id of loopBodyNodes(graph, link)) all.add(id);
   }
   return all;
@@ -92,7 +100,7 @@ function route(
 ): { ledger: Ledger; limitExceeded?: string } {
   const edges = { ...ledger.edges };
   const iterations = { ...(ledger.iterations ?? {}) };
-  const flowLinks = graph.links.filter((edge) => edge.targetPort !== 'memory');
+  const flowLinks = graph.links.filter((edge) => !isAttachmentPort(edge.targetPort));
   for (const link of flowLinks) {
     if (link.loop && link.to === nodeId && edges[link.id]?.status === 'active') {
       edges[link.id] = { status: 'pending', artifact: null };
@@ -379,7 +387,7 @@ export function createGraphEngine(
       let ledger: Ledger = {
         edges: Object.fromEntries(
           graph.links
-            .filter((link) => link.targetPort !== 'memory')
+            .filter((link) => !isAttachmentPort(link.targetPort))
             .map((link) => [link.id, { status: 'pending', artifact: null }]),
         ),
         done: [],
@@ -401,8 +409,8 @@ export function createGraphEngine(
             iterations: { ...(task.state.checkpoint.iterations ?? {}) },
           };
           const graph = task.input.graph;
-          const flowNodes = graph.nodes.filter((node) => !isMemoryNode(node.type));
-          const flowLinks = graph.links.filter((link) => link.targetPort !== 'memory');
+          const flowNodes = graph.nodes.filter((node) => !isAttachmentNode(node.type));
+          const flowLinks = graph.links.filter((link) => !isAttachmentPort(link.targetPort));
           const loopNodes = allLoopBodyNodes(graph);
           const nextIteration = (nodeId: string) =>
             loopNodes.has(nodeId) ? run.steps.filter((item) => item.nodeId === nodeId).length + 1 : undefined;
@@ -582,6 +590,13 @@ export function createGraphEngine(
                         ]
                       : [];
                   });
+                const compactionSource = graph.links
+                  .filter((l) => l.to === node.id && l.targetPort === 'compaction')
+                  .map((l) => graph.nodes.find((n) => n.id === l.from))
+                  .find((src) => Boolean(src && isCompactionNode(src.type)));
+                const compactionNode = compactionSource
+                  ? (JSON.parse(JSON.stringify(compactionSource)) as CanvasNode)
+                  : undefined;
                 const child = await tx.createTask(
                   nodeTask,
                   {
@@ -589,6 +604,7 @@ export function createGraphEngine(
                     values,
                     workflowId: graph.id,
                     ...(memoryBindings.length ? { memoryBindings } : {}),
+                    ...(compactionNode ? { compactionNode } : {}),
                     ...(task.input.sessionId ? { sessionId: task.input.sessionId } : {}),
                     ...(task.input.sessionConversationId
                       ? { sessionConversationId: task.input.sessionConversationId }
@@ -966,13 +982,14 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
           targetPort,
           loop: Boolean(loop),
           memorySlots: memorySlots ?? null,
-          memConfig:
-            targetPort === 'memory' ? (diagram.nodes.find((n) => n.id === from)?.config ?? null) : null,
+          memConfig: isAttachmentPort(targetPort)
+            ? (diagram.nodes.find((n) => n.id === from)?.config ?? null)
+            : null,
         }))
         .sort((a, b) => a.id.localeCompare(b.id)),
     });
   const dirty = new Set([restartNodeId]);
-  for (const node of graph.nodes.filter((item) => !isMemoryNode(item.type))) {
+  for (const node of graph.nodes.filter((item) => !isAttachmentNode(item.type))) {
     const before = previous.nodes.find((item) => item.id === node.id);
     const matchingSteps = source.steps.filter((item) => item.nodeId === node.id);
     const step = matchingSteps[0];
@@ -992,7 +1009,7 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
   while (changed) {
     changed = false;
     for (const edge of graph.links)
-      if (!edge.loop && edge.targetPort !== 'memory' && dirty.has(edge.from) && !dirty.has(edge.to)) {
+      if (!edge.loop && !isAttachmentPort(edge.targetPort) && dirty.has(edge.from) && !dirty.has(edge.to)) {
         dirty.add(edge.to);
         changed = true;
       }

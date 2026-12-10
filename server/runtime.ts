@@ -50,6 +50,8 @@ import {
   interpolate,
   isValidProviderId,
   isWithinScheduleWindow,
+  parseCustomCompactionType,
+  parseCustomMemoryType,
   parseDiagram,
   subworkflowToolName,
   templateDiagram,
@@ -60,6 +62,8 @@ import type {
   AgentReadinessReport,
   CanvasNode,
   ConditionOperator,
+  CustomCompactionTypeSpec,
+  CustomMemoryTypeSpec,
   Diagram,
   EvalAssertionType,
   EvalBatchResult,
@@ -96,6 +100,7 @@ import { createBuiltinTools, createKnowledgeStore, type LookupFn } from './tools
 import { createMcpBridge } from './mcp-bridge.js';
 import { createExtensionLoader } from './extensions.js';
 import {
+  AgentCompactionDoc,
   buildCompactionSummary,
   type CompactionWorkflowRunner,
   createCodingExtension,
@@ -148,6 +153,8 @@ type WorkspaceState = {
   runs: RunRef[];
   fragments?: WorkflowFragment[];
   sessionIndex?: string[];
+  customMemoryTypes?: CustomMemoryTypeSpec[];
+  customCompactionTypes?: CustomCompactionTypeSpec[];
 };
 export const WorkspaceDoc = defineDoc<WorkspaceState>({
   kind: 'weltsicht.workspace',
@@ -284,6 +291,7 @@ type NodeInput = {
   values: Values;
   workflowId?: string;
   memoryBindings?: MemoryBinding[];
+  compactionNode?: CanvasNode;
   sessionId?: string;
   sessionConversationId?: ConversationId;
   subworkflowContext?: SubworkflowContextState;
@@ -491,6 +499,30 @@ export function createThinkingNode(
             const memBindingsDoc = await tx.doc(MemoryBindingsDoc, targetId);
             memBindingsDoc.bindings = JSON.parse(JSON.stringify(memoryBindings)) as MemoryBinding[];
             memBindingsDoc.scopeFallback = scopeFallback;
+            const compNode = task.input.compactionNode;
+            const agentComp = await tx.doc(AgentCompactionDoc, targetId);
+            Object.assign(
+              agentComp,
+              compNode
+                ? {
+                    active: true,
+                    strategy: compNode.config.compactionStrategy ?? 'default',
+                    compactionWorkflowId: compNode.config.compactionWorkflowId ?? '',
+                    promptText: compNode.config.text ?? '',
+                    flushToMemory: compNode.config.compactionFlushToMemory ?? 'on',
+                    provider: node.config.provider,
+                    modelId: node.config.model,
+                  }
+                : {
+                    active: false,
+                    strategy: 'default',
+                    compactionWorkflowId: '',
+                    promptText: '',
+                    flushToMemory: 'off',
+                    provider: '',
+                    modelId: '',
+                  },
+            );
 
             const maxTurns = (node.config.maxTurns ?? 0) > 0 ? node.config.maxTurns : null;
             await configure(tx, targetId, {
@@ -501,6 +533,16 @@ export function createThinkingNode(
               modelTools: tooling.modelTools,
               extensions: tooling.extensions,
               maxTurns,
+              ...(compNode
+                ? {
+                    compaction: {
+                      enabled: true,
+                      reserveTokens: compNode.config.compactionReserveTokens,
+                      keepRecentTokens: compNode.config.compactionKeepRecentTokens,
+                      backgroundTokens: compNode.config.compactionBackgroundTokens,
+                    },
+                  }
+                : {}),
               ...extraConfig,
             });
             return {
@@ -1300,6 +1342,17 @@ export async function openRuntime(
     ...memoryEngine,
     onCycleComplete: (graph, run, cycleCtx) => memoryEngine.runCycleComplete(graph, run, cycleCtx),
   };
+  const preCompactFlushRef: {
+    current?: (
+      bindings: readonly MemoryBinding[],
+      scopeFallback: string,
+      summaryText: string,
+      flushCtx: Context,
+    ) => Promise<void>;
+  } = {
+    current: (bindings, scope, summaryText, flushCtx) =>
+      memoryEngine.flushPreCompaction(bindings, scope, summaryText, flushCtx),
+  };
   const graphTaskRef: { current?: GraphEngineTask } = {};
   const runtimeThinkingNode = createThinkingNode(memoryEngineRef, graphTaskRef);
   const runtimeThinkingGraphWithPorts = createGraphEngine(RunDoc, runtimeThinkingNode, memoryEngineRef);
@@ -1319,7 +1372,7 @@ export async function openRuntime(
   registry.install(memoryEngine.extension);
   registry.install(codemodeExtension);
   registry.install(toolSearchExtension);
-  registry.install(createHarnessHooksExtension(harnessRef, compactionRunnerRef));
+  registry.install(createHarnessHooksExtension(harnessRef, compactionRunnerRef, preCompactFlushRef));
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
     {
@@ -2189,6 +2242,82 @@ export async function openRuntime(
       input: { backend: unknown; url: string; namespace?: string; secret?: string },
     ) => memoryConnections.save(id, input),
     deleteMemoryConnection: (id: string) => memoryConnections.remove(id),
+    customTypes: async (): Promise<{
+      memoryTypes: CustomMemoryTypeSpec[];
+      compactionTypes: CustomCompactionTypeSpec[];
+    }> => {
+      const state = await workspace();
+      return {
+        memoryTypes: JSON.parse(JSON.stringify(state.customMemoryTypes ?? [])) as CustomMemoryTypeSpec[],
+        compactionTypes: JSON.parse(
+          JSON.stringify(state.customCompactionTypes ?? []),
+        ) as CustomCompactionTypeSpec[],
+      };
+    },
+    saveCustomMemoryType: async (raw: unknown): Promise<CustomMemoryTypeSpec> => {
+      let spec: CustomMemoryTypeSpec;
+      try {
+        spec = parseCustomMemoryType(raw);
+      } catch (error) {
+        throw new ApiError(400, error instanceof Error ? error.message : 'Некорректный тип памяти.');
+      }
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.customMemoryTypes ??= [];
+        const idx = state.customMemoryTypes.findIndex((item) => item.id === spec.id);
+        const now = Date.now();
+        const saved: CustomMemoryTypeSpec = {
+          ...spec,
+          createdAt: idx >= 0 ? state.customMemoryTypes[idx].createdAt : now,
+          updatedAt: now,
+        };
+        spec = saved;
+        if (idx >= 0) state.customMemoryTypes[idx] = saved;
+        else state.customMemoryTypes.push(saved);
+      }, context);
+      return JSON.parse(JSON.stringify(spec)) as CustomMemoryTypeSpec;
+    },
+    deleteCustomMemoryType: async (typeId: string): Promise<{ deleted: true; id: string }> => {
+      const cleanId = typeId.trim();
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.customMemoryTypes = (state.customMemoryTypes ?? []).filter((item) => item.id !== cleanId);
+      }, context);
+      return { deleted: true, id: cleanId };
+    },
+    saveCustomCompactionType: async (raw: unknown): Promise<CustomCompactionTypeSpec> => {
+      let spec: CustomCompactionTypeSpec;
+      try {
+        spec = parseCustomCompactionType(raw);
+      } catch (error) {
+        throw new ApiError(400, error instanceof Error ? error.message : 'Некорректный тип сжатия.');
+      }
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.customCompactionTypes ??= [];
+        const idx = state.customCompactionTypes.findIndex((item) => item.id === spec.id);
+        const now = Date.now();
+        const saved: CustomCompactionTypeSpec = {
+          ...spec,
+          createdAt: idx >= 0 ? state.customCompactionTypes[idx].createdAt : now,
+          updatedAt: now,
+        };
+        spec = saved;
+        if (idx >= 0) state.customCompactionTypes[idx] = saved;
+        else state.customCompactionTypes.push(saved);
+      }, context);
+      return JSON.parse(JSON.stringify(spec)) as CustomCompactionTypeSpec;
+    },
+    deleteCustomCompactionType: async (typeId: string): Promise<{ deleted: true; id: string }> => {
+      const cleanId = typeId.trim();
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.customCompactionTypes = (state.customCompactionTypes ?? []).filter(
+          (item) => item.id !== cleanId,
+        );
+      }, context);
+      return { deleted: true, id: cleanId };
+    },
     mcpStatus: (): McpServerStatus[] => mcp.status(),
     reloadMcp: (): Promise<McpServerStatus[]> => mcp.reload(),
     saveMcpServer: (name: string, input: { url: string; headers?: Record<string, string> }) =>

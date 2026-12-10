@@ -8,10 +8,14 @@ import {
   defaultMemorySlots,
   emptyDiagram,
   formatMemorySlotsLabel,
+  isAttachmentNode,
+  isAttachmentPort,
   isBranchNode,
+  isCompactionNode,
   isMemoryNode,
   isValidProviderId,
   layoutDiagram,
+  makeCompactionLink,
   makeLink,
   makeMemoryLink,
   makeNode,
@@ -41,7 +45,7 @@ const SYSTEM_PROMPT = `Ты — Агент-Архитектор исполняе
   "nodes": [
     {
       "id": "короткий_id",
-      "type": "input | context | agent | condition | output | wait | collect | transform | approval | memory_canon | memory_state | memory_wiki | memory_rag | memory_experiential",
+      "type": "input | context | agent | condition | output | wait | collect | transform | approval | memory_canon | memory_state | memory_wiki | memory_rag | memory_experiential | compaction_sliding | compaction_structured | compaction_llm",
       "label": "Название шага",
       "instructions": "только для agent",
       "prompt": "только для agent, можно {{input}}, {{previous}}, {{context}}",
@@ -65,6 +69,7 @@ const SYSTEM_PROMPT = `Ты — Агент-Архитектор исполняе
 - Ровно один узел type="input" в начале и минимум один узел type="output" в конце. Все узлы потока достижимы от "input". Циклы допускаются только через loop=true от "condition"/"approval".
 - Если две и более ветвей сходятся в один шаг, обязательно ставь перед ним узел type="collect".
 - Для condition и approval обязательно подключай оба выхода: output="true" (Да) и output="false" (Нет).
+- Для долгих сессий к порту targetPort="compaction" AI-узла можно подключить один модуль сжатия контекста: compaction_sliding, compaction_structured или compaction_llm.
 - Модули памяти (memory_*) подключаются к AI-узлам (type="agent") через targetPort="memory" и слоты memorySlots:
   1. Canon/Rules (memory_canon): onCycleBoot (SOUL.md/AGENTS.md — без подключений).
   2. State & Ledger (memory_state): onBeforeStep + stepTools + onAfterStep (SQLite/raw_events).
@@ -217,6 +222,17 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
       );
       continue;
     }
+    if (isCompactionNode(sourceNode.type)) {
+      if (targetNode.type !== 'agent') continue;
+      links.push(
+        makeCompactionLink(
+          from,
+          to,
+          typeof l['label'] === 'string' && l['label'] ? l['label'] : sourceNode.label,
+        ),
+      );
+      continue;
+    }
     let output: CanvasLink['output'] = 'default';
     if (isBranchNode(sourceNode.type)) {
       if (l['output'] === 'true' || l['output'] === 'false') output = l['output'];
@@ -236,11 +252,11 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
   }
 
   for (const node of [...nodes]) {
-    if (isMemoryNode(node.type)) continue;
+    if (isAttachmentNode(node.type)) continue;
     const def = nodeDefinition(node.type);
     if (!def.inputs.length || def.inputs[0].multiple) continue;
     const incoming = links.filter(
-      (link) => link.to === node.id && !link.loop && link.targetPort !== 'memory',
+      (link) => link.to === node.id && !link.loop && !isAttachmentPort(link.targetPort),
     );
     if (incoming.length <= 1) continue;
     const collector = makeNode('collect', 0, 0, 'Сбор результатов');

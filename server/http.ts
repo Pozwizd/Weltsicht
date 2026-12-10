@@ -301,6 +301,39 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
           return send(response, 200, await runtime.deleteMemoryConnection(connId));
         }
       }
+      if (url.pathname === '/api/custom-types' && request.method === 'GET') {
+        return send(response, 200, await runtime.customTypes());
+      }
+      if (url.pathname === '/api/custom-types/memory' && request.method === 'POST') {
+        const data = await body(request);
+        return send(response, 201, await runtime.saveCustomMemoryType(data));
+      }
+      if (parts[1] === 'custom-types' && parts[2] === 'memory' && parts.length === 4) {
+        const typeId = decodeURIComponent(parts[3]);
+        if (request.method === 'PUT') {
+          const data = await body(request);
+          return send(response, 200, await runtime.saveCustomMemoryType({ ...data, id: typeId }));
+        }
+        if (request.method === 'DELETE') {
+          await readBody(request);
+          return send(response, 200, await runtime.deleteCustomMemoryType(typeId));
+        }
+      }
+      if (url.pathname === '/api/custom-types/compaction' && request.method === 'POST') {
+        const data = await body(request);
+        return send(response, 201, await runtime.saveCustomCompactionType(data));
+      }
+      if (parts[1] === 'custom-types' && parts[2] === 'compaction' && parts.length === 4) {
+        const typeId = decodeURIComponent(parts[3]);
+        if (request.method === 'PUT') {
+          const data = await body(request);
+          return send(response, 200, await runtime.saveCustomCompactionType({ ...data, id: typeId }));
+        }
+        if (request.method === 'DELETE') {
+          await readBody(request);
+          return send(response, 200, await runtime.deleteCustomCompactionType(typeId));
+        }
+      }
       if (request.method === 'GET' && url.pathname === '/api/extensions')
         return send(response, 200, runtime.extensionsStatus());
       if (request.method === 'POST' && url.pathname === '/api/extensions/load') {
