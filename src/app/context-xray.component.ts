@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import type {
   CompactionStrategy,
   SavedWorkflow,
@@ -6,6 +15,7 @@ import type {
   SessionEntryView,
   SessionState,
 } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 @Component({
   selector: 'app-context-xray',
@@ -18,10 +28,12 @@ import type {
           <div class="context-meter-head">
             <span class="eyebrow">CONTEXT X-RAY · #{{ view.headEntryId ?? '—' }}</span>
             <span>
-              <strong>{{ view.estimatedTokens }}</strong> / {{ view.contextWindow }} ток. ({{ percent() }}%)
+              <strong>{{ view.estimatedTokens }}</strong> / {{ view.contextWindow }} {{ t('ток.') }} ({{
+                percent()
+              }}%)
             </span>
             <button type="button" class="show-skipped" [disabled]="busy()" (click)="refresh.emit()">
-              Обновить
+              {{ t('Обновить') }}
             </button>
           </div>
           <div class="context-meter-track" role="progressbar" [attr.aria-valuenow]="percent()">
@@ -41,10 +53,10 @@ import type {
           @if (view.touchedFiles.read.length || view.touchedFiles.modified.length) {
             <div class="context-files">
               @for (file of view.touchedFiles.modified; track file) {
-                <span class="file-chip modified" [title]="'Изменён: ' + file">✎ {{ file }}</span>
+                <span class="file-chip modified" [title]="t('Изменён') + ': ' + file">✎ {{ file }}</span>
               }
               @for (file of view.touchedFiles.read; track file) {
-                <span class="file-chip" [title]="'Прочитан: ' + file">👁 {{ file }}</span>
+                <span class="file-chip" [title]="t('Прочитан') + ': ' + file">👁 {{ file }}</span>
               }
             </div>
           }
@@ -52,19 +64,19 @@ import type {
 
         <form class="context-compact-bar" (submit)="$event.preventDefault(); triggerCompact()">
           <select
-            aria-label="Стратегия сжатия X-Ray"
+            [attr.aria-label]="t('Стратегия сжатия X-Ray')"
             [value]="strategy()"
             [disabled]="busy()"
             (change)="onStrategyChange($event)"
           >
-            <option value="default">Стандартная (модель)</option>
-            <option value="prune_tools">Свернуть выводы инструментов</option>
-            <option value="structured_memory">Структурированная память</option>
-            <option value="workflow">Граф-компрессор</option>
+            <option value="default">{{ t('Стандартная (модель)') }}</option>
+            <option value="prune_tools">{{ t('Свернуть выводы инструментов') }}</option>
+            <option value="structured_memory">{{ t('Структурированная память') }}</option>
+            <option value="workflow">{{ t('Граф-компрессор') }}</option>
           </select>
           <input
-            aria-label="Фокус сжатия"
-            placeholder="Фокус сжатия (опционально)…"
+            [attr.aria-label]="t('Фокус сжатия')"
+            [placeholder]="t('Фокус сжатия (опционально)…')"
             maxlength="4000"
             [value]="instructions()"
             (input)="instructions.set(textValue($event))"
@@ -74,17 +86,17 @@ import type {
             class="button secondary"
             [disabled]="busy() || (strategy() === 'workflow' && !compactionWorkflowId())"
           >
-            Сжать сейчас
+            {{ t('Сжать сейчас') }}
           </button>
           @if (strategy() === 'workflow') {
             <select
-              aria-label="Граф-компрессор X-Ray"
+              [attr.aria-label]="t('Граф-компрессор X-Ray')"
               style="grid-column: 1 / -1"
               [value]="compactionWorkflowId()"
               [disabled]="busy()"
               (change)="compactionWorkflowId.set(textValue($event))"
             >
-              <option value="">— Выберите сохранённый граф —</option>
+              <option value="">{{ t('— Выберите сохранённый граф —') }}</option>
               @for (wf of workflows(); track wf.workflow.id) {
                 <option [value]="wf.workflow.id">{{ wf.workflow.title }} (v{{ wf.revision }})</option>
               }
@@ -92,7 +104,7 @@ import type {
           }
         </form>
 
-        <section class="context-entries" aria-label="Записи контекста">
+        <section class="context-entries" [attr.aria-label]="t('Записи контекста')">
           @for (entry of view.entries; track entry.id) {
             <article
               class="context-entry"
@@ -106,12 +118,12 @@ import type {
                 @if (entry.toolName) {
                   <code class="entry-tool-name">{{ entry.toolName }}</code>
                 }
-                <span class="entry-tokens">~{{ entry.estimatedTokens }} ток.</span>
+                <span class="entry-tokens">~{{ entry.estimatedTokens }} {{ t('ток.') }}</span>
                 <span class="entry-status-pill" [class.active]="entry.inContext">
-                  {{ entry.inContext ? 'в контексте' : 'вне контекста' }}
+                  {{ entry.inContext ? t('в контексте') : t('вне контекста') }}
                 </span>
                 @if (entry.edited) {
-                  <span class="entry-edited-pill">изменено</span>
+                  <span class="entry-edited-pill">{{ t('изменено') }}</span>
                 }
                 <div class="context-entry-actions">
                   @if (entry.inContext) {
@@ -121,11 +133,11 @@ import type {
                       [disabled]="busy()"
                       (click)="editContext.emit({ target: entry.id, action: 'omit' })"
                     >
-                      Скрыть
+                      {{ t('Скрыть') }}
                     </button>
                   }
                   <button type="button" class="show-skipped" [disabled]="busy()" (click)="startEdit(entry)">
-                    Заменить
+                    {{ t('Заменить') }}
                   </button>
                   <button
                     type="button"
@@ -133,7 +145,7 @@ import type {
                     [disabled]="busy()"
                     (click)="forkAt.emit({ at: entry.id })"
                   >
-                    Форк
+                    {{ t('Форк') }}
                   </button>
                 </div>
               </header>
@@ -141,7 +153,7 @@ import type {
               @if (editingId() === entry.id) {
                 <div class="context-edit-box">
                   <textarea
-                    aria-label="Новый текст записи"
+                    [attr.aria-label]="t('Новый текст записи')"
                     rows="3"
                     maxlength="100000"
                     [value]="editDraft()"
@@ -154,32 +166,36 @@ import type {
                       [disabled]="busy()"
                       (click)="saveEdit(entry.id)"
                     >
-                      Сохранить
+                      {{ t('Сохранить') }}
                     </button>
                     <button type="button" class="button secondary" (click)="editingId.set(null)">
-                      Отмена
+                      {{ t('Отмена') }}
                     </button>
                   </div>
                 </div>
               } @else {
                 <pre class="context-entry-text">{{
-                  entry.text || (entry.toolCalls?.length ? formatCalls(entry) : '(пусто)')
+                  entry.text || (entry.toolCalls?.length ? formatCalls(entry) : t('(пусто)'))
                 }}</pre>
               }
             </article>
           } @empty {
-            <p class="run-placeholder">Контекст пока пуст. Запустите ход графа или сброс с передачей.</p>
+            <p class="run-placeholder">
+              {{ t('Контекст пока пуст. Запустите ход графа или сброс с передачей.') }}
+            </p>
           }
         </section>
       } @else {
         <p class="run-placeholder">
-          Выберите активную сессию во вкладке «Сессия», чтобы открыть Context X-Ray.
+          {{ t('Выберите активную сессию во вкладке «Сессия», чтобы открыть Context X-Ray.') }}
         </p>
       }
     </div>
   `,
 })
 export class ContextXrayComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   readonly session = input<SessionState | null>(null);
   readonly contextView = input<SessionContextView | null>(null);
   readonly workflows = input<SavedWorkflow[]>([]);

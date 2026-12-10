@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import type { OpenAIAuthStatus } from '../../shared/workflow';
 import { api } from './runtime-client';
+import { I18nService } from './i18n.service';
 
 @Component({
   selector: 'app-openai-auth',
@@ -20,6 +21,8 @@ import { api } from './runtime-client';
   styleUrl: './openai-auth.component.css',
 })
 export class OpenAIAuthComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   readonly method = input<OpenAIAuthStatus['method']>('none');
   readonly changed = output<void>();
   readonly status = signal<OpenAIAuthStatus | null>(null);
@@ -87,7 +90,7 @@ export class OpenAIAuthComponent {
       if (this.pending() && this.dialog().nativeElement.open)
         this.timer = setTimeout(() => void this.refresh(), 1000);
     } catch {
-      this.error.set('Не удалось получить состояние OpenAI. Проверьте подключение к серверу.');
+      this.error.set(this.t('Не удалось получить состояние OpenAI. Проверьте подключение к серверу.'));
     }
   }
   async start(): Promise<void> {
@@ -103,7 +106,7 @@ export class OpenAIAuthComponent {
       await api('/auth/openai/login', { method: 'POST', body: '{}' });
       await this.refresh();
     } catch (error) {
-      this.error.set(error instanceof Error ? error.message : 'Не удалось начать вход.');
+      this.error.set(error instanceof Error ? error.message : this.t('Не удалось начать вход.'));
       this.popup?.close();
       this.popup = null;
     } finally {
@@ -124,7 +127,7 @@ export class OpenAIAuthComponent {
       });
       await this.refresh();
     } catch (error) {
-      this.error.set(error instanceof Error ? error.message : 'Не удалось завершить вход.');
+      this.error.set(error instanceof Error ? error.message : this.t('Не удалось завершить вход.'));
     } finally {
       this.busy.set(false);
     }
@@ -141,10 +144,10 @@ export class OpenAIAuthComponent {
         await api<OpenAIAuthStatus>('/auth/openai/cancel', {
           method: 'POST',
           body: JSON.stringify({ id: login.id }),
-        }),
+        })
       );
     } catch {
-      this.error.set('Не удалось отменить вход. Повторите попытку.');
+      this.error.set(this.t('Не удалось отменить вход. Повторите попытку.'));
     } finally {
       this.popup?.close();
       this.popup = null;
@@ -161,7 +164,7 @@ export class OpenAIAuthComponent {
       this.status.set(await api<OpenAIAuthStatus>('/auth/openai/logout', { method: 'POST', body: '{}' }));
       this.changed.emit();
     } catch {
-      this.error.set('Не удалось отключить ChatGPT. Повторите попытку.');
+      this.error.set(this.t('Не удалось отключить ChatGPT. Повторите попытку.'));
     } finally {
       this.busy.set(false);
     }

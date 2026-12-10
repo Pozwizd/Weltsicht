@@ -1,4 +1,4 @@
-import { computed, effect, Injectable, signal } from '@angular/core';
+import { computed, effect, inject, Injectable, signal } from '@angular/core';
 import {
   defaultInputPort,
   defaultMemorySlots,
@@ -12,20 +12,23 @@ import {
   nodeDefinition,
   parseDiagram,
   STORAGE_KEY,
+  tr,
   validateWorkflow,
 } from './diagram.model';
 import type { CanvasLink, CanvasNode, Diagram, NodeConfig, NodeType, SavedWorkflow } from './diagram.model';
 import type { WorkflowFragment } from '../../shared/fragments';
+import { I18nService } from './i18n.service';
 
 @Injectable()
 export class GraphDocumentStore {
+  private readonly i18n = inject(I18nService);
   private readonly undoStack = signal<Diagram[]>([]);
   private readonly redoStack = signal<Diagram[]>([]);
   private configEdit: Diagram | null = null;
   private deletionSnapshot: Diagram | null = null;
   clipboard: WorkflowFragment | null = null;
 
-  readonly diagram = signal<Diagram>(emptyDiagram());
+  readonly diagram = signal<Diagram>(emptyDiagram(this.i18n.locale()));
   readonly nodes = computed(() => this.diagram().nodes);
   readonly links = computed(() => this.diagram().links);
   readonly revisions = signal<Record<string, number>>({});
@@ -36,7 +39,7 @@ export class GraphDocumentStore {
   readonly ready = signal(false);
   readonly canUndo = computed(() => this.undoStack().length > 0);
   readonly canRedo = computed(() => this.redoStack().length > 0);
-  readonly issues = computed(() => validateWorkflow(this.diagram()));
+  readonly issues = computed(() => validateWorkflow(this.diagram(), this.i18n.locale()));
   readonly toastUndo = signal(false);
   private readonly persistedRunId = signal('');
 
@@ -84,7 +87,7 @@ export class GraphDocumentStore {
         }
       }
     } catch {
-      error = 'Сохранённую диаграмму не удалось открыть. Можно импортировать JSON-файл.';
+      error = this.i18n.t('Сохранённую диаграмму не удалось открыть. Можно импортировать JSON-файл.');
     }
     this.ready.set(true);
     return { runId, error };
@@ -225,7 +228,7 @@ export class GraphDocumentStore {
           next.targetPort = 'compaction';
           next.dashed = true;
           delete next.memorySlots;
-          next.label = 'Сжатие';
+          next.label = tr('Сжатие', this.i18n.locale());
         } else {
           if (isMemoryNode(node.type) || isCompactionNode(node.type)) {
             if (!target || !nodeDefinition(target.type).inputs.length) continue;
@@ -235,13 +238,17 @@ export class GraphDocumentStore {
             next.label = '';
           }
           if (!nextIsBranch) {
-            if (wasBranch && (next.label === 'Да' || next.label === 'Нет')) next.label = '';
+            if (
+              wasBranch &&
+              (next.label === 'Да' || next.label === 'Нет' || next.label === 'Yes' || next.label === 'No')
+            )
+              next.label = '';
             next.output = 'default';
           } else if (next.output === 'default') {
             const branch: 'true' | 'false' = branchIndex === 0 ? 'true' : 'false';
             branchIndex += 1;
             next.output = branch;
-            if (!next.label) next.label = branch === 'true' ? 'Да' : 'Нет';
+            if (!next.label) next.label = tr(branch === 'true' ? 'Да' : 'Нет', this.i18n.locale());
           }
         }
       }

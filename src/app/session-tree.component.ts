@@ -1,10 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import type {
   SessionBranchComparison,
   SessionContextView,
   SessionEntryView,
   SessionState,
 } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 type TreeRow = {
   session: SessionState;
@@ -17,8 +18,8 @@ type TreeRow = {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="session-tree">
-      <section class="session-tree-branches" aria-label="Дерево веток сессий">
-        <span class="eyebrow">ВЕТКИ СЕССИЙ ({{ sessions().length }})</span>
+      <section class="session-tree-branches" [attr.aria-label]="t('Дерево веток сессий')">
+        <span class="eyebrow">{{ t('ВЕТКИ СЕССИЙ') }} ({{ sessions().length }})</span>
         @for (row of treeRows(); track row.session.id) {
           <button
             type="button"
@@ -35,86 +36,105 @@ type TreeRow = {
             </span>
             <span class="tree-branch-meta">
               @if (row.session.forkedAtEntryId) {
-                <span class="tree-fork-badge">от #{{ row.session.forkedAtEntryId }}</span>
+                <span class="tree-fork-badge">{{ t('от') }} #{{ row.session.forkedAtEntryId }}</span>
               }
               @if (activeSession()?.id === row.session.id) {
-                <span class="tree-active-badge">активна</span>
+                <span class="tree-active-badge">{{ t('активна') }}</span>
               }
             </span>
           </button>
         } @empty {
-          <p class="run-placeholder">Создайте сессию, чтобы увидеть дерево веток.</p>
+          <p class="run-placeholder">{{ t('Создайте сессию, чтобы увидеть дерево веток.') }}</p>
         }
       </section>
 
       @if (activeSession(); as active) {
         @if (otherSessions().length) {
-          <section class="session-compare-box" aria-label="Сравнение веток сессии">
+          <section class="session-compare-box" [attr.aria-label]="t('Сравнение веток сессии')">
             <div class="compare-toolbar">
-              <span class="eyebrow">СРАВНЕНИЕ ВЕТОК</span>
+              <span class="eyebrow">{{ t('СРАВНЕНИЕ ВЕТОК') }}</span>
               <select
-                aria-label="Ветка для сравнения"
+                [attr.aria-label]="t('Ветка для сравнения')"
                 [value]="compareTargetId()"
                 [disabled]="busy() || compareLoading()"
                 (change)="onCompareSelect($event)"
               >
-                <option value="">Не сравнивать</option>
+                <option value="">{{ t('Не сравнивать') }}</option>
                 @for (other of otherSessions(); track other.id) {
                   <option [value]="other.id">{{ other.title }}</option>
                 }
               </select>
             </div>
             @if (compareLoading()) {
-              <p class="run-placeholder">Сравниваю ветки…</p>
+              <p class="run-placeholder">{{ t('Сравниваю ветки…') }}</p>
             } @else if (comparison(); as cmp) {
               <p class="compare-summary">
-                Общий префикс: {{ cmp.sharedPrefixCount }} записей · Δ токены:
-                {{ cmp.tokenDelta >= 0 ? '+' : '' }}{{ cmp.tokenDelta
+                {{ t('Общий префикс') }}: {{ cmp.sharedPrefixCount }} {{ t('записей') }} · Δ
+                {{ t('токены') }}: {{ cmp.tokenDelta >= 0 ? '+' : '' }}{{ cmp.tokenDelta
                 }}{{ cmp.costDelta !== 0 ? ' · Δ $' + cmp.costDelta : '' }}
               </p>
               <div class="compare-grid">
                 <div class="compare-branch-card">
                   <strong>{{ cmp.left.title }}</strong>
-                  <small>Контекст: {{ cmp.left.estimatedTokens }} / {{ cmp.left.contextWindow }} ток.</small>
                   <small
-                    >UsageDoc: {{ cmp.left.usage.totalTokens }} ток. · $ {{ cmp.left.usage.costTotal }}</small
+                    >{{ t('Контекст') }}: {{ cmp.left.estimatedTokens }} / {{ cmp.left.contextWindow }}
+                    {{ t('ток.') }}</small
                   >
-                  <small>{{ cmp.left.entryCount }} зап. · {{ cmp.left.toolCallCount }} инстр.</small>
+                  <small
+                    >UsageDoc: {{ cmp.left.usage.totalTokens }} {{ t('ток.') }} · $
+                    {{ cmp.left.usage.costTotal }}</small
+                  >
+                  <small
+                    >{{ cmp.left.entryCount }} {{ t('зап.') }} · {{ cmp.left.toolCallCount }}
+                    {{ t('инстр.') }}</small
+                  >
                 </div>
                 <div class="compare-branch-card">
                   <strong>{{ cmp.right.title }}</strong>
                   <small
-                    >Контекст: {{ cmp.right.estimatedTokens }} / {{ cmp.right.contextWindow }} ток.</small
+                    >{{ t('Контекст') }}: {{ cmp.right.estimatedTokens }} / {{ cmp.right.contextWindow }}
+                    {{ t('ток.') }}</small
                   >
                   <small
-                    >UsageDoc: {{ cmp.right.usage.totalTokens }} ток. · $
+                    >UsageDoc: {{ cmp.right.usage.totalTokens }} {{ t('ток.') }} · $
                     {{ cmp.right.usage.costTotal }}</small
                   >
-                  <small>{{ cmp.right.entryCount }} зап. · {{ cmp.right.toolCallCount }} инстр.</small>
+                  <small
+                    >{{ cmp.right.entryCount }} {{ t('зап.') }} · {{ cmp.right.toolCallCount }}
+                    {{ t('инстр.') }}</small
+                  >
                 </div>
               </div>
               <div class="compare-files-diff">
                 @for (file of cmp.filesDiff.modifiedBoth; track file) {
-                  <span class="compare-file-badge both" title="Изменён в обеих ветках">= {{ file }}</span>
+                  <span class="compare-file-badge both" [title]="t('Изменён в обеих ветках')"
+                    >= {{ file }}</span
+                  >
                 }
                 @for (file of cmp.filesDiff.modifiedOnlyLeft; track file) {
-                  <span class="compare-file-badge left" title="Изменён только слева">A: {{ file }}</span>
+                  <span class="compare-file-badge left" [title]="t('Изменён только слева')"
+                    >A: {{ file }}</span
+                  >
                 }
                 @for (file of cmp.filesDiff.modifiedOnlyRight; track file) {
-                  <span class="compare-file-badge right" title="Изменён только справа">B: {{ file }}</span>
+                  <span class="compare-file-badge right" [title]="t('Изменён только справа')"
+                    >B: {{ file }}</span
+                  >
                 }
                 @if (
                   !cmp.filesDiff.modifiedBoth.length &&
                   !cmp.filesDiff.modifiedOnlyLeft.length &&
                   !cmp.filesDiff.modifiedOnlyRight.length
                 ) {
-                  <small class="tool-rules-empty">Изменённых файлов в ветках не зафиксировано.</small>
+                  <small class="tool-rules-empty">{{
+                    t('Изменённых файлов в ветках не зафиксировано.')
+                  }}</small>
                 }
               </div>
               <div class="compare-diverged">
                 <div class="compare-diverged-col">
                   <span class="eyebrow"
-                    >РАСХОЖДЕНИЕ: {{ cmp.left.title }} ({{ cmp.divergedLeft.length }})</span
+                    >{{ t('РАСХОЖДЕНИЕ') }}: {{ cmp.left.title }} ({{ cmp.divergedLeft.length }})</span
                   >
                   @for (entry of cmp.divergedLeft.slice(0, 10); track entry.id) {
                     <div class="compare-entry-chip">
@@ -124,12 +144,12 @@ type TreeRow = {
                       <span>{{ preview(entry) }}</span>
                     </div>
                   } @empty {
-                    <small class="tool-rules-empty">Нет новых записей</small>
+                    <small class="tool-rules-empty">{{ t('Нет новых записей') }}</small>
                   }
                 </div>
                 <div class="compare-diverged-col">
                   <span class="eyebrow"
-                    >РАСХОЖДЕНИЕ: {{ cmp.right.title }} ({{ cmp.divergedRight.length }})</span
+                    >{{ t('РАСХОЖДЕНИЕ') }}: {{ cmp.right.title }} ({{ cmp.divergedRight.length }})</span
                   >
                   @for (entry of cmp.divergedRight.slice(0, 10); track entry.id) {
                     <div class="compare-entry-chip">
@@ -139,7 +159,7 @@ type TreeRow = {
                       <span>{{ preview(entry) }}</span>
                     </div>
                   } @empty {
-                    <small class="tool-rules-empty">Нет новых записей</small>
+                    <small class="tool-rules-empty">{{ t('Нет новых записей') }}</small>
                   }
                 </div>
               </div>
@@ -147,8 +167,8 @@ type TreeRow = {
           </section>
         }
 
-        <section class="session-tree-checkpoints" aria-label="Точки ветвления">
-          <span class="eyebrow">ТОЧКИ ВЕТВЛЕНИЯ · {{ active.title }}</span>
+        <section class="session-tree-checkpoints" [attr.aria-label]="t('Точки ветвления')">
+          <span class="eyebrow">{{ t('ТОЧКИ ВЕТВЛЕНИЯ') }} · {{ active.title }}</span>
           @for (entry of entries(); track entry.id) {
             <div class="tree-entry-row" [attr.data-entry-id]="entry.id" [class.muted]="!entry.inContext">
               <div class="tree-entry-main">
@@ -164,11 +184,11 @@ type TreeRow = {
                 [disabled]="busy()"
                 (click)="forkAt.emit({ at: entry.id })"
               >
-                Форк
+                {{ t('Форк') }}
               </button>
             </div>
           } @empty {
-            <p class="run-placeholder">В активной сессии пока нет записей для ветвления.</p>
+            <p class="run-placeholder">{{ t('В активной сессии пока нет записей для ветвления.') }}</p>
           }
         </section>
       }
@@ -176,6 +196,8 @@ type TreeRow = {
   `,
 })
 export class SessionTreeComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   readonly sessions = input.required<SessionState[]>();
   readonly activeSession = input<SessionState | null>(null);
   readonly contextView = input<SessionContextView | null>(null);
@@ -247,7 +269,7 @@ export class SessionTreeComponent {
     const raw = (entry.text || (entry.toolCalls?.length ? entry.toolCalls.map((c) => c.name).join(', ') : ''))
       .replace(/\s+/g, ' ')
       .trim();
-    if (!raw) return '(пусто)';
+    if (!raw) return this.t('(пусто)');
     return raw.length > 120 ? `${raw.slice(0, 117)}…` : raw;
   }
 

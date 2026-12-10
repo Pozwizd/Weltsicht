@@ -40,6 +40,9 @@ import {
   isMemoryNode,
   connectionIssue,
   layoutDiagram,
+  localizeColors,
+  localizeNodeDefinition,
+  localizeReadinessReport,
   makeCompactionLink,
   makeLink,
   makeMemoryLink,
@@ -73,7 +76,7 @@ import {
 import { IconsComponent } from './icons.component';
 import { OpenAIAuthComponent } from './openai-auth.component';
 import { ProvidersAuthComponent } from './providers-auth.component';
-import { CanvasMenuComponent, CanvasMenu } from './canvas-menu.component';
+import { CanvasMenuComponent, type CanvasMenu } from './canvas-menu.component';
 import { McpManagerComponent } from './mcp-manager.component';
 import { MemoryConnectionsComponent } from './memory-connections.component';
 import { CustomTypeBuilderComponent } from './custom-type-builder.component';
@@ -83,6 +86,7 @@ import { extractFragment, instantiateFragment } from '../../shared/fragments';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
 import { GraphDocumentStore } from './graph-document.store';
+import { I18nService } from './i18n.service';
 import { RunExecutionStore } from './run-execution.store';
 import { SessionStore } from './session.store';
 import { runtimeApi } from './runtime-client';
@@ -109,6 +113,8 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
   templateUrl: './app.component.html',
 })
 export class AppComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   private readonly destroyRef = inject(DestroyRef);
   private readonly docStore = inject(GraphDocumentStore);
   private readonly viewport = inject(CanvasViewportStore);
@@ -119,7 +125,7 @@ export class AppComponent {
   readonly providersAuthOpen = signal(false);
   readonly providersAuthInitial = signal<string | undefined>(undefined);
   readonly connectedProvidersCount = computed(
-    () => this.providers().filter((item) => item.configured).length,
+    () => this.providers().filter((item) => item.configured).length
   );
   readonly mcpManagerOpen = signal(false);
   readonly mcpManagerInitialName = signal<string | undefined>(undefined);
@@ -209,18 +215,27 @@ export class AppComponent {
   readonly publishedEndpoints = signal<PublishedEndpoint[]>([]);
   readonly schedules = signal<WorkflowSchedule[]>([]);
   readonly agentReadiness = computed<AgentReadinessReport | null>(() => {
+    const locale = this.i18n.locale();
+    this.i18n.revision();
     if (!this.health() || !this.nodes().length) return null;
     const lib = this.library();
-    return evaluateAgentReadiness(this.diagram(), {
-      providers: this.providers(),
-      mcpServers: this.mcpServers(),
-      memoryConnections: this.memoryConnections(),
-      savedWorkflowIds: lib.map((item) => item.workflow.id),
-      extraGraphs: collectTransitiveGraphs(
+    return localizeReadinessReport(
+      evaluateAgentReadiness(
         this.diagram(),
-        (id) => lib.find((item) => item.workflow.id === id)?.workflow,
+        {
+          providers: this.providers(),
+          mcpServers: this.mcpServers(),
+          memoryConnections: this.memoryConnections(),
+          savedWorkflowIds: lib.map((item) => item.workflow.id),
+          extraGraphs: collectTransitiveGraphs(
+            this.diagram(),
+            (id) => lib.find((item) => item.workflow.id === id)?.workflow
+          ),
+        },
+        locale
       ),
-    });
+      locale
+    );
   });
   readonly hasAgentDependencies = computed(() => {
     const report = this.agentReadiness();
@@ -243,10 +258,10 @@ export class AppComponent {
       ? this.selectionIds().includes(this.selection()!.id)
         ? this.selectionIds()
         : [this.selection()!.id]
-      : [],
+      : []
   );
   readonly selectedNodes = computed(() =>
-    this.nodes().filter((node) => this.selectedNodeIds().includes(node.id)),
+    this.nodes().filter((node) => this.selectedNodeIds().includes(node.id))
   );
   readonly marquee = signal<{
     startX: number;
@@ -281,8 +296,12 @@ export class AppComponent {
   readonly toast = signal('');
   readonly canvasMenu = signal<CanvasMenu | null>(null);
   readonly connectionPreview = signal<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
-  readonly shapes = NODE_TYPES;
-  readonly templates: readonly {
+  readonly shapes = computed(() => {
+    const locale = this.i18n.locale();
+    this.i18n.revision();
+    return NODE_TYPES.map((s) => localizeNodeDefinition(s, locale));
+  });
+  private readonly templateCatalog: readonly {
     id: TemplateKind;
     tag: string;
     title: string;
@@ -371,6 +390,14 @@ export class AppComponent {
       art: 'mindmap-art',
     },
   ];
+  readonly templates = computed(() =>
+    this.templateCatalog.map((item) => ({
+      ...item,
+      tag: this.t(item.tag),
+      title: this.t(item.title),
+      subtitle: this.t(item.subtitle),
+    }))
+  );
   readonly nodeSelectableTools = computed(() => {
     const selfTool = subworkflowToolName(this.diagram().id);
     const selected = new Set(this.selectedNode()?.config.tools ?? []);
@@ -392,26 +419,37 @@ export class AppComponent {
   readonly resolveMemoryConnectionId = resolveMemoryConnectionId;
   readonly maxMemoryPushTokens = MAX_MEMORY_PUSH_TOKENS;
   readonly warnMemoryPushTokens = WARN_MEMORY_PUSH_TOKENS;
-  readonly memorySlotsCatalog: { id: MemorySlot; label: string }[] = [
+  private readonly rawMemorySlotsCatalog: { id: MemorySlot; label: string }[] = [
     { id: 'onCycleBoot', label: 'onCycleBoot · Кэшируемая шапка (1 раз на старте)' },
     { id: 'onBeforeStep', label: 'onBeforeStep [Push] · Авто-впрыск перед шагом' },
     { id: 'stepTools', label: 'stepTools [Pull] · Инструменты поиска только этому узлу' },
     { id: 'onAfterStep', label: 'onAfterStep · Быстрая запись после шага' },
     { id: 'onCycleComplete', label: 'onCycleComplete · Консолидация на выходе из цикла' },
   ];
-  readonly builtInShapes = this.shapes.filter(
-    (s) => s.type !== 'memory_custom' && s.type !== 'compaction_custom',
+  readonly memorySlotsCatalog = computed(() =>
+    this.rawMemorySlotsCatalog.map((slot) => ({ id: slot.id, label: this.t(slot.label) }))
   );
-  readonly flowShapeTotal = this.builtInShapes.filter((s) => !isAttachmentNode(s.type)).length;
-  readonly memoryShapeTotal = this.builtInShapes.filter((s) => isMemoryNode(s.type)).length;
-  readonly compactionShapeTotal = this.builtInShapes.filter((s) => isCompactionNode(s.type)).length;
+  readonly builtInShapes = computed(() =>
+    this.shapes().filter((s) => s.type !== 'memory_custom' && s.type !== 'compaction_custom')
+  );
+  readonly flowShapeTotal = computed(
+    () => this.builtInShapes().filter((s) => !isAttachmentNode(s.type)).length
+  );
+  readonly memoryShapeTotal = computed(() => this.builtInShapes().filter((s) => isMemoryNode(s.type)).length);
+  readonly compactionShapeTotal = computed(
+    () => this.builtInShapes().filter((s) => isCompactionNode(s.type)).length
+  );
   readonly linkOutput = signal<CanvasLink['output']>('default');
-  readonly colors = COLORS;
+  readonly colors = computed(() => {
+    const locale = this.i18n.locale();
+    this.i18n.revision();
+    return localizeColors(locale);
+  });
   readonly worldW = WORLD_W;
   readonly worldH = WORLD_H;
 
   readonly selectedNode = computed(() =>
-    this.selection()?.type === 'node' ? this.nodes().find((n) => n.id === this.selection()!.id) : undefined,
+    this.selection()?.type === 'node' ? this.nodes().find((n) => n.id === this.selection()!.id) : undefined
   );
   readonly providerOptions = computed(() => {
     const list = this.providers();
@@ -442,7 +480,7 @@ export class AppComponent {
     return node?.type === 'agent' ? (this.modelsByProvider()[node.config.provider] ?? []) : [];
   });
   readonly availableModelCount = computed(
-    () => this.selectedProviderModels().filter((model) => model.available).length,
+    () => this.selectedProviderModels().filter((model) => model.available).length
   );
   readonly hasSelectedCatalogModel = computed(() => {
     const node = this.selectedNode();
@@ -451,7 +489,7 @@ export class AppComponent {
     );
   });
   readonly selectedLink = computed(() =>
-    this.selection()?.type === 'link' ? this.links().find((l) => l.id === this.selection()!.id) : undefined,
+    this.selection()?.type === 'link' ? this.links().find((l) => l.id === this.selection()!.id) : undefined
   );
   readonly selectedMemoryLinkSource = computed(() => {
     const link = this.selectedLink();
@@ -480,7 +518,7 @@ export class AppComponent {
       const slots =
         item.link.memorySlots ?? (isMemoryNode(item.source.type) ? defaultMemorySlots(item.source.type) : []);
       return slots.includes('onBeforeStep') ? sum + (item.source.config.memoryPushTokens ?? 0) : sum;
-    }, 0),
+    }, 0)
   );
   readonly selectedAgentCompactionLink = computed(() => {
     const node = this.selectedNode();
@@ -507,44 +545,46 @@ export class AppComponent {
     return { x: Math.max(110, Math.min(this.size().w - 110, x)), y: Math.max(10, y - 45) };
   });
   readonly filteredShapes = computed(() =>
-    this.shapes.filter((s) =>
-      `${s.name} ${s.description}`.toLowerCase().includes(this.search().toLowerCase()),
-    ),
+    this.shapes().filter((s) =>
+      `${s.name} ${s.description}`.toLowerCase().includes(this.search().toLowerCase())
+    )
   );
   readonly flowShapes = computed(() =>
     this.filteredShapes().filter(
-      (s) => s.type !== 'memory_custom' && s.type !== 'compaction_custom' && !isAttachmentNode(s.type),
-    ),
+      (s) => s.type !== 'memory_custom' && s.type !== 'compaction_custom' && !isAttachmentNode(s.type)
+    )
   );
   readonly memoryShapes = computed(() =>
-    this.filteredShapes().filter((s) => s.type !== 'memory_custom' && isMemoryNode(s.type)),
+    this.filteredShapes().filter((s) => s.type !== 'memory_custom' && isMemoryNode(s.type))
   );
   readonly compactionShapes = computed(() =>
-    this.filteredShapes().filter((s) => s.type !== 'compaction_custom' && isCompactionNode(s.type)),
+    this.filteredShapes().filter((s) => s.type !== 'compaction_custom' && isCompactionNode(s.type))
   );
   readonly filteredCustomMemoryTypes = computed(() =>
     this.customMemoryTypes().filter((item) =>
-      `${item.name} ${item.description} ${item.backend}`.toLowerCase().includes(this.search().toLowerCase()),
-    ),
+      `${item.name} ${item.description} ${item.backend}`.toLowerCase().includes(this.search().toLowerCase())
+    )
   );
   readonly filteredCustomCompactionTypes = computed(() =>
     this.customCompactionTypes().filter((item) =>
-      `${item.name} ${item.description} ${item.strategy}`.toLowerCase().includes(this.search().toLowerCase()),
-    ),
+      `${item.name} ${item.description} ${item.strategy}`.toLowerCase().includes(this.search().toLowerCase())
+    )
   );
   readonly filteredNodes = computed(() =>
-    this.nodes().filter((n) => n.label.toLowerCase().includes(this.search().toLowerCase())),
+    this.nodes().filter((n) => n.label.toLowerCase().includes(this.search().toLowerCase()))
   );
   readonly hint = computed(() =>
-    this.tool() === 'create'
-      ? 'Нажмите на холст, чтобы добавить фигуру'
-      : this.tool() === 'link'
-        ? this.linkFrom()
-          ? 'Выберите второй элемент · Esc — отмена'
-          : 'Выберите первый элемент для связи'
-        : this.tool() === 'hand'
-          ? 'Перетаскивайте холст для навигации'
-          : 'Двойной клик — новый узел · ПКМ — действия · Пробел — перемещение',
+    this.t(
+      this.tool() === 'create'
+        ? 'Нажмите на холст, чтобы добавить фигуру'
+        : this.tool() === 'link'
+          ? this.linkFrom()
+            ? 'Выберите второй элемент · Esc — отмена'
+            : 'Выберите первый элемент для связи'
+          : this.tool() === 'hand'
+            ? 'Перетаскивайте холст для навигации'
+            : 'Двойной клик — новый узел · ПКМ — действия · Пробел — перемещение'
+    )
   );
   readonly linkPaths = computed(() =>
     this.links().flatMap((link) => {
@@ -553,7 +593,7 @@ export class AppComponent {
       return from && to
         ? [{ ...link, ...edge(from, to, link.style, link.output, Boolean(link.loop), link.targetPort) }]
         : [];
-    }),
+    })
   );
 
   constructor() {
@@ -561,6 +601,15 @@ export class AppComponent {
       const { runId, error } = this.docStore.hydrate();
       if (runId) this.runStore.runId.set(runId);
       if (error) this.notify(error);
+      void this.i18n.ready.then(() => {
+        if (
+          this.i18n.locale() === 'en' &&
+          !this.nodes().length &&
+          this.diagram().title === 'Новый граф мышления'
+        ) {
+          this.docStore.diagram.update((d) => ({ ...d, title: 'New Thinking Graph' }));
+        }
+      });
       const element = this.canvas().nativeElement;
       const sync = (): void =>
         this.viewport.size.set({ w: Math.max(1, element.clientWidth), h: Math.max(1, element.clientHeight) });
@@ -578,7 +627,7 @@ export class AppComponent {
       if (this.storageStatus() === 'unavailable') {
         if (!this.storageNotified) {
           this.storageNotified = true;
-          this.notify('Автосохранение недоступно. Скачайте JSON, чтобы сохранить диаграмму.');
+          this.notify(this.t('Автосохранение недоступно. Скачайте JSON, чтобы сохранить диаграмму.'));
         }
       } else {
         this.storageNotified = false;
@@ -604,6 +653,21 @@ export class AppComponent {
     });
   }
 
+  async toggleLocale(): Promise<void> {
+    await this.i18n.toggleLocale();
+    const next = this.i18n.locale();
+    const currentTitle = this.diagram().title;
+    if (next === 'en' && currentTitle === 'Новый граф мышления') {
+      this.docStore.diagram.update((d) => ({ ...d, title: 'New Thinking Graph' }));
+    } else if (next === 'ru' && currentTitle === 'New Thinking Graph') {
+      this.docStore.diagram.update((d) => ({ ...d, title: 'Новый граф мышления' }));
+    }
+    if (this.health()) {
+      void this.runStore.refreshTools();
+      void this.runStore.refreshRuntime();
+    }
+  }
+
   setTool(tool: Tool): void {
     this.closeCanvasMenu(false);
     this.tool.set(tool);
@@ -613,14 +677,14 @@ export class AppComponent {
 
   addShape(kind: NodeType): void {
     if (this.nodes().length >= 200) {
-      this.notify('В графе уже 200 узлов.');
+      this.notify(this.t('В графе уже 200 узлов.'));
       return;
     }
     this.shape.set(kind);
     const targetAgent = this.selectedNode()?.type === 'agent' ? this.selectedNode() : undefined;
     if (targetAgent && isAttachmentNode(kind)) {
       const pos = this.viewport.freePosition(targetAgent.x - 10, targetAgent.y - 160, this.nodes());
-      const node = makeNode(kind, pos.x, pos.y);
+      const node = makeNode(kind, pos.x, pos.y, this.i18n.locale());
       this.placeNodeOnCanvas(node, targetAgent.id);
       this.setTool('select');
       this.sidebarOpen.set(false);
@@ -632,7 +696,7 @@ export class AppComponent {
     const position = this.viewport.freePosition(
       (w / 2 - v.x) / v.zoom - NODE_W / 2 + offset,
       (h / 2 - v.y) / v.zoom - NODE_H / 2 + offset,
-      this.nodes(),
+      this.nodes()
     );
     this.add(position.x, position.y, kind);
     this.viewport.revealNode(this.selectedNode()!);
@@ -673,7 +737,7 @@ export class AppComponent {
     this.openPicker(
       event.clientX,
       event.clientY,
-      this.worldPoint(rect.left + this.size().w / 2, rect.top + this.size().h / 2),
+      this.worldPoint(rect.left + this.size().w / 2, rect.top + this.size().h / 2)
     );
   }
 
@@ -691,69 +755,94 @@ export class AppComponent {
     const actions: CanvasMenu['actions'] =
       type === 'canvas'
         ? [
-            { id: 'add', label: 'Добавить узел…', icon: 'plus', shortcut: 'Двойной клик' },
-            { id: 'undo', label: 'Отменить', icon: 'undo', shortcut: 'Ctrl Z', disabled: !this.canUndo() },
+            { id: 'add', label: this.t('Добавить узел…'), icon: 'plus', shortcut: this.t('Двойной клик') },
+            {
+              id: 'undo',
+              label: this.t('Отменить'),
+              icon: 'undo',
+              shortcut: 'Ctrl Z',
+              disabled: !this.canUndo(),
+            },
             {
               id: 'redo',
-              label: 'Повторить',
+              label: this.t('Повторить'),
               icon: 'redo',
               shortcut: 'Ctrl Shift Z',
               disabled: !this.canRedo(),
             },
             {
               id: 'layout',
-              label: 'Выровнять граф',
+              label: this.t('Выровнять граф'),
               icon: 'flow',
               disabled: this.nodes().length < 2,
             },
-            { id: 'fit', label: 'Показать весь граф', icon: 'flow', shortcut: 'F' },
+            { id: 'fit', label: this.t('Показать весь граф'), icon: 'flow', shortcut: 'F' },
           ]
         : type === 'node'
           ? group
             ? [
-                { id: 'save-fragment', label: 'Сохранить как приём…', icon: 'layers' },
-                { id: 'copy', label: 'Скопировать фрагмент', icon: 'copy', shortcut: 'Ctrl C' },
-                { id: 'duplicate', label: 'Дублировать фрагмент', icon: 'copy', shortcut: 'Ctrl D' },
+                { id: 'save-fragment', label: this.t('Сохранить как приём…'), icon: 'layers' },
+                { id: 'copy', label: this.t('Скопировать фрагмент'), icon: 'copy', shortcut: 'Ctrl C' },
+                { id: 'duplicate', label: this.t('Дублировать фрагмент'), icon: 'copy', shortcut: 'Ctrl D' },
                 {
                   id: 'delete',
-                  label: `Удалить узлы (${this.selectedNodes().length})`,
+                  label: `${this.t('Удалить узлы')} (${this.selectedNodes().length})`,
                   icon: 'trash',
                   shortcut: 'Del',
                   danger: true,
                 },
               ]
             : [
-                { id: 'configure', label: 'Настроить узел', icon: 'settings', shortcut: 'Enter' },
-                { id: 'rename', label: 'Переименовать', icon: 'note', shortcut: 'F2' },
+                { id: 'configure', label: this.t('Настроить узел'), icon: 'settings', shortcut: 'Enter' },
+                { id: 'rename', label: this.t('Переименовать'), icon: 'note', shortcut: 'F2' },
                 ...(node && isBranchNode(node.type)
                   ? [
-                      { id: 'next-true', label: 'Добавить в ветку «Да»…', icon: 'plus' },
-                      { id: 'next-false', label: 'Добавить в ветку «Нет»…', icon: 'plus' },
+                      { id: 'next-true', label: this.t('Добавить в ветку «Да»…'), icon: 'plus' },
+                      { id: 'next-false', label: this.t('Добавить в ветку «Нет»…'), icon: 'plus' },
                     ]
                   : node && isMemoryNode(node.type)
-                    ? [{ id: 'next', label: 'Подключить к AI-узлу…', icon: 'plus' }]
+                    ? [{ id: 'next', label: this.t('Подключить к AI-узлу…'), icon: 'plus' }]
                     : node && isCompactionNode(node.type)
-                      ? [{ id: 'next', label: 'Подключить сжатие к AI-узлу…', icon: 'plus' }]
+                      ? [{ id: 'next', label: this.t('Подключить сжатие к AI-узлу…'), icon: 'plus' }]
                       : node?.type !== 'output'
-                        ? [{ id: 'next', label: 'Добавить следующий шаг…', icon: 'plus' }]
+                        ? [{ id: 'next', label: this.t('Добавить следующий шаг…'), icon: 'plus' }]
                         : []),
-                { id: 'duplicate', label: 'Дублировать', icon: 'copy', shortcut: 'Ctrl D' },
-                { id: 'copy', label: 'Скопировать', icon: 'copy', shortcut: 'Ctrl C' },
-                { id: 'save-fragment', label: 'Сохранить как приём…', icon: 'layers' },
+                { id: 'duplicate', label: this.t('Дублировать'), icon: 'copy', shortcut: 'Ctrl D' },
+                { id: 'copy', label: this.t('Скопировать'), icon: 'copy', shortcut: 'Ctrl C' },
+                { id: 'save-fragment', label: this.t('Сохранить как приём…'), icon: 'layers' },
                 ...(this.canBypass()
-                  ? [{ id: 'bypass', label: 'Удалить и соединить соседей', icon: 'link', danger: true }]
+                  ? [
+                      {
+                        id: 'bypass',
+                        label: this.t('Удалить и соединить соседей'),
+                        icon: 'link',
+                        danger: true,
+                      },
+                    ]
                   : []),
-                { id: 'delete', label: 'Удалить узел', icon: 'trash', shortcut: 'Del', danger: true },
+                { id: 'delete', label: this.t('Удалить узел'), icon: 'trash', shortcut: 'Del', danger: true },
               ]
           : this.selectedLink()?.targetPort === 'memory'
             ? [
-                { id: 'configure', label: 'Настроить слоты памяти', icon: 'settings' },
-                { id: 'delete', label: 'Удалить связь', icon: 'trash', shortcut: 'Del', danger: true },
+                { id: 'configure', label: this.t('Настроить слоты памяти'), icon: 'settings' },
+                {
+                  id: 'delete',
+                  label: this.t('Удалить связь'),
+                  icon: 'trash',
+                  shortcut: 'Del',
+                  danger: true,
+                },
               ]
             : [
-                { id: 'insert', label: 'Вставить шаг в связь…', icon: 'plus' },
-                { id: 'configure', label: 'Настроить связь', icon: 'settings' },
-                { id: 'delete', label: 'Удалить связь', icon: 'trash', shortcut: 'Del', danger: true },
+                { id: 'insert', label: this.t('Вставить шаг в связь…'), icon: 'plus' },
+                { id: 'configure', label: this.t('Настроить связь'), icon: 'settings' },
+                {
+                  id: 'delete',
+                  label: this.t('Удалить связь'),
+                  icon: 'trash',
+                  shortcut: 'Del',
+                  danger: true,
+                },
               ];
     this.showCanvasMenu({
       x: event.clientX,
@@ -761,12 +850,12 @@ export class AppComponent {
       point: this.worldPoint(event.clientX, event.clientY),
       title:
         type === 'canvas'
-          ? 'Холст'
+          ? this.t('Холст')
           : type === 'link'
-            ? 'Связь шагов'
+            ? this.t('Связь шагов')
             : group
-              ? `Выбрано узлов: ${this.selectedNodes().length}`
-              : node?.label || 'Узел',
+              ? `${this.t('Выбрано узлов:')} ${this.selectedNodes().length}`
+              : node?.label || this.t('Узел'),
       actions,
     });
   }
@@ -784,7 +873,7 @@ export class AppComponent {
         this.addNext(
           node.id,
           undefined,
-          action === 'next-false' ? 'false' : isBranchNode(node.type) ? 'true' : 'default',
+          action === 'next-false' ? 'false' : isBranchNode(node.type) ? 'true' : 'default'
         );
       return;
     }
@@ -830,7 +919,7 @@ export class AppComponent {
     point: { x: number; y: number },
     source?: string,
     output: CanvasLink['output'] = 'default',
-    linkId?: string,
+    linkId?: string
   ): void {
     const sourceNode = source ? this.nodes().find((item) => item.id === source) : undefined;
     const memorySource = Boolean(sourceNode && isMemoryNode(sourceNode.type));
@@ -838,13 +927,13 @@ export class AppComponent {
     const choices =
       memorySource || compSource
         ? (['agent'] as NodeType[])
-        : this.shapes
+        : this.shapes()
             .filter(
               (item) =>
                 item.type !== 'memory_custom' &&
                 item.type !== 'compaction_custom' &&
                 (!source || (!isAttachmentNode(item.type) && item.inputs.length > 0)) &&
-                (!linkId || (item.outputs.length === 1 && item.outputs[0].id === 'default')),
+                (!linkId || (item.outputs.length === 1 && item.outputs[0].id === 'default'))
             )
             .map((item) => item.type);
     this.showCanvasMenu({
@@ -854,19 +943,21 @@ export class AppComponent {
       source,
       output,
       linkId,
-      title: linkId
-        ? 'Вставить шаг в связь'
-        : memorySource
-          ? 'Подключить память к AI-узлу'
-          : compSource
-            ? 'Подключить сжатие к AI-узлу'
-            : source
-              ? output === 'true'
-                ? 'Следующий шаг · Да'
-                : output === 'false'
-                  ? 'Следующий шаг · Нет'
-                  : 'Следующий шаг'
-              : 'Добавить узел',
+      title: this.t(
+        linkId
+          ? 'Вставить шаг в связь'
+          : memorySource
+            ? 'Подключить память к AI-узлу'
+            : compSource
+              ? 'Подключить сжатие к AI-узлу'
+              : source
+                ? output === 'true'
+                  ? 'Следующий шаг · Да'
+                  : output === 'false'
+                    ? 'Следующий шаг · Нет'
+                    : 'Следующий шаг'
+                : 'Добавить узел'
+      ),
       actions: [],
       choices,
     });
@@ -889,7 +980,7 @@ export class AppComponent {
       event?.clientY ?? rect.top + node.y * v.zoom + v.y,
       point,
       id,
-      branch,
+      branch
     );
   }
 
@@ -907,7 +998,7 @@ export class AppComponent {
       { x: path.x, y: path.y },
       link.from,
       link.output,
-      link.id,
+      link.id
     );
   }
 
@@ -915,16 +1006,17 @@ export class AppComponent {
     const menu = this.canvasMenu();
     if (!menu?.choices?.includes(type)) return;
     if (this.nodes().length >= 200 || this.links().length + (menu.source ? 1 : 0) > 600) {
-      this.notify('Достигнут лимит: 200 узлов и 600 связей.');
+      this.notify(this.t('Достигнут лимит: 200 узлов и 600 связей.'));
       return;
     }
     if (menu.source && !this.nodes().some((node) => node.id === menu.source)) return;
+    const locale = this.i18n.locale();
     const position = this.viewport.freePosition(
       menu.point.x - NODE_W / 2,
       menu.point.y - NODE_H / 2,
-      this.nodes(),
+      this.nodes()
     );
-    const node = makeNode(type, position.x, position.y);
+    const node = makeNode(type, position.x, position.y, locale);
     let nodes = [...this.nodes(), node];
     let links = this.links();
     let autoStateAdded = false;
@@ -933,9 +1025,9 @@ export class AppComponent {
       if (!link) return;
       links = [
         ...links.map((item) =>
-          item.id === link.id ? { ...item, to: node.id, targetPort: defaultInputPort(node.type) } : item,
+          item.id === link.id ? { ...item, to: node.id, targetPort: defaultInputPort(node.type) } : item
         ),
-        makeLink(node.id, link.to, 'default', link.targetPort),
+        makeLink(node.id, link.to, 'default', link.targetPort, locale),
       ];
     } else if (menu.source) {
       const sourceNode = nodes.find((item) => item.id === menu.source);
@@ -951,9 +1043,9 @@ export class AppComponent {
           autoStateAdded = guarded.autoAdded;
         }
       } else if (sourceNode && isCompactionNode(sourceNode.type) && type === 'agent') {
-        links = [...links, makeCompactionLink(sourceNode.id, node.id, sourceNode.label)];
+        links = [...links, makeCompactionLink(sourceNode.id, node.id, sourceNode.label, locale)];
       } else {
-        links = [...links, makeLink(menu.source, node.id, menu.output, defaultInputPort(node.type))];
+        links = [...links, makeLink(menu.source, node.id, menu.output, defaultInputPort(node.type), locale)];
       }
     }
     this.docStore.commit({ ...this.diagram(), nodes, links });
@@ -963,7 +1055,7 @@ export class AppComponent {
     this.viewport.revealNode(node);
     this.focusCanvas();
     if (autoStateAdded) {
-      this.notify('Автоматически подключён State & Ledger (сырой журнал) для страховки Hindsight.');
+      this.notify(this.t('Автоматически подключён State & Ledger (сырой журнал) для страховки Hindsight.'));
     }
   }
 
@@ -977,9 +1069,11 @@ export class AppComponent {
     setTimeout(() =>
       document
         .querySelector<HTMLInputElement>(
-          this.selectedNode() ? 'input[aria-label="Название узла"]' : 'input[aria-label="Подпись связи"]',
+          this.selectedNode()
+            ? `input[aria-label="${this.t('Название узла')}"]`
+            : `input[aria-label="${this.t('Подпись связи')}"]`
         )
-        ?.focus(),
+        ?.focus()
     );
   }
 
@@ -1074,11 +1168,11 @@ export class AppComponent {
       const moving = this.drag.nodes;
       const safeX = Math.max(
         -Math.min(...moving.map((n) => n.x)),
-        Math.min(WORLD_W - NODE_W - Math.max(...moving.map((n) => n.x)), dx),
+        Math.min(WORLD_W - NODE_W - Math.max(...moving.map((n) => n.x)), dx)
       );
       const safeY = Math.max(
         -Math.min(...moving.map((n) => n.y)),
-        Math.min(WORLD_H - NODE_H - Math.max(...moving.map((n) => n.y)), dy),
+        Math.min(WORLD_H - NODE_H - Math.max(...moving.map((n) => n.y)), dy)
       );
       this.docStore.dragMoveNodes(moving, safeX, safeY, (x, y) => this.viewport.clamp(x, y));
     }
@@ -1095,7 +1189,7 @@ export class AppComponent {
             node.x < rect.x + rect.w &&
             node.x + NODE_W > rect.x &&
             node.y < rect.y + rect.h &&
-            node.y + NODE_H > rect.y,
+            node.y + NODE_H > rect.y
         )
         .map((node) => node.id);
       this.selectMany([...new Set([...marquee.baseIds, ...selected])]);
@@ -1123,7 +1217,7 @@ export class AppComponent {
         event.clientY,
         this.worldPoint(event.clientX, event.clientY),
         connection.from,
-        connection.output,
+        connection.output
       );
     }
   }
@@ -1162,7 +1256,7 @@ export class AppComponent {
       this.viewport.zoomTo(
         this.view().zoom * Math.exp(-event.deltaY * 0.008),
         event.clientX - rect.left,
-        event.clientY - rect.top,
+        event.clientY - rect.top
       );
     } else this.viewport.panByWheel(event.deltaX, event.deltaY);
   }
@@ -1220,7 +1314,7 @@ export class AppComponent {
   }
 
   renameTitle(event: Event): void {
-    const title = this.textValue(event).trim() || 'Новая диаграмма';
+    const title = this.textValue(event).trim() || this.t('Новая диаграмма');
     this.docStore.commit({ ...this.diagram(), title });
   }
 
@@ -1239,7 +1333,7 @@ export class AppComponent {
               x: patch.x === undefined ? node.x : position.x,
               y: patch.y === undefined ? node.y : position.y,
             }
-          : n,
+          : n
       ),
     });
   }
@@ -1276,7 +1370,7 @@ export class AppComponent {
   private ensureRawLedgerForExperiential(
     nodes: CanvasNode[],
     links: CanvasLink[],
-    agentId: string,
+    agentId: string
   ): { nodes: CanvasNode[]; links: CanvasLink[]; autoAdded: boolean } {
     const hasLedger = links.some((l) => {
       if (l.targetPort !== 'memory') return false;
@@ -1294,11 +1388,11 @@ export class AppComponent {
     const nextNodes = [...nodes];
     if (!stateNode) {
       const pos = this.viewport.freePosition(target.x - 280, target.y - 160, nodes);
-      stateNode = makeNode('memory_state', pos.x, pos.y);
+      stateNode = makeNode('memory_state', pos.x, pos.y, this.i18n.locale());
       nextNodes.push(stateNode);
     }
     const existingLink = links.find(
-      (l) => l.from === stateNode.id && l.to === agentId && l.targetPort === 'memory',
+      (l) => l.from === stateNode.id && l.to === agentId && l.targetPort === 'memory'
     );
     const nextLinks = existingLink
       ? links.map((l) =>
@@ -1312,7 +1406,7 @@ export class AppComponent {
                 ];
                 return { ...l, memorySlots: merged, label: formatMemorySlotsLabel(merged) };
               })()
-            : l,
+            : l
         )
       : [...links, makeMemoryLink(stateNode.id, agentId, 'memory_state')];
     return { nodes: nextNodes, links: nextLinks, autoAdded: true };
@@ -1328,29 +1422,30 @@ export class AppComponent {
     const target = this.nodes().find((node) => node.id === id);
     const source = this.nodes().find((node) => node.id === from);
     if (!target || !source) return;
+    const locale = this.i18n.locale();
     if (target.type === 'input') {
-      this.notify('У задачи нет входящих связей.');
+      this.notify(this.t('У задачи нет входящих связей.'));
       return;
     }
     if (isAttachmentNode(target.type)) {
-      this.notify('У модулей памяти и сжатия нет входящих связей.');
+      this.notify(this.t('У модулей памяти и сжатия нет входящих связей.'));
       return;
     }
     if (this.links().length >= 600) {
-      this.notify('В графе уже 600 связей.');
+      this.notify(this.t('В графе уже 600 связей.'));
       return;
     }
     if (isMemoryNode(source.type)) {
       if (target.type !== 'agent') {
-        this.notify('Модуль памяти подключается только к входу «Память» AI-узла.');
+        this.notify(this.t('Модуль памяти подключается только к входу «Память» AI-узла.'));
         return;
       }
       if (this.links().some((l) => l.from === from && l.to === id && l.targetPort === 'memory')) {
-        this.notify('Этот модуль памяти уже подключён к AI-узлу.');
+        this.notify(this.t('Этот модуль памяти уже подключён к AI-узлу.'));
         return;
       }
       const memLink = makeMemoryLink(from, id, source.type, undefined, source.config.memoryBackend);
-      const memIssue = connectionIssue(this.diagram(), memLink);
+      const memIssue = connectionIssue(this.diagram(), memLink, locale);
       if (memIssue) {
         this.notify(memIssue);
         return;
@@ -1368,17 +1463,17 @@ export class AppComponent {
       this.selection.set({ type: 'link', id: memLink.id });
       this.linkFrom.set(null);
       if (autoAdded) {
-        this.notify('Автоматически подключён State & Ledger (сырой журнал) для страховки Hindsight.');
+        this.notify(this.t('Автоматически подключён State & Ledger (сырой журнал) для страховки Hindsight.'));
       }
       return;
     }
     if (isCompactionNode(source.type)) {
       if (target.type !== 'agent') {
-        this.notify('Модуль сжатия подключается только к входу «Сжатие» AI-узла.');
+        this.notify(this.t('Модуль сжатия подключается только к входу «Сжатие» AI-узла.'));
         return;
       }
-      const compLink = makeCompactionLink(from, id, source.label);
-      const compIssue = connectionIssue(this.diagram(), compLink);
+      const compLink = makeCompactionLink(from, id, source.label, locale);
+      const compIssue = connectionIssue(this.diagram(), compLink, locale);
       if (compIssue) {
         this.notify(compIssue);
         return;
@@ -1389,22 +1484,22 @@ export class AppComponent {
       return;
     }
     if (this.links().some((l) => l.from === from && l.to === id && l.output === this.linkOutput())) {
-      this.notify('Эти элементы уже связаны');
+      this.notify(this.t('Эти элементы уже связаны'));
       return;
     }
-    const link = makeLink(from, id, this.linkOutput(), defaultInputPort(target.type));
-    const issue = connectionIssue(this.diagram(), link);
+    const link = makeLink(from, id, this.linkOutput(), defaultInputPort(target.type), locale);
+    const issue = connectionIssue(this.diagram(), link, locale);
     let finalLink = link;
     if (issue) {
       const loopCandidate: CanvasLink = {
         ...link,
         loop: true,
         dashed: true,
-        label: link.label ? `${link.label} · повтор` : 'Повтор',
+        label: link.label ? `${link.label} · ${this.t('повтор')}` : this.t('Повтор'),
       };
-      if (isBranchNode(source.type) && !connectionIssue(this.diagram(), loopCandidate)) {
+      if (isBranchNode(source.type) && !connectionIssue(this.diagram(), loopCandidate, locale)) {
         finalLink = loopCandidate;
-        this.notify('Создана обратная связь цикла (с ограничением итераций).');
+        this.notify(this.t('Создана обратная связь цикла (с ограничением итераций).'));
       } else {
         this.notify(issue);
         return;
@@ -1417,13 +1512,13 @@ export class AppComponent {
 
   duplicate(): void {
     if (this.selectedNodes().length > 1) {
-      this.insertFragment(extractFragment(this.diagram(), this.selectedNodeIds(), 'Копия фрагмента'));
+      this.insertFragment(extractFragment(this.diagram(), this.selectedNodeIds(), this.t('Копия фрагмента')));
       return;
     }
     const node = this.selectedNode();
     if (!node) return;
     if (this.nodes().length >= 200) {
-      this.notify('В графе уже 200 узлов.');
+      this.notify(this.t('В графе уже 200 узлов.'));
       return;
     }
     const copy = {
@@ -1451,7 +1546,7 @@ export class AppComponent {
       return false;
     return !this.links().some(
       (link) =>
-        link.from === incoming[0].from && link.to === outgoing[0].to && link.output === incoming[0].output,
+        link.from === incoming[0].from && link.to === outgoing[0].to && link.output === incoming[0].output
     );
   }
 
@@ -1465,7 +1560,7 @@ export class AppComponent {
       : undefined;
     const outgoing = bypass ? this.links().find((link) => link.from === selection.id) : undefined;
     let links = this.links().filter((link) =>
-      selection.type === 'link' ? link.id !== selection.id : !ids.has(link.from) && !ids.has(link.to),
+      selection.type === 'link' ? link.id !== selection.id : !ids.has(link.from) && !ids.has(link.to)
     );
     const removedLinks = this.links().length - links.length;
     if (incoming && outgoing) {
@@ -1474,7 +1569,7 @@ export class AppComponent {
           ? [{ ...incoming, to: outgoing.to, targetPort: outgoing.targetPort }]
           : link.from === selection.id || link.to === selection.id
             ? []
-            : [link],
+            : [link]
       );
     }
     this.docStore.commit({
@@ -1484,11 +1579,13 @@ export class AppComponent {
     });
     this.resetSelection();
     this.notify(
-      selection.type === 'link'
-        ? 'Связь удалена'
-        : bypass
-          ? 'Узел удалён, соседние шаги соединены'
-          : `${ids.size > 1 ? `Удалено узлов: ${ids.size}` : 'Узел удалён'}${removedLinks ? ` · связей удалено: ${removedLinks}` : ''}`,
+      this.t(
+        selection.type === 'link'
+          ? 'Связь удалена'
+          : bypass
+            ? 'Узел удалён, соседние шаги соединены'
+            : `${ids.size > 1 ? `${this.t('Удалено узлов:')} ${ids.size}` : this.t('Узел удалён')}${removedLinks ? ` · ${this.t('связей удалено:')} ${removedLinks}` : ''}`
+      )
     );
     this.docStore.markDeletionSnapshot();
   }
@@ -1496,7 +1593,7 @@ export class AppComponent {
   undoDeletion(): void {
     if (this.docStore.canUndoDeletion()) {
       this.undo();
-      this.notify('Удаление отменено');
+      this.notify(this.t('Удаление отменено'));
       this.focusCanvas();
     }
   }
@@ -1527,7 +1624,7 @@ export class AppComponent {
     if (this.nodes().length < 2) return;
     this.docStore.commit(layoutDiagram(this.diagram()));
     this.fit();
-    this.notify('Узлы выровнены по структуре графа.');
+    this.notify(this.t('Узлы выровнены по структуре графа.'));
   }
 
   openDescribe(): void {
@@ -1554,9 +1651,11 @@ export class AppComponent {
       this.describeOpen.set(false);
       this.describePrompt.set('');
       this.fit();
-      this.notify('Граф собран по описанию. Проверьте узлы и при необходимости доработайте.');
+      this.notify(this.t('Граф собран по описанию. Проверьте узлы и при необходимости доработайте.'));
     } catch (error) {
-      this.describeError.set(error instanceof Error ? error.message : 'Не удалось собрать граф по описанию.');
+      this.describeError.set(
+        error instanceof Error ? error.message : this.t('Не удалось собрать граф по описанию.')
+      );
     } finally {
       this.describeBusy.set(false);
     }
@@ -1577,8 +1676,11 @@ export class AppComponent {
   }
 
   private async loadDiagram(action: 'new' | TemplateKind): Promise<void> {
+    const locale = this.i18n.locale();
     const graph =
-      action === 'new' ? emptyDiagram() : (await import('../../shared/templates')).templateDiagram(action);
+      action === 'new'
+        ? emptyDiagram(locale)
+        : (await import('../../shared/templates')).templateDiagram(action, locale);
     if (this.size().w < 600 && (action === 'starter' || action === 'research')) {
       graph.nodes = graph.nodes.map((node, index) => ({ ...node, x: 100, y: 80 + index * 180 }));
     }
@@ -1588,7 +1690,7 @@ export class AppComponent {
     this.sidebarOpen.set(false);
     this.fit();
     this.notify(
-      action === 'new' ? 'Новый граф создан' : 'Структура добавлена. Настройте узлы под свою задачу.',
+      this.t(action === 'new' ? 'Новый граф создан' : 'Структура добавлена. Настройте узлы под свою задачу.')
     );
   }
 
@@ -1597,7 +1699,7 @@ export class AppComponent {
     const file = input.files?.[0];
     if (!file) return;
     try {
-      if (file.size > 5_000_000) throw new Error('Файл слишком большой. Максимум — 5 МБ.');
+      if (file.size > 5_000_000) throw new Error(this.t('Файл слишком большой. Максимум — 5 МБ.'));
       const raw: unknown = JSON.parse(await file.text());
       if (raw && typeof raw === 'object' && (raw as { kind?: unknown }).kind === 'weltsicht.harness-bundle') {
         const { parseHarnessBundle } = await import('../../shared/pi-export');
@@ -1614,7 +1716,7 @@ export class AppComponent {
             compactionStrategy: bundle.session.compactionStrategy,
           });
         }
-        this.notify('Пакет харнеса импортирован.');
+        this.notify(this.t('Пакет харнеса импортирован.'));
       } else {
         const diagram = parseDiagram(raw);
         this.docStore.commit(diagram);
@@ -1622,15 +1724,15 @@ export class AppComponent {
         if (this.revision() > 0) void this.loadRevisions(diagram.id);
         else this.revisions.set([]);
         this.fit();
-        this.notify('Граф импортирован. Предыдущий черновик можно вернуть через отмену.');
+        this.notify(this.t('Граф импортирован. Предыдущий черновик можно вернуть через отмену.'));
       }
     } catch (error) {
       this.notify(
         error instanceof SyntaxError
-          ? 'Файл содержит некорректный JSON.'
+          ? this.t('Файл содержит некорректный JSON.')
           : error instanceof Error
             ? error.message
-            : 'Не удалось открыть файл.',
+            : this.t('Не удалось открыть файл.')
       );
     } finally {
       input.value = '';
@@ -1659,18 +1761,18 @@ export class AppComponent {
         content = generatePiExtensionTs(bundle);
         mime = 'text/typescript;charset=utf-8';
         filename = `${slug}.pi-extension.ts`;
-        message = 'TypeScript-расширение pi.dev готово к скачиванию';
+        message = this.t('TypeScript-расширение pi.dev готово к скачиванию');
       } else {
         content = JSON.stringify(bundle, null, 2);
         mime = 'application/json';
         filename = `${slug}.harness.json`;
-        message = 'Пакет харнеса готов к скачиванию';
+        message = this.t('Пакет харнеса готов к скачиванию');
       }
     } else {
       content = format === 'json' ? JSON.stringify(this.diagram(), null, 2) : diagramSvg(this.diagram());
       mime = format === 'json' ? 'application/json' : 'image/svg+xml;charset=utf-8';
       filename = `${slug}.${format}`;
-      message = format === 'svg' ? 'SVG готов к скачиванию' : 'JSON готов к скачиванию';
+      message = this.t(format === 'svg' ? 'SVG готов к скачиванию' : 'JSON готов к скачиванию');
     }
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -1684,7 +1786,9 @@ export class AppComponent {
   }
 
   definition(type: NodeType) {
-    return nodeDefinition(type);
+    const locale = this.i18n.locale();
+    this.i18n.revision();
+    return nodeDefinition(type, locale);
   }
 
   openFragmentForm(): void {
@@ -1692,14 +1796,18 @@ export class AppComponent {
     this.fragmentFormOpen.set(true);
     this.inspectorOpen.set(true);
     this.sidebarOpen.set(false);
-    setTimeout(() => document.querySelector<HTMLInputElement>('[aria-label="Название приёма"]')?.focus());
+    setTimeout(() =>
+      document.querySelector<HTMLInputElement>(`[aria-label="${this.t('Название приёма')}"]`)?.focus()
+    );
   }
 
   copySelection(): void {
     if (!this.selectedNodes().length) return;
     this.finishConfigEdit();
-    this.docStore.clipboard = extractFragment(this.diagram(), this.selectedNodeIds(), 'Фрагмент');
-    this.notify(`Скопировано узлов: ${this.selectedNodes().length}. Ctrl V — вставить на холст.`);
+    this.docStore.clipboard = extractFragment(this.diagram(), this.selectedNodeIds(), this.t('Фрагмент'));
+    this.notify(
+      `${this.t('Скопировано узлов:')} ${this.selectedNodes().length}. ${this.t('Ctrl V — вставить на холст.')}`
+    );
   }
 
   async saveFragment(): Promise<void> {
@@ -1708,14 +1816,16 @@ export class AppComponent {
     const ids = [...this.selectedNodeIds()];
     const title =
       this.fragmentName().trim() ||
-      (ids.length === 1 ? this.selectedNodes()[0].label : `Приём из ${ids.length} шагов`);
+      (ids.length === 1
+        ? this.selectedNodes()[0].label
+        : `${this.t('Приём из')} ${ids.length} ${this.t('шагов')}`);
     try {
       await this.runStore.saveFragment(ids, title);
       this.fragmentName.set('');
       this.tab.set('patterns');
-      this.notify('Приём сохранён в библиотеке.');
+      this.notify(this.t('Приём сохранён в библиотеке.'));
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось сохранить приём.');
+      this.notify(error instanceof Error ? error.message : this.t('Не удалось сохранить приём.'));
     } finally {
       this.fragmentBusy.set(false);
     }
@@ -1724,9 +1834,9 @@ export class AppComponent {
   async deleteFragment(id: string): Promise<void> {
     try {
       await this.runStore.deleteFragment(id);
-      this.notify('Приём удалён из библиотеки. Узлы на холсте сохранены.');
+      this.notify(this.t('Приём удалён из библиотеки. Узлы на холсте сохранены.'));
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось удалить приём.');
+      this.notify(error instanceof Error ? error.message : this.t('Не удалось удалить приём.'));
     }
   }
 
@@ -1745,7 +1855,7 @@ export class AppComponent {
     const name = this.knowledgeName().trim();
     const content = this.knowledgeContent();
     if (!name || !content.trim()) {
-      this.notify('Укажите имя файла (например, rules.md) и текст документа.');
+      this.notify(this.t('Укажите имя файла (например, rules.md) и текст документа.'));
       return;
     }
     this.knowledgeBusy.set(true);
@@ -1754,9 +1864,9 @@ export class AppComponent {
       this.knowledgeName.set('');
       this.knowledgeContent.set('');
       this.knowledgeFormOpen.set(false);
-      this.notify(`Документ «${name}» сохранён в базе знаний.`);
+      this.notify(`${this.t('Документ')} «${name}» ${this.t('сохранён в базе знаний.')}`);
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось сохранить документ.');
+      this.notify(error instanceof Error ? error.message : this.t('Не удалось сохранить документ.'));
     } finally {
       this.knowledgeBusy.set(false);
     }
@@ -1767,12 +1877,14 @@ export class AppComponent {
     const file = input.files?.[0];
     if (!file) return;
     try {
-      if (file.size > 500_000) throw new Error('Файл превышает лимит 500 КБ.');
+      if (file.size > 500_000) throw new Error(this.t('Файл превышает лимит 500 КБ.'));
       const text = await file.text();
       await this.runStore.saveKnowledgeDoc(file.name, text);
-      this.notify(`Документ «${file.name}» добавлен в базу знаний.`);
+      this.notify(`${this.t('Документ')} «${file.name}» ${this.t('добавлен в базу знаний.')}`);
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось загрузить файл в базу знаний.');
+      this.notify(
+        error instanceof Error ? error.message : this.t('Не удалось загрузить файл в базу знаний.')
+      );
     } finally {
       input.value = '';
     }
@@ -1781,9 +1893,9 @@ export class AppComponent {
   async deleteKnowledge(name: string): Promise<void> {
     try {
       await this.runStore.deleteKnowledgeDoc(name);
-      this.notify(`Документ «${name}» удалён из базы знаний.`);
+      this.notify(`${this.t('Документ')} «${name}» ${this.t('удалён из базы знаний.')}`);
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось удалить документ.');
+      this.notify(error instanceof Error ? error.message : this.t('Не удалось удалить документ.'));
     }
   }
 
@@ -1792,7 +1904,7 @@ export class AppComponent {
       this.nodes().length + fragment.nodes.length > 200 ||
       this.links().length + fragment.links.length > 600
     ) {
-      this.notify('Недостаточно места: максимум 200 узлов и 600 связей.');
+      this.notify(this.t('Недостаточно места: максимум 200 узлов и 600 связей.'));
       return;
     }
     const width = Math.max(...fragment.nodes.map((node) => node.x + NODE_W));
@@ -1809,13 +1921,13 @@ export class AppComponent {
     this.sidebarOpen.set(false);
     this.fit();
     this.focusCanvas();
-    this.notify('Приём добавлен. Подключите его свободные входы и выходы.');
+    this.notify(this.t('Приём добавлен. Подключите его свободные входы и выходы.'));
   }
 
   linkPortNames(link: CanvasLink): string {
     const source = this.nodes().find((node) => node.id === link.from);
     const target = this.nodes().find((node) => node.id === link.to);
-    return `${source ? (this.definition(source.type).outputs.find((port) => port.id === link.output)?.name ?? 'Неизвестный выход') : 'Нет узла'} → ${target ? (this.definition(target.type).inputs.find((port) => port.id === link.targetPort)?.name ?? 'Неизвестный вход') : 'Нет узла'}`;
+    return `${source ? (this.definition(source.type).outputs.find((port) => port.id === link.output)?.name ?? this.t('Неизвестный выход')) : this.t('Нет узла')} → ${target ? (this.definition(target.type).inputs.find((port) => port.id === link.targetPort)?.name ?? this.t('Неизвестный вход')) : this.t('Нет узла')}`;
   }
 
   showNodeResult(id: string): void {
@@ -1823,7 +1935,7 @@ export class AppComponent {
       ?.steps.filter((item) => item.nodeId === id)
       .at(-1);
     if (!step) {
-      this.notify('В выбранном запуске ещё нет результата этого шага.');
+      this.notify(this.t('В выбранном запуске ещё нет результата этого шага.'));
       return;
     }
     this.activeStep.set(step.id);
@@ -1856,46 +1968,46 @@ export class AppComponent {
             : '';
       return `${node.config.provider} / ${node.config.model}${modeSuffix}`;
     }
-    if (node.type === 'context') return node.config.text ? 'Контекст настроен' : 'Добавьте контекст';
+    if (node.type === 'context') return this.t(node.config.text ? 'Контекст настроен' : 'Добавьте контекст');
     if (node.type === 'condition')
       return node.config.value
-        ? `${node.config.operator === 'contains' ? 'Содержит' : 'Равно'}: ${node.config.value}`
-        : 'Настройте условие';
-    if (node.type === 'wait') return `${node.config.seconds} сек. · с восстановлением`;
+        ? `${this.t(node.config.operator === 'contains' ? 'Содержит' : 'Равно')}: ${node.config.value}`
+        : this.t('Настройте условие');
+    if (node.type === 'wait') return `${node.config.seconds} ${this.t('сек. · с восстановлением')}`;
     if (node.type === 'compact') {
       const strategy = node.config.compactionStrategy ?? 'default';
-      if (strategy === 'prune_tools') return 'Свернуть инструменты';
-      if (strategy === 'structured_memory') return 'Структурированная память';
-      if (strategy === 'workflow') return 'Граф-компрессор';
-      return 'Стандартное сжатие';
+      if (strategy === 'prune_tools') return this.t('Свернуть инструменты');
+      if (strategy === 'structured_memory') return this.t('Структурированная память');
+      if (strategy === 'workflow') return this.t('Граф-компрессор');
+      return this.t('Стандартное сжатие');
     }
     if (node.type === 'memory_canon') {
       return node.config.memoryBackend === 'markdown_file'
-        ? `MD-файл · ${node.config.memorySourcePath || 'SOUL.md'}`
-        : 'Markdown · без подключения';
+        ? `${this.t('MD-файл')} · ${node.config.memorySourcePath || 'SOUL.md'}`
+        : this.t('Markdown · без подключения');
     }
     if (node.type === 'memory_state') {
       return node.config.memoryBackend === 'postgres'
         ? `PostgreSQL · ${resolveMemoryConnectionId(node)}`
-        : `SQLite · ${node.config.memoryRawLedger === 'off' ? 'стейт' : 'raw_events'}`;
+        : `SQLite · ${node.config.memoryRawLedger === 'off' ? this.t('стейт') : 'raw_events'}`;
     }
     if (node.type === 'memory_wiki') {
       return `Markdown-Wiki · ${node.config.memorySourcePath || 'wiki/'}`;
     }
     if (node.type === 'memory_rag') {
       return !requiresMemoryConnection(node.config.memoryBackend)
-        ? 'BM25 · без подключения'
+        ? this.t('BM25 · без подключения')
         : `${node.config.memoryBackend} · ${resolveMemoryConnectionId(node)}`;
     }
     if (node.type === 'memory_experiential') {
       return !requiresMemoryConnection(node.config.memoryBackend)
-        ? 'SQLite опыт · без подключения'
+        ? this.t('SQLite опыт · без подключения')
         : `${node.config.memoryBackend} · ${resolveMemoryConnectionId(node)}`;
     }
     if (node.type === 'memory_custom') {
       return requiresMemoryConnection(node.config.memoryBackend)
         ? `${node.config.memoryBackend} · ${resolveMemoryConnectionId(node)}`
-        : `${node.config.memoryBackend} · свой`;
+        : `${node.config.memoryBackend} · ${this.t('свой')}`;
     }
     if (isCompactionNode(node.type)) {
       const strat = node.config.compactionStrategy ?? 'default';
@@ -1981,7 +2093,7 @@ export class AppComponent {
 
   isMemoryConnectionReady(connectionId: string, backend: ExternalMemoryBackend): boolean {
     return this.memoryConnections().some(
-      (item) => item.id === connectionId && item.configured && item.backend === backend,
+      (item) => item.id === connectionId && item.configured && item.backend === backend
     );
   }
 
@@ -2010,9 +2122,10 @@ export class AppComponent {
     try {
       const { id, ...payload } = event;
       await this.runStore.saveMemoryConnection(id, payload);
-      this.notify(`Подключение памяти «${id}» (${event.backend}) сохранено.`);
+      this.notify(`${this.t('Подключение памяти')} «${id}» (${event.backend}) ${this.t('сохранено.')}`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось сохранить подключение памяти.';
+      const message =
+        error instanceof Error ? error.message : this.t('Не удалось сохранить подключение памяти.');
       this.memoryConnectionsError.set(message);
       this.notify(message);
     } finally {
@@ -2022,13 +2135,13 @@ export class AppComponent {
 
   openCustomBuilder(
     mode: 'memory' | 'compaction',
-    editItem?: CustomMemoryTypeSpec | CustomCompactionTypeSpec,
+    editItem?: CustomMemoryTypeSpec | CustomCompactionTypeSpec
   ): void {
     this.customBuilderError.set('');
     this.customBuilderMode.set(mode);
     this.customBuilderEditMemory.set(mode === 'memory' ? ((editItem as CustomMemoryTypeSpec) ?? null) : null);
     this.customBuilderEditCompaction.set(
-      mode === 'compaction' ? ((editItem as CustomCompactionTypeSpec) ?? null) : null,
+      mode === 'compaction' ? ((editItem as CustomCompactionTypeSpec) ?? null) : null
     );
     this.customBuilderOpen.set(true);
   }
@@ -2049,11 +2162,11 @@ export class AppComponent {
       if (event.placeOnCanvas) {
         this.addCustomMemory(saved);
       } else {
-        this.notify(`Тип памяти «${saved.name}» сохранён в палитру.`);
+        this.notify(`${this.t('Тип памяти')} «${saved.name}» ${this.t('сохранён в палитру.')}`);
       }
     } catch (error) {
       this.customBuilderError.set(
-        error instanceof Error ? error.message : 'Не удалось сохранить пользовательский тип памяти.',
+        error instanceof Error ? error.message : this.t('Не удалось сохранить пользовательский тип памяти.')
       );
     } finally {
       this.customBuilderBusy.set(false);
@@ -2072,11 +2185,11 @@ export class AppComponent {
       if (event.placeOnCanvas) {
         this.addCustomCompaction(saved);
       } else {
-        this.notify(`Тип сжатия «${saved.name}» сохранён в палитру.`);
+        this.notify(`${this.t('Тип сжатия')} «${saved.name}» ${this.t('сохранён в палитру.')}`);
       }
     } catch (error) {
       this.customBuilderError.set(
-        error instanceof Error ? error.message : 'Не удалось сохранить пользовательский тип сжатия.',
+        error instanceof Error ? error.message : this.t('Не удалось сохранить пользовательский тип сжатия.')
       );
     } finally {
       this.customBuilderBusy.set(false);
@@ -2116,12 +2229,12 @@ export class AppComponent {
   }
 
   attachBuiltInCompactionToSelected(
-    kind: 'compaction_sliding' | 'compaction_structured' | 'compaction_llm',
+    kind: 'compaction_sliding' | 'compaction_structured' | 'compaction_llm'
   ): void {
     const targetAgent = this.selectedNode();
     if (!targetAgent || targetAgent.type !== 'agent') return;
     const pos = this.viewport.freePosition(targetAgent.x + 120, targetAgent.y - 160, this.nodes());
-    this.placeNodeOnCanvas(makeNode(kind, pos.x, pos.y), targetAgent.id);
+    this.placeNodeOnCanvas(makeNode(kind, pos.x, pos.y, this.i18n.locale()), targetAgent.id);
   }
 
   private centerFreePosition(): { x: number; y: number } {
@@ -2131,13 +2244,14 @@ export class AppComponent {
     return this.viewport.freePosition(
       (w / 2 - v.x) / v.zoom - NODE_W / 2 + offset,
       (h / 2 - v.y) / v.zoom - NODE_H / 2 + offset,
-      this.nodes(),
+      this.nodes()
     );
   }
 
   private placeNodeOnCanvas(node: CanvasNode, attachAgentId?: string, defaultSlots?: MemorySlot[]): void {
+    const locale = this.i18n.locale();
     if (this.nodes().length >= 200) {
-      this.notify('В графе уже 200 узлов.');
+      this.notify(this.t('В графе уже 200 узлов.'));
       return;
     }
     const p = this.viewport.clamp(node.x, node.y);
@@ -2153,9 +2267,11 @@ export class AppComponent {
       } else if (isCompactionNode(placed.type)) {
         const existingComp = nextLinks.some((l) => l.to === attachAgentId && l.targetPort === 'compaction');
         if (existingComp) {
-          this.notify('К AI-узлу уже подключён модуль сжатия (удалите старую связь, чтобы заменить).');
+          this.notify(
+            this.t('К AI-узлу уже подключён модуль сжатия (удалите старую связь, чтобы заменить).')
+          );
         } else {
-          nextLinks = [...nextLinks, makeCompactionLink(placed.id, attachAgentId, placed.label)];
+          nextLinks = [...nextLinks, makeCompactionLink(placed.id, attachAgentId, placed.label, locale)];
         }
       }
     }
@@ -2169,9 +2285,10 @@ export class AppComponent {
     this.memoryConnectionsError.set('');
     try {
       await this.runStore.deleteMemoryConnection(id);
-      this.notify(`Подключение памяти «${id}» удалено.`);
+      this.notify(`${this.t('Подключение памяти')} «${id}» ${this.t('удалено.')}`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось удалить подключение памяти.';
+      const message =
+        error instanceof Error ? error.message : this.t('Не удалось удалить подключение памяти.');
       this.memoryConnectionsError.set(message);
       this.notify(message);
     } finally {
@@ -2216,7 +2333,7 @@ export class AppComponent {
   }
 
   statusLabel(status?: string): string {
-    return (
+    return this.t(
       (
         {
           running: 'Выполняется',
@@ -2231,7 +2348,7 @@ export class AppComponent {
   }
 
   formatTime(value: number): string {
-    return new Date(value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    return new Date(value).toLocaleTimeString(this.i18n.dateLocale(), { hour: '2-digit', minute: '2-digit' });
   }
 
   async refreshRuntime(): Promise<void> {
@@ -2250,7 +2367,7 @@ export class AppComponent {
       }
       return saved;
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось сохранить граф.');
+      this.notify(error instanceof Error ? error.message : this.t('Не удалось сохранить граф.'));
       return undefined;
     }
   }
@@ -2265,10 +2382,12 @@ export class AppComponent {
         this.revisions.set([]);
       }
       this.notify(
-        current ? 'Граф удалён из библиотеки. Черновик на холсте сохранён.' : 'Граф удалён из библиотеки.',
+        this.t(
+          current ? 'Граф удалён из библиотеки. Черновик на холсте сохранён.' : 'Граф удалён из библиотеки.'
+        )
       );
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось удалить граф.');
+      this.notify(error instanceof Error ? error.message : this.t('Не удалось удалить граф.'));
     }
   }
 
@@ -2318,9 +2437,11 @@ export class AppComponent {
       void this.runStore.refreshTools();
       this.resetSelection();
       await this.loadRevisions(id);
-      this.notify(`Граф восстановлен из версии v${targetRev} (новая версия v${saved.revision}).`);
+      this.notify(
+        `${this.t('Граф восстановлен из версии')} v${targetRev} (${this.t('новая версия')} v${saved.revision}).`
+      );
     } catch (error) {
-      this.notify(error instanceof Error ? error.message : 'Не удалось восстановить версию графа.');
+      this.notify(error instanceof Error ? error.message : this.t('Не удалось восстановить версию графа.'));
     } finally {
       this.restoreBusy.set(false);
     }
@@ -2392,7 +2513,7 @@ export class AppComponent {
 
   onLaunchValidationFailed(): void {
     this.showValidation.set(true);
-    this.notify('Проверьте граф: есть неподключённые или ненастроенные узлы.');
+    this.notify(this.t('Проверьте граф: есть неподключённые или ненастроенные узлы.'));
   }
 
   async reloadMcp(): Promise<void> {
@@ -2403,11 +2524,11 @@ export class AppComponent {
       const connected = status.filter((item) => item.connected).length;
       this.notify(
         status.length
-          ? `MCP обновлён: подключено серверов ${connected} из ${status.length}.`
-          : 'Конфигурация MCP (.mcp.json) не содержит серверов.',
+          ? `${this.t('MCP обновлён: подключено серверов')} ${connected} ${this.t('из')} ${status.length}.`
+          : this.t('Конфигурация MCP (.mcp.json) не содержит серверов.')
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось обновить MCP.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось обновить MCP.');
       this.mcpError.set(message);
       this.notify(message);
     } finally {
@@ -2423,11 +2544,11 @@ export class AppComponent {
       const saved = status.find((item) => item.name === event.name);
       this.notify(
         saved?.connected
-          ? `MCP «${event.name}» подключён (инструментов: ${saved.toolCount}).`
-          : `MCP «${event.name}» сохранён${saved?.error ? `: ${saved.error}` : ''}.`,
+          ? `MCP «${event.name}» ${this.t('подключён')} (${this.t('инструментов:')} ${saved.toolCount}).`
+          : `MCP «${event.name}» ${this.t('сохранён')}${saved?.error ? `: ${saved.error}` : ''}.`
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось сохранить MCP-сервер.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось сохранить MCP-сервер.');
       this.mcpError.set(message);
       this.notify(message);
     } finally {
@@ -2440,9 +2561,9 @@ export class AppComponent {
     this.mcpError.set('');
     try {
       await this.runStore.deleteMcpServer(name);
-      this.notify(`MCP «${name}» удалён.`);
+      this.notify(`MCP «${name}» ${this.t('удалён.')}`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось удалить MCP-сервер.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось удалить MCP-сервер.');
       this.mcpError.set(message);
       this.notify(message);
     } finally {
@@ -2480,7 +2601,7 @@ export class AppComponent {
       this.openMcpManager(issue.targetId);
     } else if (issue.kind === 'memory_connection') {
       const req = this.agentReadiness()?.requirements.memoryConnections.find(
-        (item) => item.id === issue.targetId,
+        (item) => item.id === issue.targetId
       );
       this.openMemoryConnections(issue.targetId, req?.backend);
     }
@@ -2511,7 +2632,7 @@ export class AppComponent {
     if (this.describeOpen()) {
       if (event.key === 'Tab') {
         const focusables = document.querySelectorAll<HTMLElement>(
-          '.describe-dialog textarea, .describe-dialog button:not([disabled])',
+          '.describe-dialog textarea, .describe-dialog button:not([disabled])'
         );
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
@@ -2576,7 +2697,7 @@ export class AppComponent {
           clientY: rect.top + (toolbar?.y ?? this.size().h / 2),
         }),
         node ? 'node' : this.selectedLink() ? 'link' : 'canvas',
-        this.selection()?.id,
+        this.selection()?.id
       );
     } else if (mod && event.code === 'KeyZ') {
       event.preventDefault();
@@ -2612,7 +2733,7 @@ export class AppComponent {
         this.updateNode(
           event.key === 'ArrowRight' || event.key === 'ArrowLeft'
             ? { x: n.x + (event.key === 'ArrowRight' ? step : -step) }
-            : { y: n.y + (event.key === 'ArrowDown' ? step : -step) },
+            : { y: n.y + (event.key === 'ArrowDown' ? step : -step) }
         );
       }
     }
@@ -2642,11 +2763,11 @@ export class AppComponent {
 
   private add(x: number, y: number, kind: NodeType): void {
     if (this.nodes().length >= 200) {
-      this.notify('В графе уже 200 узлов.');
+      this.notify(this.t('В графе уже 200 узлов.'));
       return;
     }
     const p = this.viewport.clamp(x, y);
-    const node = makeNode(kind, p.x, p.y);
+    const node = makeNode(kind, p.x, p.y, this.i18n.locale());
     this.docStore.commit({ ...this.diagram(), nodes: [...this.nodes(), node] });
     this.selection.set({ type: 'node', id: node.id });
   }

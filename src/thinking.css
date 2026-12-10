@@ -2694,6 +2694,31 @@ app-run-comparison {
   font-size: 10px;
   font-weight: 600;
 }
+.lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 9px;
+  border: 1px solid #3c4d32;
+  border-radius: 6px;
+  background: #1b2416;
+  color: #8ea180;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lang-toggle:hover {
+  background: #273420;
+  color: #d9ebcb;
+}
+.lang-toggle .active {
+  color: #e4f7b8;
+}
+.lang-toggle .lang-sep {
+  opacity: 0.45;
+}
 @media (max-width: 1350px) {
   .providers-connect > span:not(.providers-badge) {
     display: none;

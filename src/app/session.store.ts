@@ -13,6 +13,7 @@ import type {
   ToolPolicyRule,
 } from './diagram.model';
 import { runtimeApi } from './runtime-client';
+import { I18nService } from './i18n.service';
 
 const ACTIVE_SESSION_KEY = 'weltsicht.activeSession';
 
@@ -52,6 +53,7 @@ export type CreateSessionPayload = {
 
 @Injectable()
 export class SessionStore {
+  private readonly i18n = inject(I18nService);
   private readonly destroyRef = inject(DestroyRef);
   private stream: EventSource | null = null;
   private streamSessionId = '';
@@ -207,7 +209,7 @@ export class SessionStore {
 
   async runGraphTurn(input: string, workflowId: string, revision: number): Promise<RunState> {
     const active = this.activeSession();
-    if (!active) throw new Error('Нет активной сессии для выполнения хода.');
+    if (!active) throw new Error(this.i18n.t('Нет активной сессии для выполнения хода.'));
     this.error.set('');
     const run = await runtimeApi.startSessionTurn(active.id, {
       input,
@@ -448,6 +450,6 @@ export class SessionStore {
   }
 
   private setError(err: unknown, fallback: string): void {
-    this.error.set(err instanceof Error && err.message ? err.message : fallback);
+    this.error.set(err instanceof Error && err.message ? err.message : this.i18n.t(fallback));
   }
 }

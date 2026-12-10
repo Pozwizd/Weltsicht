@@ -2,7 +2,9 @@ import {
   afterNextRender,
   ChangeDetectionStrategy,
   Component,
+  computed,
   ElementRef,
+  inject,
   input,
   output,
   signal,
@@ -13,6 +15,7 @@ import {
   type ExternalMemoryBackend,
   type MemoryConnectionStatus,
 } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
   hindsight: 'Hindsight (World / Experience / Mental Models)',
@@ -192,13 +195,13 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
       <div class="mem-shell">
         <header class="mem-header">
           <div>
-            <span class="eyebrow">ПОДКЛЮЧЕНИЯ МОДУЛЕЙ ПАМЯТИ</span>
-            <h2 id="mem-dialog-title">Подключения памяти</h2>
+            <span class="eyebrow">{{ t('ПОДКЛЮЧЕНИЯ МОДУЛЕЙ ПАМЯТИ') }}</span>
+            <h2 id="mem-dialog-title">{{ t('Подключения памяти') }}</h2>
           </div>
           <button
             type="button"
             class="icon-button"
-            aria-label="Закрыть окно подключений памяти"
+            [attr.aria-label]="t('Закрыть окно подключений памяти')"
             (click)="close()"
           >
             <svg class="icon"><use href="#i-close" /></svg>
@@ -207,8 +210,11 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
 
         <div class="mem-body">
           <p class="mem-note">
-            Markdown-правила, Living Wiki, локальный SQLite и локальный BM25 работают без подключений. Здесь
-            настраиваются только внешние движки (Hindsight, Graphiti, Qdrant, PostgreSQL / pgvector).
+            {{
+              t(
+                'Markdown-правила, Living Wiki, локальный SQLite и локальный BM25 работают без подключений. Здесь настраиваются только внешние движки (Hindsight, Graphiti, Qdrant, PostgreSQL / pgvector).'
+              )
+            }}
           </p>
 
           <div class="mem-list">
@@ -219,7 +225,7 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
                     <strong>{{ conn.id }}</strong>
                     <span class="mem-pill">{{ conn.backend }}</span>
                     @if (conn.hasSecret) {
-                      <span class="mem-pill">ключ сохранён</span>
+                      <span class="mem-pill">{{ t('ключ сохранён') }}</span>
                     }
                   </div>
                   <div class="mem-actions">
@@ -229,7 +235,7 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
                       [disabled]="busy()"
                       (click)="selectConnection(conn)"
                     >
-                      Выбрать
+                      {{ t('Выбрать') }}
                     </button>
                     <button
                       type="button"
@@ -237,29 +243,29 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
                       [disabled]="busy()"
                       (click)="deleteConnection.emit(conn.id)"
                     >
-                      Удалить
+                      {{ t('Удалить') }}
                     </button>
                   </div>
                 </div>
                 <div class="mem-meta">
-                  {{ conn.url }}{{ conn.namespace ? ' · пространство: ' + conn.namespace : '' }}
+                  {{ conn.url }}{{ conn.namespace ? ' · ' + t('пространство:') + ' ' + conn.namespace : '' }}
                 </div>
               </div>
             } @empty {
-              <p class="mem-empty">Внешние подключения памяти пока не добавлены.</p>
+              <p class="mem-empty">{{ t('Внешние подключения памяти пока не добавлены.') }}</p>
             }
           </div>
 
           <form
             class="mem-form"
             (submit)="$event.preventDefault(); submit()"
-            aria-label="Настроить подключение памяти"
+            [attr.aria-label]="t('Настроить подключение памяти')"
           >
             <div class="mem-form-grid">
               <label
-                >ID подключения
+                >{{ t('ID подключения') }}
                 <input
-                  aria-label="ID подключения памяти"
+                  [attr.aria-label]="t('ID подключения памяти')"
                   maxlength="80"
                   placeholder="hindsight-main"
                   [disabled]="busy()"
@@ -268,33 +274,33 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
                 />
               </label>
               <label
-                >Движок памяти
+                >{{ t('Движок памяти') }}
                 <select
-                  aria-label="Движок подключения памяти"
+                  [attr.aria-label]="t('Движок подключения памяти')"
                   [disabled]="busy()"
                   [value]="backend()"
                   (change)="backend.set(backendValue($event))"
                 >
-                  @for (item of backends; track item.id) {
+                  @for (item of backends(); track item.id) {
                     <option [value]="item.id" [selected]="backend() === item.id">{{ item.label }}</option>
                   }
                 </select>
               </label>
               <label
-                >URL или DSN
+                >{{ t('URL или DSN') }}
                 <input
-                  aria-label="URL или DSN памяти"
+                  [attr.aria-label]="t('URL или DSN памяти')"
                   maxlength="500"
-                  placeholder="https://api.hindsight.local или postgres://host:5432/db"
+                  [placeholder]="t('https://api.hindsight.local или postgres://host:5432/db')"
                   [disabled]="busy()"
                   [value]="url()"
                   (input)="url.set(textValue($event))"
                 />
               </label>
               <label
-                >Банк / коллекция / схема (опц.)
+                >{{ t('Банк / коллекция / схема (опц.)') }}
                 <input
-                  aria-label="Банк или коллекция памяти"
+                  [attr.aria-label]="t('Банк или коллекция памяти')"
                   maxlength="120"
                   placeholder="default-bank"
                   [disabled]="busy()"
@@ -304,12 +310,12 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
               </label>
             </div>
             <label
-              >API-ключ / пароль (опц., хранится только на сервере)
+              >{{ t('API-ключ / пароль (опц., хранится только на сервере)') }}
               <input
                 type="password"
-                aria-label="Секрет подключения памяти"
+                [attr.aria-label]="t('Секрет подключения памяти')"
                 maxlength="2000"
-                placeholder="Bearer-токен или пароль"
+                [placeholder]="t('Bearer-токен или пароль')"
                 [disabled]="busy()"
                 [value]="secret()"
                 (input)="secret.set(textValue($event))"
@@ -324,7 +330,7 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
                 class="button primary"
                 [disabled]="busy() || !connId().trim() || !url().trim()"
               >
-                {{ busy() ? 'Сохраняю…' : 'Сохранить подключение' }}
+                {{ busy() ? t('Сохраняю…') : t('Сохранить подключение') }}
               </button>
             </div>
           </form>
@@ -334,6 +340,8 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
   `,
 })
 export class MemoryConnectionsComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   readonly connections = input.required<MemoryConnectionStatus[]>();
   readonly initialId = input<string | undefined>(undefined);
   readonly initialBackend = input<ExternalMemoryBackend | undefined>(undefined);
@@ -350,7 +358,9 @@ export class MemoryConnectionsComponent {
   readonly deleteConnection = output<string>();
   readonly closed = output<void>();
 
-  readonly backends = EXTERNAL_MEMORY_BACKENDS.map((id) => ({ id, label: BACKEND_LABELS[id] }));
+  readonly backends = computed(() =>
+    EXTERNAL_MEMORY_BACKENDS.map((id) => ({ id, label: this.t(BACKEND_LABELS[id]) }))
+  );
   readonly connId = signal('hindsight-main');
   readonly backend = signal<ExternalMemoryBackend>('hindsight');
   readonly url = signal('');

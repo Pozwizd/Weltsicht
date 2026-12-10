@@ -22,9 +22,11 @@ import type {
 import type { WorkflowFragment } from '../../shared/fragments';
 import { api, runtimeApi } from './runtime-client';
 import { GraphDocumentStore } from './graph-document.store';
+import { I18nService } from './i18n.service';
 
 @Injectable()
 export class RunExecutionStore {
+  private readonly i18n = inject(I18nService);
   private readonly docStore = inject(GraphDocumentStore);
   private readonly destroyRef = inject(DestroyRef);
   private stream: EventSource | null = null;
@@ -155,7 +157,7 @@ export class RunExecutionStore {
       }
     } catch {
       this.health.set(null);
-      this.serverError.set('Сервер Pi Durable недоступен. Черновик доступен локально.');
+      this.serverError.set(this.i18n.t('Сервер Pi Durable недоступен. Черновик доступен локально.'));
     }
   }
 
@@ -328,7 +330,9 @@ export class RunExecutionStore {
       void this.refreshRuns();
       return result;
     } catch (error) {
-      this.evalError.set(error instanceof Error ? error.message : 'Не удалось выполнить проверку.');
+      this.evalError.set(
+        error instanceof Error ? error.message : this.i18n.t('Не удалось выполнить проверку.'),
+      );
       throw error;
     } finally {
       this.evalBusy.set(false);
@@ -426,7 +430,9 @@ export class RunExecutionStore {
       this.decisionNote.set('');
       this.decisionDraft.set('');
     } catch (error) {
-      this.decisionError.set(error instanceof Error ? error.message : 'Не удалось сохранить решение.');
+      this.decisionError.set(
+        error instanceof Error ? error.message : this.i18n.t('Не удалось сохранить решение.'),
+      );
     } finally {
       this.decisionBusy.set(false);
     }

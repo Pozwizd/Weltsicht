@@ -3,12 +3,14 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  inject,
   input,
   output,
   signal,
   viewChild,
 } from '@angular/core';
 import type { McpServerStatus } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 @Component({
   selector: 'app-mcp-manager',
@@ -185,9 +187,14 @@ import type { McpServerStatus } from './diagram.model';
         <header class="mcp-header">
           <div>
             <span class="eyebrow">STREAMABLE HTTP · TOOLS</span>
-            <h2 id="mcp-dialog-title">MCP-серверы</h2>
+            <h2 id="mcp-dialog-title">{{ t('MCP-серверы') }}</h2>
           </div>
-          <button type="button" class="icon-button" aria-label="Закрыть окно MCP" (click)="close()">
+          <button
+            type="button"
+            class="icon-button"
+            [attr.aria-label]="t('Закрыть окно MCP')"
+            (click)="close()"
+          >
             <svg class="icon"><use href="#i-close" /></svg>
           </button>
         </header>
@@ -200,10 +207,10 @@ import type { McpServerStatus } from './diagram.model';
                   <div class="mcp-server-title">
                     <strong>{{ srv.name }}</strong>
                     <span class="mcp-pill" [class.err]="!srv.connected">
-                      {{ srv.connected ? 'Подключён' : 'Ошибка' }}
+                      {{ srv.connected ? t('Подключён') : t('Ошибка') }}
                     </span>
                     @if (srv.hasHeaders) {
-                      <span class="mcp-pill">заголовки сохранены</span>
+                      <span class="mcp-pill">{{ t('заголовки сохранены') }}</span>
                     }
                   </div>
                   @if (srv.name !== 'mcp.json') {
@@ -213,7 +220,7 @@ import type { McpServerStatus } from './diagram.model';
                       [disabled]="busy()"
                       (click)="deleteServer.emit(srv.name)"
                     >
-                      Удалить
+                      {{ t('Удалить') }}
                     </button>
                   }
                 </div>
@@ -222,7 +229,7 @@ import type { McpServerStatus } from './diagram.model';
                 }
                 @if (srv.tools.length) {
                   <div class="mcp-server-tools">
-                    Инструменты ({{ srv.toolCount }}): {{ srv.tools.join(', ') }}
+                    {{ t('Инструменты') }} ({{ srv.toolCount }}): {{ srv.tools.join(', ') }}
                   </div>
                 }
                 @if (srv.error) {
@@ -231,8 +238,8 @@ import type { McpServerStatus } from './diagram.model';
               </div>
             } @empty {
               <p class="mcp-empty">
-                MCP-серверы не настроены. Добавьте локальный (<code>http://127.0.0.1</code>) или публичный
-                HTTPS MCP-сервер ниже.
+                {{ t('MCP-серверы не настроены. Добавьте локальный (') }}<code>http://127.0.0.1</code
+                >{{ t(') или публичный HTTPS MCP-сервер ниже.') }}
               </p>
             }
           </div>
@@ -240,13 +247,13 @@ import type { McpServerStatus } from './diagram.model';
           <form
             class="mcp-form"
             (submit)="$event.preventDefault(); submit()"
-            aria-label="Добавить или обновить MCP-сервер"
+            [attr.aria-label]="t('Добавить или обновить MCP-сервер')"
           >
             <div class="mcp-form-grid">
               <label
-                >Имя сервера
+                >{{ t('Имя сервера') }}
                 <input
-                  aria-label="Имя MCP-сервера"
+                  [attr.aria-label]="t('Имя MCP-сервера')"
                   maxlength="40"
                   placeholder="support"
                   [disabled]="busy()"
@@ -255,34 +262,34 @@ import type { McpServerStatus } from './diagram.model';
                 />
               </label>
               <label
-                >URL сервера
+                >{{ t('URL сервера') }}
                 <input
-                  aria-label="URL MCP-сервера"
+                  [attr.aria-label]="t('URL MCP-сервера')"
                   maxlength="1000"
-                  placeholder="http://127.0.0.1:8080/mcp или https://..."
+                  [placeholder]="t('http://127.0.0.1:8080/mcp или https://...')"
                   [disabled]="busy()"
                   [value]="serverUrl()"
                   (input)="serverUrl.set(textValue($event))"
                 />
               </label>
               <label
-                >Заголовок авторизации (необязательно)
+                >{{ t('Заголовок авторизации (необязательно)') }}
                 <input
-                  aria-label="Имя заголовка авторизации"
+                  [attr.aria-label]="t('Имя заголовка авторизации')"
                   maxlength="100"
-                  placeholder="Authorization или x-api-key"
+                  [placeholder]="t('Authorization или x-api-key')"
                   [disabled]="busy()"
                   [value]="headerName()"
                   (input)="headerName.set(textValue($event))"
                 />
               </label>
               <label
-                >Значение заголовка
+                >{{ t('Значение заголовка') }}
                 <input
                   type="password"
-                  aria-label="Значение заголовка авторизации"
+                  [attr.aria-label]="t('Значение заголовка авторизации')"
                   maxlength="4000"
-                  placeholder="Bearer ... или токен"
+                  [placeholder]="t('Bearer ... или токен')"
                   [disabled]="busy()"
                   [value]="headerValue()"
                   (input)="headerValue.set(textValue($event))"
@@ -298,10 +305,10 @@ import type { McpServerStatus } from './diagram.model';
                 class="button primary"
                 [disabled]="busy() || !serverName().trim() || !serverUrl().trim()"
               >
-                {{ busy() ? 'Подключаю…' : 'Сохранить и подключить' }}
+                {{ busy() ? t('Подключаю…') : t('Сохранить и подключить') }}
               </button>
               <button type="button" class="button secondary" [disabled]="busy()" (click)="reload.emit()">
-                Обновить все
+                {{ t('Обновить все') }}
               </button>
             </div>
           </form>
@@ -311,6 +318,8 @@ import type { McpServerStatus } from './diagram.model';
   `,
 })
 export class McpManagerComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   readonly servers = input.required<McpServerStatus[]>();
   readonly initialName = input<string | undefined>(undefined);
   readonly busy = input(false);

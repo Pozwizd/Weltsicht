@@ -2,8 +2,10 @@ import {
   afterNextRender,
   ChangeDetectionStrategy,
   Component,
+  computed,
   effect,
   ElementRef,
+  inject,
   input,
   output,
   signal,
@@ -11,6 +13,7 @@ import {
 } from '@angular/core';
 import {
   COLORS,
+  localizeColors,
   MAX_MEMORY_PUSH_TOKENS,
   MEMORY_SLOTS,
   requiresMemoryConnection,
@@ -22,6 +25,7 @@ import {
   type NodeColor,
   type SavedWorkflow,
 } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 const BACKEND_OPTIONS: { value: MemoryBackend; label: string }[] = [
   { value: 'http_webhook', label: 'HTTP Webhook / Custom API (подключение)' },
@@ -217,17 +221,17 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
         <div class="ctb-header">
           <div>
             <span class="ctb-eyebrow">{{
-              mode() === 'memory' ? 'Конструктор типа памяти' : 'Конструктор политики сжатия'
+              t(mode() === 'memory' ? 'Конструктор типа памяти' : 'Конструктор политики сжатия')
             }}</span>
             <h2>
               @if (mode() === 'memory') {
-                {{ initialMemory() ? 'Изменить тип памяти' : 'Новый тип памяти' }}
+                {{ t(initialMemory() ? 'Изменить тип памяти' : 'Новый тип памяти') }}
               } @else {
-                {{ initialCompaction() ? 'Изменить тип сжатия' : 'Новый тип сжатия' }}
+                {{ t(initialCompaction() ? 'Изменить тип сжатия' : 'Новый тип сжатия') }}
               }
             </h2>
           </div>
-          <button type="button" class="ctb-btn" (click)="closed.emit()">Закрыть</button>
+          <button type="button" class="ctb-btn" (click)="closed.emit()">{{ t('Закрыть') }}</button>
         </div>
 
         <div class="ctb-body">
@@ -237,34 +241,34 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
 
           <div class="ctb-row">
             <label class="ctb-field">
-              Название типа
+              {{ t('Название типа') }}
               <input
-                aria-label="Название типа"
+                [attr.aria-label]="t('Название типа')"
                 maxlength="80"
                 required
                 [value]="name()"
                 (input)="name.set(val($event))"
-                placeholder="{{
-                  mode() === 'memory' ? 'Например: Zep Webhook' : 'Например: Строгий ресёрч-компрессор'
-                }}"
+                [placeholder]="
+                  t(mode() === 'memory' ? 'Например: Zep Webhook' : 'Например: Строгий ресёрч-компрессор')
+                "
               />
             </label>
             <label class="ctb-field">
-              Краткое описание
+              {{ t('Краткое описание') }}
               <input
-                aria-label="Описание типа"
+                [attr.aria-label]="t('Описание типа')"
                 maxlength="240"
                 [value]="description()"
                 (input)="description.set(val($event))"
-                placeholder="Зачем нужен этот модуль"
+                [placeholder]="t('Зачем нужен этот модуль')"
               />
             </label>
           </div>
 
           <div class="ctb-field">
-            Цвет на холсте
+            {{ t('Цвет на холсте') }}
             <div class="ctb-colors">
-              @for (c of colors; track c.id) {
+              @for (c of colors(); track c.id) {
                 <button
                   type="button"
                   class="ctb-color"
@@ -280,15 +284,15 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
           @if (mode() === 'memory') {
             <div class="ctb-row">
               <label class="ctb-field">
-                Бэкенд памяти
-                <select aria-label="Бэкенд памяти" (change)="backend.set($any(val($event)))">
-                  @for (opt of backendOptions; track opt.value) {
+                {{ t('Бэкенд памяти') }}
+                <select [attr.aria-label]="t('Бэкенд памяти')" (change)="backend.set($any(val($event)))">
+                  @for (opt of backendOptions(); track opt.value) {
                     <option [value]="opt.value" [selected]="backend() === opt.value">{{ opt.label }}</option>
                   }
                 </select>
               </label>
               <label class="ctb-field">
-                Лимит Push (0..{{ maxPushTokens }} ток.)
+                {{ t('Лимит Push') }} (0..{{ maxPushTokens }} {{ t('ток.') }})
                 <input
                   type="number"
                   min="0"
@@ -302,55 +306,59 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
             <div class="ctb-row">
               @if (needsConnection(backend())) {
                 <label class="ctb-field">
-                  ID подключения (из «Подключений памяти»)
+                  {{ t('ID подключения (из «Подключений памяти»)') }}
                   <input
-                    aria-label="ID подключения"
+                    [attr.aria-label]="t('ID подключения')"
                     maxlength="80"
                     [value]="connectionId()"
                     (input)="connectionId.set(val($event))"
-                    placeholder="Например: my-webhook"
+                    [placeholder]="t('Например: my-webhook')"
                   />
                 </label>
               } @else {
                 <label class="ctb-field">
-                  Сырой журнал шагов (raw_events)
-                  <select aria-label="Сырой журнал" (change)="rawLedger.set($any(val($event)))">
-                    <option value="on" [selected]="rawLedger() === 'on'">Да — записывать raw_events</option>
-                    <option value="off" [selected]="rawLedger() === 'off'">Нет — только стейт</option>
+                  {{ t('Сырой журнал шагов (raw_events)') }}
+                  <select [attr.aria-label]="t('Сырой журнал')" (change)="rawLedger.set($any(val($event)))">
+                    <option value="on" [selected]="rawLedger() === 'on'">
+                      {{ t('Да — записывать raw_events') }}
+                    </option>
+                    <option value="off" [selected]="rawLedger() === 'off'">
+                      {{ t('Нет — только стейт') }}
+                    </option>
                   </select>
                 </label>
               }
               <label class="ctb-field">
-                Путь / коллекция / namespace
+                {{ t('Путь / коллекция / namespace') }}
                 <input
-                  aria-label="Путь или коллекция"
+                  [attr.aria-label]="t('Путь или коллекция')"
                   maxlength="120"
                   [value]="sourcePath()"
                   (input)="sourcePath.set(val($event))"
-                  placeholder="team/core или wiki-dir"
+                  [placeholder]="t('team/core или wiki-dir')"
                 />
               </label>
             </div>
 
             <label class="ctb-field">
-              Поток записи
-              <select aria-label="Поток записи" (change)="streamScope.set($any(val($event)))">
+              {{ t('Поток записи') }}
+              <select [attr.aria-label]="t('Поток записи')" (change)="streamScope.set($any(val($event)))">
                 <option value="dialogue" [selected]="streamScope() === 'dialogue'">
-                  Диалог и рабочий ход
+                  {{ t('Диалог и рабочий ход') }}
                 </option>
                 <option value="repo_docs" [selected]="streamScope() === 'repo_docs'">
-                  Документация и репозиторий
+                  {{ t('Документация и репозиторий') }}
                 </option>
                 <option value="user_profile" [selected]="streamScope() === 'user_profile'">
-                  Профиль пользователя
+                  {{ t('Профиль пользователя') }}
                 </option>
               </select>
             </label>
 
             <div class="ctb-field">
-              Слоты жизненного цикла по умолчанию
+              {{ t('Слоты жизненного цикла по умолчанию') }}
               <div class="ctb-slots">
-                @for (slot of slotOptions; track slot.id) {
+                @for (slot of slotOptions(); track slot.id) {
                   <label class="ctb-slot">
                     <input
                       type="checkbox"
@@ -364,33 +372,36 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
             </div>
 
             <label class="ctb-field">
-              Шаблон / правила модуля памяти
+              {{ t('Шаблон / правила модуля памяти') }}
               <textarea
                 rows="3"
                 maxlength="20000"
                 [value]="text()"
                 (input)="text.set(val($event))"
-                placeholder="# Системный конспект или правило для памяти"
+                [placeholder]="t('# Системный конспект или правило для памяти')"
               ></textarea>
             </label>
           } @else {
             <div class="ctb-row">
               <label class="ctb-field">
-                Стратегия сжатия
-                <select aria-label="Стратегия сжатия" (change)="strategy.set($any(val($event)))">
-                  @for (opt of strategyOptions; track opt.value) {
+                {{ t('Стратегия сжатия') }}
+                <select [attr.aria-label]="t('Стратегия сжатия')" (change)="strategy.set($any(val($event)))">
+                  @for (opt of strategyOptions(); track opt.value) {
                     <option [value]="opt.value" [selected]="strategy() === opt.value">{{ opt.label }}</option>
                   }
                 </select>
               </label>
               <label class="ctb-field">
-                Сброс в память до сжатия
-                <select aria-label="Сброс в память" (change)="flushToMemory.set($any(val($event)))">
+                {{ t('Сброс в память до сжатия') }}
+                <select
+                  [attr.aria-label]="t('Сброс в память')"
+                  (change)="flushToMemory.set($any(val($event)))"
+                >
                   <option value="on" [selected]="flushToMemory() === 'on'">
-                    Да — сохранить факты в память (Pre-Flush)
+                    {{ t('Да — сохранить факты в память (Pre-Flush)') }}
                   </option>
                   <option value="off" [selected]="flushToMemory() === 'off'">
-                    Нет — только сжать контекст
+                    {{ t('Нет — только сжать контекст') }}
                   </option>
                 </select>
               </label>
@@ -398,7 +409,7 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
 
             <div class="ctb-row-3">
               <label class="ctb-field">
-                Reserve (ток.)
+                Reserve ({{ t('ток.') }})
                 <input
                   aria-label="Reserve tokens"
                   type="number"
@@ -409,7 +420,7 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
                 />
               </label>
               <label class="ctb-field">
-                KeepRecent (ток.)
+                KeepRecent ({{ t('ток.') }})
                 <input
                   aria-label="Keep recent tokens"
                   type="number"
@@ -420,7 +431,7 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
                 />
               </label>
               <label class="ctb-field">
-                Фон (0=выкл)
+                {{ t('Фон (0=выкл)') }}
                 <input
                   aria-label="Background tokens"
                   type="number"
@@ -434,36 +445,36 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
 
             @if (strategy() === 'workflow') {
               <label class="ctb-field">
-                ID графа-компрессора
+                {{ t('ID графа-компрессора') }}
                 <input
-                  aria-label="ID графа-компрессора"
+                  [attr.aria-label]="t('ID графа-компрессора')"
                   maxlength="100"
                   [value]="compactionWorkflowId()"
                   (input)="compactionWorkflowId.set(val($event))"
-                  placeholder="ID сохранённого графа"
+                  [placeholder]="t('ID сохранённого графа')"
                 />
               </label>
             }
 
             <label class="ctb-field">
-              Промпт или правила сжатия
+              {{ t('Промпт или правила сжатия') }}
               <textarea
-                aria-label="Промпт сжатия"
+                [attr.aria-label]="t('Промпт сжатия')"
                 rows="3"
                 maxlength="20000"
                 [value]="text()"
                 (input)="text.set(val($event))"
-                placeholder="Оставь ключевые решения, факты и открытые задачи..."
+                [placeholder]="t('Оставь ключевые решения, факты и открытые задачи...')"
               ></textarea>
             </label>
           }
         </div>
 
         <div class="ctb-footer">
-          <button type="button" class="ctb-btn" (click)="closed.emit()">Отмена</button>
-          <button type="submit" class="ctb-btn" [disabled]="busy()">Сохранить в палитру</button>
+          <button type="button" class="ctb-btn" (click)="closed.emit()">{{ t('Отмена') }}</button>
+          <button type="submit" class="ctb-btn" [disabled]="busy()">{{ t('Сохранить в палитру') }}</button>
           <button type="button" class="ctb-btn primary" [disabled]="busy()" (click)="submit(true, $event)">
-            Сохранить и на холст
+            {{ t('Сохранить и на холст') }}
           </button>
         </div>
       </form>
@@ -471,6 +482,9 @@ const SLOT_OPTIONS: { id: MemorySlot; label: string }[] = [
   `,
 })
 export class CustomTypeBuilderComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
+
   readonly mode = input.required<'memory' | 'compaction'>();
   readonly initialMemory = input<CustomMemoryTypeSpec | null>(null);
   readonly initialCompaction = input<CustomCompactionTypeSpec | null>(null);
@@ -485,10 +499,16 @@ export class CustomTypeBuilderComponent {
 
   private readonly dialogRef = viewChild<ElementRef<HTMLDialogElement>>('dialogRef');
 
-  readonly colors = COLORS;
-  readonly backendOptions = BACKEND_OPTIONS;
-  readonly strategyOptions = STRATEGY_OPTIONS;
-  readonly slotOptions = SLOT_OPTIONS;
+  readonly colors = computed(() => localizeColors(this.i18n.locale()));
+  readonly backendOptions = computed(() =>
+    BACKEND_OPTIONS.map((opt) => ({ value: opt.value, label: this.t(opt.label) }))
+  );
+  readonly strategyOptions = computed(() =>
+    STRATEGY_OPTIONS.map((opt) => ({ value: opt.value, label: this.t(opt.label) }))
+  );
+  readonly slotOptions = computed(() =>
+    SLOT_OPTIONS.map((opt) => ({ id: opt.id, label: this.t(opt.label) }))
+  );
   readonly maxPushTokens = MAX_MEMORY_PUSH_TOKENS;
   readonly needsConnection = requiresMemoryConnection;
 
@@ -573,7 +593,7 @@ export class CustomTypeBuilderComponent {
           this.backgroundTokens.set(0);
           this.flushToMemory.set('on');
           this.compactionWorkflowId.set('');
-          this.text.set('Сожми историю диалога, сохранив ключевые решения, факты и открытые задачи.');
+          this.text.set(this.t('Сожми историю диалога, сохранив ключевые решения, факты и открытые задачи.'));
         }
       }
     });

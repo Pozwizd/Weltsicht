@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import type {
   EvalAssertionType,
   EvalBatchResult,
@@ -7,6 +16,7 @@ import type {
   WorkflowEvalSuite,
   WorkflowRevisionSnapshot,
 } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 @Component({
   selector: 'app-eval-panel',
@@ -21,45 +31,48 @@ import type {
           [disabled]="busy() || cases().length >= 20"
           (click)="addCase()"
         >
-          + Добавить кейс
+          {{ t('+ Добавить кейс') }}
         </button>
         <button type="button" class="button secondary" [disabled]="busy() || !dirty()" (click)="save()">
-          Сохранить набор
+          {{ t('Сохранить набор') }}
         </button>
         <button type="button" class="button primary" [disabled]="busy() || !cases().length" (click)="run()">
-          {{ busy() ? 'Проверяю…' : 'Прогнать набор' }}
+          {{ t(busy() ? 'Проверяю…' : 'Прогнать набор') }}
         </button>
       </div>
 
       <details class="schedule-advanced">
-        <summary>Параметры A/B прогона (версия / модель)</summary>
+        <summary>{{ t('Параметры A/B прогона (версия / модель)') }}</summary>
         <div class="stop-policy-grid">
           <label class="field"
-            >Версия графа<select
-              aria-label="Версия графа для проверки"
+            >{{ t('Версия графа')
+            }}<select
+              [attr.aria-label]="t('Версия графа для проверки')"
               [disabled]="busy()"
               [value]="selectedRevision() ?? ''"
               (change)="setRevision($event)"
             >
-              <option value="">Текущий холст</option>
+              <option value="">{{ t('Текущий холст') }}</option>
               @for (rev of revisions(); track rev.revision) {
                 <option [value]="rev.revision">v{{ rev.revision }} — {{ rev.title }}</option>
               }
             </select></label
           >
           <label class="field"
-            >Провайдер прогона<input
-              aria-label="Провайдер прогона"
-              placeholder="по умолчанию"
+            >{{ t('Провайдер прогона')
+            }}<input
+              [attr.aria-label]="t('Провайдер прогона')"
+              [placeholder]="t('по умолчанию')"
               maxlength="64"
               [disabled]="busy()"
               [value]="overrideProvider()"
               (input)="overrideProvider.set(text($event))"
           /></label>
           <label class="field"
-            >Модель прогона<input
-              aria-label="Модель прогона"
-              placeholder="по умолчанию"
+            >{{ t('Модель прогона')
+            }}<input
+              [attr.aria-label]="t('Модель прогона')"
+              [placeholder]="t('по умолчанию')"
               maxlength="150"
               [disabled]="busy()"
               [value]="overrideModel()"
@@ -77,8 +90,8 @@ import type {
           <div class="eval-case-card">
             <div class="eval-case-header">
               <input
-                aria-label="Название кейса"
-                placeholder="Название кейса"
+                [attr.aria-label]="t('Название кейса')"
+                [placeholder]="t('Название кейса')"
                 maxlength="120"
                 [value]="item.label"
                 (input)="patchCase(idx, { label: text($event) })"
@@ -86,7 +99,7 @@ import type {
               <button
                 type="button"
                 class="icon-button"
-                aria-label="Удалить кейс"
+                [attr.aria-label]="t('Удалить кейс')"
                 [disabled]="busy()"
                 (click)="removeCase(idx)"
               >
@@ -94,32 +107,32 @@ import type {
               </button>
             </div>
             <textarea
-              aria-label="Входная задача кейса"
+              [attr.aria-label]="t('Входная задача кейса')"
               rows="2"
-              placeholder="Входной текст для графа…"
+              [placeholder]="t('Входной текст для графа…')"
               maxlength="20000"
               [value]="item.input"
               (input)="patchCase(idx, { input: text($event) })"
             ></textarea>
             <div class="eval-case-rule">
               <select
-                aria-label="Правило проверки"
+                [attr.aria-label]="t('Правило проверки')"
                 [value]="item.assertion"
                 (change)="patchCase(idx, { assertion: assertionValue($event) })"
               >
-                <option value="not_empty">Не пустой ответ</option>
-                <option value="contains">Содержит подстроку</option>
-                <option value="not_contains">Не содержит подстроку</option>
-                <option value="equals">Точное совпадение</option>
-                <option value="regex">Регулярное выражение</option>
-                <option value="json_path">JSON-поле (путь=значение)</option>
+                <option value="not_empty">{{ t('Не пустой ответ') }}</option>
+                <option value="contains">{{ t('Содержит подстроку') }}</option>
+                <option value="not_contains">{{ t('Не содержит подстроку') }}</option>
+                <option value="equals">{{ t('Точное совпадение') }}</option>
+                <option value="regex">{{ t('Регулярное выражение') }}</option>
+                <option value="json_path">{{ t('JSON-поле (путь=значение)') }}</option>
                 <option value="json_schema">JSON Schema</option>
-                <option value="llm_judge">LLM-судья (рубрика)</option>
+                <option value="llm_judge">{{ t('LLM-судья (рубрика)') }}</option>
               </select>
               <input
                 type="number"
-                aria-label="Лимит токенов кейса"
-                placeholder="Лимит ток."
+                [attr.aria-label]="t('Лимит токенов кейса')"
+                [placeholder]="t('Лимит ток.')"
                 min="0"
                 max="10000000"
                 [value]="item.maxTokens ?? ''"
@@ -149,7 +162,7 @@ import type {
           </div>
         } @empty {
           <p class="run-placeholder">
-            Добавьте тестовые входы, чтобы проверять изменения графа одним пакетным прогоном.
+            {{ t('Добавьте тестовые входы, чтобы проверять изменения графа одним пакетным прогоном.') }}
           </p>
         }
       </div>
@@ -157,20 +170,22 @@ import type {
       @if (suite()?.batches?.[0]; as latest) {
         <div class="eval-results">
           <div class="eval-batch-header">
-            <strong>Пройдено {{ latest.passedCount }} из {{ latest.totalCount }}</strong>
+            <strong
+              >{{ t('Пройдено') }} {{ latest.passedCount }} {{ t('из') }} {{ latest.totalCount }}</strong
+            >
             <small>{{ batchLabel(latest) }}</small>
           </div>
           @for (row of latest.results; track row.caseId + '-' + row.runId) {
             <div class="eval-result-row" [class.passed]="row.passed" [class.failed]="!row.passed">
               <div class="eval-result-top">
-                <span class="eval-badge">{{ row.passed ? 'Пройден' : 'Не пройден' }}</span>
+                <span class="eval-badge">{{ t(row.passed ? 'Пройден' : 'Не пройден') }}</span>
                 <strong>{{ row.label }}</strong>
                 <small>
-                  {{ (row.durationMs / 1000).toFixed(2) }} с
-                  {{ row.totalTokens ? ' · ' + row.totalTokens + ' ток.' : '' }}
+                  {{ (row.durationMs / 1000).toFixed(2) }} {{ t('с') }}
+                  {{ row.totalTokens ? ' · ' + row.totalTokens + ' ' + t('ток.') : '' }}
                 </small>
                 <button type="button" class="show-skipped" (click)="openRun.emit(row.runId)">
-                  Открыть запуск
+                  {{ t('Открыть запуск') }}
                 </button>
               </div>
               @if (row.reason || row.judgeVerdict) {
@@ -183,14 +198,15 @@ import type {
       }
 
       @if ((suite()?.batches?.length ?? 0) >= 2) {
-        <section class="eval-ab-matrix" aria-label="Сравнение прогонов A/B">
+        <section class="eval-ab-matrix" [attr.aria-label]="t('Сравнение прогонов A/B')">
           <div class="eval-batch-header">
-            <strong>A/B сравнение прогонов</strong>
+            <strong>{{ t('A/B сравнение прогонов') }}</strong>
           </div>
           <div class="stop-policy-grid">
             <label class="field"
-              >Прогон A<select
-                aria-label="Прогон A"
+              >{{ t('Прогон A')
+              }}<select
+                [attr.aria-label]="t('Прогон A')"
                 [value]="selectedBatchA().id"
                 (change)="batchAId.set(selectValue($event))"
               >
@@ -200,8 +216,9 @@ import type {
               </select></label
             >
             <label class="field"
-              >Прогон B<select
-                aria-label="Прогон B"
+              >{{ t('Прогон B')
+              }}<select
+                [attr.aria-label]="t('Прогон B')"
                 [value]="selectedBatchB().id"
                 (change)="batchBId.set(selectValue($event))"
               >
@@ -243,6 +260,9 @@ import type {
   `,
 })
 export class EvalPanelComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
+
   readonly workflowId = input.required<string>();
   readonly suite = input<WorkflowEvalSuite | null>(null);
   readonly revisions = input<WorkflowRevisionSnapshot[]>([]);
@@ -298,7 +318,7 @@ export class EvalPanelComponent {
       ...all,
       {
         id: crypto.randomUUID(),
-        label: `Кейс ${index}`,
+        label: `${this.t('Кейс')} ${index}`,
         input: '',
         assertion: 'not_empty',
         expected: '',
@@ -325,7 +345,7 @@ export class EvalPanelComponent {
         if (idx !== index) return item;
         const { maxTokens: _old, ...rest } = item;
         return maxTokens !== undefined ? { ...rest, maxTokens } : rest;
-      }),
+      })
     );
     this.dirty.set(true);
   }
@@ -349,23 +369,23 @@ export class EvalPanelComponent {
   }
 
   expectedLabel(assertion: EvalAssertionType): string {
-    if (assertion === 'contains') return 'Ожидаемая подстрока';
-    return 'Ожидаемое значение проверки';
+    if (assertion === 'contains') return this.t('Ожидаемая подстрока');
+    return this.t('Ожидаемое значение проверки');
   }
 
   expectedPlaceholder(assertion: EvalAssertionType): string {
-    if (assertion === 'regex') return 'Регулярное выражение…';
-    if (assertion === 'json_path') return 'status=done или meta.ok=true';
+    if (assertion === 'regex') return this.t('Регулярное выражение…');
+    if (assertion === 'json_path') return this.t('status=done или meta.ok=true');
     if (assertion === 'json_schema') return '{"type":"object","required":["answer"]}';
-    if (assertion === 'llm_judge') return 'Критерий качества ответа для LLM-судьи…';
-    return 'Ожидаемый фрагмент ответа…';
+    if (assertion === 'llm_judge') return this.t('Критерий качества ответа для LLM-судьи…');
+    return this.t('Ожидаемый фрагмент ответа…');
   }
 
   batchLabel(batch: EvalBatchResult): string {
     const modelTag = batch.modelOverride
       ? ` · ${batch.modelOverride.provider}/${batch.modelOverride.model}`
       : '';
-    const tokTag = batch.totalTokens ? ` · ${batch.totalTokens} ток.` : '';
+    const tokTag = batch.totalTokens ? ` · ${batch.totalTokens} ${this.t('ток.')}` : '';
     return `v${batch.revision}${modelTag}${tokTag}`;
   }
 

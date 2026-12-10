@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import {
   type ConditionOperator,
   type Diagram,
@@ -8,6 +17,7 @@ import {
   type WorkflowRevisionSnapshot,
   type WorkflowSchedule,
 } from './diagram.model';
+import { I18nService } from './i18n.service';
 import { runtimeApi } from './runtime-client';
 
 @Component({
@@ -15,16 +25,16 @@ import { runtimeApi } from './runtime-client';
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="inspector-section revisions-panel" aria-label="История версий графа">
+    <section class="inspector-section revisions-panel" [attr.aria-label]="t('История версий графа')">
       <div class="revisions-header">
-        <h2>История версий (v{{ revision() }})</h2>
+        <h2>{{ t('История версий') }} (v{{ revision() }})</h2>
         <button
           type="button"
           class="show-skipped"
           [disabled]="revisionsLoading()"
           (click)="refreshRevisions.emit()"
         >
-          {{ revisionsLoading() ? 'Обновляю…' : 'Обновить' }}
+          {{ t(revisionsLoading() ? 'Обновляю…' : 'Обновить') }}
         </button>
       </div>
       @for (rev of revisions(); track rev.revision) {
@@ -38,16 +48,18 @@ import { runtimeApi } from './runtime-client';
             <span class="revision-ver">
               <strong>v{{ rev.revision }}</strong>
               @if (rev.restoredFrom) {
-                <small class="revision-restored">откат с v{{ rev.restoredFrom }}</small>
+                <small class="revision-restored">{{ t('откат с') }} v{{ rev.restoredFrom }}</small>
               }
             </span>
-            <span class="revision-meta">{{ rev.nodeCount }} узл. · {{ revisionDiffSummary(rev) }}</span>
+            <span class="revision-meta"
+              >{{ rev.nodeCount }} {{ t('узл.') }} · {{ revisionDiffSummary(rev) }}</span
+            >
           </button>
           @if (selectedRevision() === rev.revision) {
             @let diff = revisionDiff(rev);
             <div class="revision-diff">
               @if (diff.titleChanged) {
-                <div class="diff-tag-mod">Изменено название графа</div>
+                <div class="diff-tag-mod">{{ t('Изменено название графа') }}</div>
               }
               @for (node of diff.addedNodes; track node.id) {
                 <div class="diff-tag-add">+ {{ node.label }} ({{ node.type }})</div>
@@ -60,7 +72,9 @@ import { runtimeApi } from './runtime-client';
               }
               @if (diff.addedLinks || diff.removedLinks || diff.changedLinks) {
                 <div class="diff-tag-mod">
-                  Связи: +{{ diff.addedLinks }} / −{{ diff.removedLinks }} / ~{{ diff.changedLinks }}
+                  {{ t('Связи:') }} +{{ diff.addedLinks }} / −{{ diff.removedLinks }} / ~{{
+                    diff.changedLinks
+                  }}
                 </div>
               }
               @if (
@@ -72,7 +86,7 @@ import { runtimeApi } from './runtime-client';
                 !diff.removedLinks &&
                 !diff.changedLinks
               ) {
-                <small class="tool-rules-empty">Полностью совпадает с текущим холстом.</small>
+                <small class="tool-rules-empty">{{ t('Полностью совпадает с текущим холстом.') }}</small>
               }
               <button
                 type="button"
@@ -80,27 +94,28 @@ import { runtimeApi } from './runtime-client';
                 [disabled]="restoreBusy() || (rev.revision === revision() && !dirty())"
                 (click)="onRestore(rev.revision)"
               >
-                Откатить к v{{ rev.revision }}
+                {{ t('Откатить к') }} v{{ rev.revision }}
               </button>
             </div>
           }
         </div>
       } @empty {
-        <small class="tool-rules-empty">Сохранённые версии появятся здесь.</small>
+        <small class="tool-rules-empty">{{ t('Сохранённые версии появятся здесь.') }}</small>
       }
     </section>
-    <section class="inspector-section publish-panel" aria-label="Публикация HTTP API">
+    <section class="inspector-section publish-panel" [attr.aria-label]="t('Публикация HTTP API')">
       <div class="publish-header">
-        <h2>HTTP API графа</h2>
+        <h2>{{ t('HTTP API графа') }}</h2>
         @if (currentPublished(); as ep) {
           <span class="publish-badge" [class.inactive]="!ep.enabled">
-            {{ ep.pinnedRevision ? 'v' + ep.pinnedRevision : 'актуальная' }}
+            {{ ep.pinnedRevision ? 'v' + ep.pinnedRevision : t('актуальная') }}
           </span>
         }
       </div>
       <label class="field"
-        >Адрес API (slug)<input
-          aria-label="Адрес API (slug)"
+        >{{ t('Адрес API (slug)')
+        }}<input
+          [attr.aria-label]="t('Адрес API (slug)')"
           maxlength="64"
           placeholder="my-workflow"
           [disabled]="!!currentPublished() || publishBusy()"
@@ -114,7 +129,7 @@ import { runtimeApi } from './runtime-client';
           [checked]="publishPinned()"
           (change)="publishPinned.set(checkedValue($event))"
         />
-        <span>Закрепить версию v{{ revision() }}</span>
+        <span>{{ t('Закрепить версию') }} v{{ revision() }}</span>
       </label>
       <label class="publish-check">
         <input
@@ -123,39 +138,42 @@ import { runtimeApi } from './runtime-client';
           [checked]="publishRequireAuth()"
           (change)="publishRequireAuth.set(checkedValue($event))"
         />
-        <span>Требовать Bearer-токен</span>
+        <span>{{ t('Требовать Bearer-токен') }}</span>
       </label>
       <details class="schedule-advanced">
-        <summary>Webhook-фильтр и шаблон</summary>
+        <summary>{{ t('Webhook-фильтр и шаблон') }}</summary>
         <label class="field"
-          >Оператор фильтра<select
-            aria-label="Оператор фильтра webhook"
+          >{{ t('Оператор фильтра')
+          }}<select
+            [attr.aria-label]="t('Оператор фильтра webhook')"
             [disabled]="publishBusy()"
             [value]="publishTriggerOperator()"
             (change)="publishTriggerOperator.set(conditionOperatorValue($event))"
           >
-            <option value="contains">Содержит</option>
-            <option value="not_contains">Не содержит</option>
-            <option value="equals">Равно</option>
-            <option value="not_equals">Не равно</option>
+            <option value="contains">{{ t('Содержит') }}</option>
+            <option value="not_contains">{{ t('Не содержит') }}</option>
+            <option value="equals">{{ t('Равно') }}</option>
+            <option value="not_equals">{{ t('Не равно') }}</option>
             <option value="regex">Regex</option>
-            <option value="json_path">JSON-поле (путь=значение)</option>
+            <option value="json_path">{{ t('JSON-поле (путь=значение)') }}</option>
           </select></label
         >
         <label class="field"
-          >Фильтр события<input
-            aria-label="Фильтр события webhook"
+          >{{ t('Фильтр события')
+          }}<input
+            [attr.aria-label]="t('Фильтр события webhook')"
             maxlength="500"
-            placeholder="Например: event=deploy"
+            [placeholder]="t('Например: event=deploy')"
             [disabled]="publishBusy()"
             [value]="publishTriggerValue()"
             (input)="publishTriggerValue.set(textValue($event))"
         /></label>
         <label class="field"
-          >Шаблон входа<input
-            aria-label="Шаблон входа webhook"
+          >{{ t('Шаблон входа')
+          }}<input
+            [attr.aria-label]="t('Шаблон входа webhook')"
             maxlength="4000"
-            placeholder="Событие: {{ '{{' }}payload{{ '}}' }}"
+            [placeholder]="t('Событие: ') + '{{payload}}'"
             [disabled]="publishBusy()"
             [value]="publishInputTemplate()"
             (input)="publishInputTemplate.set(textValue($event))"
@@ -171,7 +189,7 @@ import { runtimeApi } from './runtime-client';
           [disabled]="publishBusy() || !health()"
           (click)="publishCurrentWorkflow(false)"
         >
-          {{ publishBusy() ? 'Сохраняю…' : currentPublished() ? 'Обновить API' : 'Опубликовать API' }}
+          {{ t(publishBusy() ? 'Сохраняю…' : currentPublished() ? 'Обновить API' : 'Опубликовать API') }}
         </button>
         @if (currentPublished(); as ep) {
           @if (ep.requireAuth) {
@@ -181,7 +199,7 @@ import { runtimeApi } from './runtime-client';
               [disabled]="publishBusy()"
               (click)="publishCurrentWorkflow(true)"
             >
-              Новый токен
+              {{ t('Новый токен') }}
             </button>
           }
           <button
@@ -190,24 +208,30 @@ import { runtimeApi } from './runtime-client';
             [disabled]="publishBusy()"
             (click)="unpublishCurrentWorkflow()"
           >
-            Снять с публикации
+            {{ t('Снять с публикации') }}
           </button>
         }
       </div>
       @if (publishedToken(); as token) {
         <div class="publish-token-box">
           <div class="publish-token-head">
-            <small>Bearer-токен (показывается один раз)</small>
-            <button type="button" class="show-skipped" (click)="copyText(token, 'Токен')">Копировать</button>
+            <small>{{ t('Bearer-токен (показывается один раз)') }}</small>
+            <button type="button" class="show-skipped" (click)="copyText(token, t('Токен'))">
+              {{ t('Копировать') }}
+            </button>
           </div>
           <code>{{ token }}</code>
         </div>
       }
       @if (currentPublished(); as ep) {
         <div class="publish-status">
-          <small>POST /api/published/{{ ep.slug }}/run · вызовов: {{ ep.callCount }}</small>
-          <button type="button" class="show-skipped" (click)="copyText(publishCurlSnippet(), 'curl-команда')">
-            Копировать curl
+          <small>POST /api/published/{{ ep.slug }}/run · {{ t('вызовов:') }} {{ ep.callCount }}</small>
+          <button
+            type="button"
+            class="show-skipped"
+            (click)="copyText(publishCurlSnippet(), t('curl-команда'))"
+          >
+            {{ t('Копировать curl') }}
           </button>
         </div>
         <div class="publish-mode-row">
@@ -242,26 +266,28 @@ import { runtimeApi } from './runtime-client';
         <pre class="publish-snippet">{{ publishCurlSnippet() }}</pre>
       }
     </section>
-    <section class="inspector-section schedule-panel" aria-label="Расписание запусков">
+    <section class="inspector-section schedule-panel" [attr.aria-label]="t('Расписание запусков')">
       <div class="publish-header">
-        <h2>Расписание запусков</h2>
+        <h2>{{ t('Расписание запусков') }}</h2>
         @if (currentSchedules().length) {
           <span class="publish-badge">{{ currentSchedules().length }}</span>
         }
       </div>
       <label class="field"
-        >Задача для расписания<input
-          aria-label="Задача для расписания"
+        >{{ t('Задача для расписания')
+        }}<input
+          [attr.aria-label]="t('Задача для расписания')"
           maxlength="500"
-          placeholder="Ежедневная сводка"
+          [placeholder]="t('Ежедневная сводка')"
           [disabled]="scheduleBusy()"
           [value]="scheduleInput()"
           (input)="scheduleInput.set(textValue($event))"
       /></label>
       <label class="field"
-        >Интервал (мин)<input
+        >{{ t('Интервал (мин)')
+        }}<input
           type="number"
-          aria-label="Интервал (мин)"
+          [attr.aria-label]="t('Интервал (мин)')"
           min="1"
           max="10080"
           [disabled]="scheduleBusy()"
@@ -269,12 +295,13 @@ import { runtimeApi } from './runtime-client';
           (input)="scheduleInterval.set(numberValue($event))"
       /></label>
       <details class="schedule-advanced">
-        <summary>Окно запуска и авто-остановка</summary>
+        <summary>{{ t('Окно запуска и авто-остановка') }}</summary>
         <div class="stop-policy-grid">
           <label class="field"
-            >Окно с (час)<input
+            >{{ t('Окно с (час)')
+            }}<input
               type="number"
-              aria-label="Окно с (час)"
+              [attr.aria-label]="t('Окно с (час)')"
               min="0"
               max="23"
               placeholder="0..23"
@@ -283,9 +310,10 @@ import { runtimeApi } from './runtime-client';
               (input)="scheduleWindowStart.set(textValue($event))"
           /></label>
           <label class="field"
-            >Окно до (час)<input
+            >{{ t('Окно до (час)')
+            }}<input
               type="number"
-              aria-label="Окно до (час)"
+              [attr.aria-label]="t('Окно до (час)')"
               min="0"
               max="23"
               placeholder="0..23"
@@ -294,9 +322,10 @@ import { runtimeApi } from './runtime-client';
               (input)="scheduleWindowEnd.set(textValue($event))"
           /></label>
           <label class="field"
-            >Макс. запусков<input
+            >{{ t('Макс. запусков')
+            }}<input
               type="number"
-              aria-label="Макс. запусков расписания"
+              [attr.aria-label]="t('Макс. запусков расписания')"
               min="1"
               max="10000"
               placeholder="∞"
@@ -305,9 +334,10 @@ import { runtimeApi } from './runtime-client';
               (input)="scheduleMaxRuns.set(textValue($event))"
           /></label>
           <label class="field"
-            >Стоп после сбоев<input
+            >{{ t('Стоп после сбоев')
+            }}<input
               type="number"
-              aria-label="Стоп после сбоев подряд"
+              [attr.aria-label]="t('Стоп после сбоев подряд')"
               min="1"
               max="20"
               placeholder="∞"
@@ -317,10 +347,11 @@ import { runtimeApi } from './runtime-client';
           /></label>
         </div>
         <label class="field"
-          >Авто-стоп по ответу<input
-            aria-label="Стоп расписания при ответе"
+          >{{ t('Авто-стоп по ответу')
+          }}<input
+            [attr.aria-label]="t('Стоп расписания при ответе')"
             maxlength="500"
-            placeholder="Фрагмент ответа или статус"
+            [placeholder]="t('Фрагмент ответа или статус')"
             [disabled]="scheduleBusy()"
             [value]="scheduleStopMatch()"
             (input)="scheduleStopMatch.set(textValue($event))"
@@ -335,7 +366,7 @@ import { runtimeApi } from './runtime-client';
         [disabled]="scheduleBusy() || !health() || !scheduleInput().trim()"
         (click)="createSchedule()"
       >
-        Добавить расписание
+        {{ t('Добавить расписание') }}
       </button>
       <div class="schedule-list">
         @for (sched of currentSchedules(); track sched.id) {
@@ -343,11 +374,12 @@ import { runtimeApi } from './runtime-client';
             <div class="schedule-row">
               <strong>{{ sched.input }}</strong>
               <small
-                >{{ sched.enabled ? 'Активно' : 'Пауза' }} · каждые {{ sched.intervalMinutes }} мин</small
+                >{{ t(sched.enabled ? 'Активно' : 'Пауза') }} · {{ t('каждые') }} {{ sched.intervalMinutes }}
+                {{ t('мин') }}</small
               >
             </div>
             <div class="schedule-meta">
-              <span>Запусков: {{ sched.runCount }}</span>
+              <span>{{ t('Запусков:') }} {{ sched.runCount }}</span>
               @if (sched.lastStatus) {
                 <span> · {{ statusLabel(sched.lastStatus) }}</span>
               }
@@ -365,7 +397,7 @@ import { runtimeApi } from './runtime-client';
                 [disabled]="scheduleBusy()"
                 (click)="runScheduleNow(sched)"
               >
-                Запустить сейчас
+                {{ t('Запустить сейчас') }}
               </button>
               <button
                 type="button"
@@ -373,7 +405,7 @@ import { runtimeApi } from './runtime-client';
                 [disabled]="scheduleBusy()"
                 (click)="toggleSchedule(sched)"
               >
-                {{ sched.enabled ? 'Пауза' : 'Включить' }}
+                {{ t(sched.enabled ? 'Пауза' : 'Включить') }}
               </button>
               <button
                 type="button"
@@ -381,18 +413,21 @@ import { runtimeApi } from './runtime-client';
                 [disabled]="scheduleBusy()"
                 (click)="deleteSchedule(sched.id)"
               >
-                Удалить
+                {{ t('Удалить') }}
               </button>
             </div>
           </div>
         } @empty {
-          <small class="tool-rules-empty">Периодических запусков пока нет.</small>
+          <small class="tool-rules-empty">{{ t('Периодических запусков пока нет.') }}</small>
         }
       </div>
     </section>
   `,
 })
 export class WorkflowOpsPanelComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
+
   readonly diagram = input.required<Diagram>();
   readonly revision = input.required<number>();
   readonly dirty = input.required<boolean>();
@@ -434,10 +469,10 @@ export class WorkflowOpsPanelComponent {
   readonly scheduleError = signal('');
 
   readonly currentPublished = computed(
-    () => this.publishedEndpoints().find((ep) => ep.workflowId === this.diagram().id) ?? null,
+    () => this.publishedEndpoints().find((ep) => ep.workflowId === this.diagram().id) ?? null
   );
   readonly currentSchedules = computed(() =>
-    this.schedules().filter((item) => item.workflowId === this.diagram().id),
+    this.schedules().filter((item) => item.workflowId === this.diagram().id)
   );
   readonly publishCurlSnippet = computed(() => {
     const ep = this.currentPublished();
@@ -452,12 +487,13 @@ export class WorkflowOpsPanelComponent {
           ...(ep.requireAuth ? { headers: { Authorization: `Bearer ${tokenHint}` } } : {}),
         },
         null,
-        2,
+        2
       );
     }
     const authHeader = ep.requireAuth ? ` -H "Authorization: Bearer ${tokenHint}"` : '';
     const flag = mode === 'stream' ? '-N ' : '';
-    return `curl ${flag}-X POST ${origin}/api/published/${ep.slug}/${mode} -H "Content-Type: application/json"${authHeader} -d '{"input":"Привет"}'`;
+    const hello = this.i18n.locale() === 'en' ? 'Hello' : 'Привет';
+    return `curl ${flag}-X POST ${origin}/api/published/${ep.slug}/${mode} -H "Content-Type: application/json"${authHeader} -d '{"input":"${hello}"}'`;
   });
 
   private lastWorkflowId = '';
@@ -524,20 +560,20 @@ export class WorkflowOpsPanelComponent {
   revisionDiffSummary(rev: WorkflowRevisionSnapshot): string {
     const diff = this.revisionDiff(rev);
     const parts: string[] = [];
-    if (diff.addedNodes.length) parts.push(`+${diff.addedNodes.length} узл.`);
-    if (diff.removedNodes.length) parts.push(`−${diff.removedNodes.length} узл.`);
+    if (diff.addedNodes.length) parts.push(`+${diff.addedNodes.length} ${this.t('узл.')}`);
+    if (diff.removedNodes.length) parts.push(`−${diff.removedNodes.length} ${this.t('узл.')}`);
     const modCount = diff.changedNodes.length + (diff.titleChanged ? 1 : 0);
-    if (modCount) parts.push(`~${modCount} изм.`);
+    if (modCount) parts.push(`~${modCount} ${this.t('изм.')}`);
     const linkMods = diff.addedLinks + diff.removedLinks + diff.changedLinks;
-    if (linkMods && !parts.length) parts.push(`${linkMods} связ.`);
-    return parts.length ? parts.join(' · ') : 'совпадает с холстом';
+    if (linkMods && !parts.length) parts.push(`${linkMods} ${this.t('связ.')}`);
+    return parts.length ? parts.join(' · ') : this.t('совпадает с холстом');
   }
 
   async publishCurrentWorkflow(rotateToken = false): Promise<void> {
     const workflowId = this.diagram().id;
     const slug = (this.currentPublished()?.slug || this.publishSlug()).trim().toLowerCase();
     if (!slug) {
-      this.publishError.set('Укажите адрес API (slug).');
+      this.publishError.set(this.t('Укажите адрес API (slug).'));
       return;
     }
     this.publishBusy.set(true);
@@ -564,13 +600,13 @@ export class WorkflowOpsPanelComponent {
       this.syncPublishForm();
       this.notify.emit(
         rotateToken
-          ? 'Выпущен новый Bearer-токен.'
+          ? this.t('Выпущен новый Bearer-токен.')
           : result.token
-            ? `Граф опубликован на /api/published/${result.endpoint.slug}/run.`
-            : 'Настройки публикации обновлены.',
+            ? `${this.t('Граф опубликован на')} /api/published/${result.endpoint.slug}/run.`
+            : this.t('Настройки публикации обновлены.')
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось опубликовать HTTP API.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось опубликовать HTTP API.');
       this.publishError.set(message);
       this.notify.emit(message);
     } finally {
@@ -588,9 +624,13 @@ export class WorkflowOpsPanelComponent {
       this.endpointsChange.emit(this.publishedEndpoints().filter((item) => item.slug !== ep.slug));
       this.publishedToken.set(null);
       this.syncPublishForm();
-      this.notify.emit(`Публикация /api/published/${ep.slug}/run снята.`);
+      this.notify.emit(
+        this.i18n.locale() === 'en'
+          ? `Unpublished /api/published/${ep.slug}/run.`
+          : `Публикация /api/published/${ep.slug}/run снята.`
+      );
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось снять публикацию.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось снять публикацию.');
       this.publishError.set(message);
       this.notify.emit(message);
     } finally {
@@ -635,9 +675,11 @@ export class WorkflowOpsPanelComponent {
       this.scheduleMaxRuns.set('');
       this.scheduleMaxFailures.set('');
       this.scheduleStopMatch.set('');
-      this.notify.emit(`Расписание добавлено (каждые ${created.intervalMinutes} мин).`);
+      this.notify.emit(
+        `${this.t('Расписание добавлено')} (${this.t('каждые')} ${created.intervalMinutes} ${this.t('мин')}).`
+      );
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось создать расписание.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось создать расписание.');
       this.scheduleError.set(message);
       this.notify.emit(message);
     } finally {
@@ -656,9 +698,9 @@ export class WorkflowOpsPanelComponent {
         enabled: !item.enabled,
       });
       this.schedulesChange.emit([updated, ...this.schedules().filter((s) => s.id !== updated.id)]);
-      this.notify.emit(updated.enabled ? 'Расписание включено.' : 'Расписание приостановлено.');
+      this.notify.emit(this.t(updated.enabled ? 'Расписание включено.' : 'Расписание приостановлено.'));
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось обновить расписание.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось обновить расписание.');
       this.scheduleError.set(message);
       this.notify.emit(message);
     } finally {
@@ -673,9 +715,9 @@ export class WorkflowOpsPanelComponent {
       const res = await runtimeApi.runScheduleNow(item.id);
       this.schedulesChange.emit([res.schedule, ...this.schedules().filter((s) => s.id !== res.schedule.id)]);
       this.runsChanged.emit();
-      this.notify.emit(`Запуск по расписанию завершён: ${this.statusLabel(res.run.status)}.`);
+      this.notify.emit(`${this.t('Запуск по расписанию завершён:')} ${this.statusLabel(res.run.status)}.`);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось запустить по расписанию.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось запустить по расписанию.');
       this.scheduleError.set(message);
       this.notify.emit(message);
     } finally {
@@ -689,9 +731,9 @@ export class WorkflowOpsPanelComponent {
     try {
       await runtimeApi.deleteSchedule(id);
       this.schedulesChange.emit(this.schedules().filter((item) => item.id !== id));
-      this.notify.emit('Расписание удалено.');
+      this.notify.emit(this.t('Расписание удалено.'));
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Не удалось удалить расписание.';
+      const message = error instanceof Error ? error.message : this.t('Не удалось удалить расписание.');
       this.scheduleError.set(message);
       this.notify.emit(message);
     } finally {
@@ -702,21 +744,21 @@ export class WorkflowOpsPanelComponent {
   async copyText(value: string, label: string): Promise<void> {
     try {
       await navigator.clipboard?.writeText(value);
-      this.notify.emit(`${label} скопирован в буфер обмена.`);
+      this.notify.emit(`${label} ${this.t('скопирован в буфер обмена.')}`);
     } catch {
-      this.notify.emit(`Не удалось скопировать ${label.toLowerCase()}.`);
+      this.notify.emit(`${this.t('Не удалось скопировать')} ${label.toLowerCase()}.`);
     }
   }
 
   scheduleStopLabel(reason: WorkflowSchedule['stoppedReason']): string {
-    if (reason === 'max_runs') return 'Авто-стоп: лимит запусков';
-    if (reason === 'consecutive_failures') return 'Авто-стоп: ошибки подряд';
-    if (reason === 'goal_reached') return 'Авто-стоп: цель достигнута';
+    if (reason === 'max_runs') return this.t('Авто-стоп: лимит запусков');
+    if (reason === 'consecutive_failures') return this.t('Авто-стоп: ошибки подряд');
+    if (reason === 'goal_reached') return this.t('Авто-стоп: цель достигнута');
     return '';
   }
 
   statusLabel(status?: string): string {
-    return (
+    return this.t(
       (
         {
           running: 'Выполняется',

@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import type { ProviderAuthStatus, ProviderSummary } from './diagram.model';
 import { runtimeApi } from './runtime-client';
+import { I18nService } from './i18n.service';
 
 @Component({
   selector: 'app-providers-auth',
@@ -311,36 +312,36 @@ import { runtimeApi } from './runtime-client';
       <div class="providers-shell">
         <header class="providers-header">
           <div>
-            <span class="eyebrow">PI-AI · ПОДПИСКИ И КЛЮЧИ</span>
-            <h2 id="providers-auth-title">Провайдеры и подписки</h2>
+            <span class="eyebrow">{{ t('PI-AI · ПОДПИСКИ И КЛЮЧИ') }}</span>
+            <h2 id="providers-auth-title">{{ t('Провайдеры и подписки') }}</h2>
           </div>
-          <button class="icon-button" aria-label="Закрыть окно провайдеров" (click)="close()">
+          <button class="icon-button" [attr.aria-label]="t('Закрыть окно провайдеров')" (click)="close()">
             <svg class="icon"><use href="#i-close" /></svg>
           </button>
         </header>
 
         <div class="providers-layout">
-          <aside class="providers-list-col" aria-label="Список провайдеров">
+          <aside class="providers-list-col" [attr.aria-label]="t('Список провайдеров')">
             <input
               class="providers-search"
-              aria-label="Поиск провайдера"
-              placeholder="Найти провайдера…"
+              [attr.aria-label]="t('Поиск провайдера')"
+              [placeholder]="t('Найти провайдера…')"
               [value]="search()"
               (input)="search.set(textValue($event))"
             />
             <div class="providers-filters">
               <button type="button" [class.active]="filter() === 'all'" (click)="filter.set('all')">
-                Все ({{ providers().length }})
+                {{ t('Все') }} ({{ providers().length }})
               </button>
               <button type="button" [class.active]="filter() === 'oauth'" (click)="filter.set('oauth')">
-                Подписки (OAuth)
+                {{ t('Подписки (OAuth)') }}
               </button>
               <button
                 type="button"
                 [class.active]="filter() === 'connected'"
                 (click)="filter.set('connected')"
               >
-                Подключённые ({{ connectedCount() }})
+                {{ t('Подключённые') }} ({{ connectedCount() }})
               </button>
             </div>
             <div class="providers-scroll">
@@ -362,21 +363,21 @@ import { runtimeApi } from './runtime-client';
                   </div>
                   <div class="provider-item-bottom">
                     <small>{{ item.id }}</small>
-                    <small>{{ item.modelCount }} мод.</small>
+                    <small>{{ item.modelCount }} {{ t('мод.') }}</small>
                   </div>
                 </button>
               } @empty {
-                <p class="run-placeholder">Провайдеры по фильтру не найдены.</p>
+                <p class="run-placeholder">{{ t('Провайдеры по фильтру не найдены.') }}</p>
               }
             </div>
           </aside>
 
-          <section class="providers-detail-col" aria-label="Настройки выбранного провайдера">
+          <section class="providers-detail-col" [attr.aria-label]="t('Настройки выбранного провайдера')">
             @if (selectedProvider(); as provider) {
               <div class="detail-head">
                 <div>
                   <h3>{{ provider.name }}</h3>
-                  <code>{{ provider.id }} · {{ provider.modelCount }} моделей</code>
+                  <code>{{ provider.id }} · {{ provider.modelCount }} {{ t('моделей') }}</code>
                 </div>
                 @if (status()?.storedCredential || (status()?.connected && provider.supportsOAuth)) {
                   <button
@@ -385,7 +386,7 @@ import { runtimeApi } from './runtime-client';
                     [disabled]="busy()"
                     (click)="logout(provider.id)"
                   >
-                    Отключить
+                    {{ t('Отключить') }}
                   </button>
                 }
               </div>
@@ -393,23 +394,29 @@ import { runtimeApi } from './runtime-client';
               <div class="auth-status-banner" [class.connected]="status()?.connected">
                 <div>
                   <strong>{{
-                    status()?.connected ? 'Подключён (' + methodLabel(status()!.method) + ')' : 'Не подключён'
+                    status()?.connected
+                      ? t('Подключён') + ' (' + methodLabel(status()!.method) + ')'
+                      : t('Не подключён')
                   }}</strong>
                   <small>{{
                     status()?.storedCredential
-                      ? 'Хранится локально в auth.json (' + status()!.storedCredential + ')'
+                      ? t('Хранится локально в auth.json') + ' (' + status()!.storedCredential + ')'
                       : status()?.connected
-                        ? 'Используется переменная окружения (.env) или профиль среды'
-                        : 'Подключите подписку (OAuth) или сохраните локальный API-ключ ниже'
+                        ? t('Используется переменная окружения (.env) или профиль среды')
+                        : t('Подключите подписку (OAuth) или сохраните локальный API-ключ ниже')
                   }}</small>
                 </div>
               </div>
 
               @if (provider.supportsOAuth) {
-                <div class="auth-card-section" aria-label="Подключение по подписке OAuth">
-                  <h4>{{ provider.oauthName || 'Подписка OAuth' }}</h4>
+                <div class="auth-card-section" [attr.aria-label]="t('Подключение по подписке OAuth')">
+                  <h4>{{ provider.oauthName || t('Подписка OAuth') }}</h4>
                   <p>
-                    Авторизация через вашу подписку или аккаунт провайдера без отдельной оплаты API-ключа.
+                    {{
+                      t(
+                        'Авторизация через вашу подписку или аккаунт провайдера без отдельной оплаты API-ключа.'
+                      )
+                    }}
                   </p>
 
                   @if (!pending()) {
@@ -420,22 +427,22 @@ import { runtimeApi } from './runtime-client';
                         [disabled]="busy()"
                         (click)="startOAuth(provider.id)"
                       >
-                        Войти через подписку
+                        {{ t('Войти через подписку') }}
                       </button>
                     </div>
                   } @else if (status()?.login; as login) {
                     <div class="auth-status-banner">
                       <div>
-                        <strong>{{ login.message || 'Выполняется авторизация…' }}</strong>
-                        <small>Статус: {{ login.status }}</small>
+                        <strong>{{ login.message || t('Выполняется авторизация…') }}</strong>
+                        <small>{{ t('Статус:') }} {{ login.status }}</small>
                       </div>
                     </div>
 
                     @if (login.userCode) {
-                      <div class="device-code-box" aria-label="Код подтверждения устройства">
+                      <div class="device-code-box" [attr.aria-label]="t('Код подтверждения устройства')">
                         <code>{{ login.userCode }}</code>
                         <button type="button" class="button secondary" (click)="copyCode(login.userCode!)">
-                          {{ copiedCode() === login.userCode ? 'Скопировано' : 'Копировать код' }}
+                          {{ copiedCode() === login.userCode ? t('Скопировано') : t('Копировать код') }}
                         </button>
                       </div>
                     }
@@ -448,7 +455,7 @@ import { runtimeApi } from './runtime-client';
                           target="_blank"
                           rel="noopener noreferrer"
                         >
-                          Открыть страницу входа
+                          {{ t('Открыть страницу входа') }}
                         </a>
                       </div>
                     }
@@ -462,11 +469,11 @@ import { runtimeApi } from './runtime-client';
                         @if (prompt.type === 'select') {
                           <select
                             [id]="'provider-prompt-' + prompt.id"
-                            aria-label="Выбор способа входа"
+                            [attr.aria-label]="t('Выбор способа входа')"
                             [value]="answer()"
                             (change)="answer.set(textValue($event))"
                           >
-                            <option value="">Выберите способ входа…</option>
+                            <option value="">{{ t('Выберите способ входа…') }}</option>
                             @for (option of prompt.options; track option.id) {
                               <option [value]="option.id">{{ option.label }}</option>
                             }
@@ -475,7 +482,7 @@ import { runtimeApi } from './runtime-client';
                           <input
                             [id]="'provider-prompt-' + prompt.id"
                             type="password"
-                            aria-label="Код или адрес возврата"
+                            [attr.aria-label]="t('Код или адрес возврата')"
                             autocomplete="off"
                             spellcheck="false"
                             maxlength="16000"
@@ -487,7 +494,7 @@ import { runtimeApi } from './runtime-client';
                           <input
                             [id]="'provider-prompt-' + prompt.id"
                             [type]="prompt.type === 'secret' ? 'password' : 'text'"
-                            aria-label="Ответ авторизации"
+                            [attr.aria-label]="t('Ответ авторизации')"
                             autocomplete="off"
                             spellcheck="false"
                             maxlength="16000"
@@ -502,7 +509,7 @@ import { runtimeApi } from './runtime-client';
                             class="button primary"
                             [disabled]="busy() || !answer().trim()"
                           >
-                            {{ prompt.type === 'manual_code' ? 'Завершить вход' : 'Продолжить' }}
+                            {{ prompt.type === 'manual_code' ? t('Завершить вход') : t('Продолжить') }}
                           </button>
                         </div>
                       </form>
@@ -515,7 +522,7 @@ import { runtimeApi } from './runtime-client';
                         [disabled]="busy()"
                         (click)="cancelOAuth(provider.id)"
                       >
-                        Отменить вход
+                        {{ t('Отменить вход') }}
                       </button>
                     </div>
                   }
@@ -523,15 +530,21 @@ import { runtimeApi } from './runtime-client';
               }
 
               @if (provider.supportsApiKey) {
-                <div class="auth-card-section" aria-label="Локальный API-ключ">
-                  <h4>Локальный API-ключ</h4>
-                  <p>Ключ сохраняется локально на сервере и заменяет ввод вручную через переменные среды.</p>
+                <div class="auth-card-section" [attr.aria-label]="t('Локальный API-ключ')">
+                  <h4>{{ t('Локальный API-ключ') }}</h4>
+                  <p>
+                    {{
+                      t(
+                        'Ключ сохраняется локально на сервере и заменяет ввод вручную через переменные среды.'
+                      )
+                    }}
+                  </p>
                   <form class="apikey-form" (submit)="$event.preventDefault(); saveApiKey(provider.id)">
-                    <label [for]="'apikey-' + provider.id">API-ключ для {{ provider.name }}</label>
+                    <label [for]="'apikey-' + provider.id">{{ t('API-ключ для') }} {{ provider.name }}</label>
                     <input
                       [id]="'apikey-' + provider.id"
                       type="password"
-                      aria-label="API-ключ провайдера"
+                      [attr.aria-label]="t('API-ключ провайдера')"
                       autocomplete="off"
                       spellcheck="false"
                       maxlength="4096"
@@ -545,7 +558,7 @@ import { runtimeApi } from './runtime-client';
                         class="button primary"
                         [disabled]="busy() || !apiKeyDraft().trim()"
                       >
-                        Сохранить API-ключ
+                        {{ t('Сохранить API-ключ') }}
                       </button>
                     </div>
                   </form>
@@ -558,13 +571,16 @@ import { runtimeApi } from './runtime-client';
 
               <div class="auth-footnote">
                 <svg class="icon small"><use href="#i-check" /></svg>
-                <span
-                  >Учётные данные хранятся локально в защищённом auth.json на этом сервере и не попадают в
-                  графы или экспорт.</span
-                >
+                <span>{{
+                  t(
+                    'Учётные данные хранятся локально в защищённом auth.json на этом сервере и не попадают в графы или экспорт.'
+                  )
+                }}</span>
               </div>
             } @else {
-              <p class="run-placeholder">Выберите провайдера слева, чтобы настроить подключение.</p>
+              <p class="run-placeholder">
+                {{ t('Выберите провайдера слева, чтобы настроить подключение.') }}
+              </p>
             }
           </section>
         </div>
@@ -573,6 +589,8 @@ import { runtimeApi } from './runtime-client';
   `,
 })
 export class ProvidersAuthComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   readonly providers = input.required<ProviderSummary[]>();
   readonly initialProvider = input<string | undefined>(undefined);
   readonly changed = output<void>();
@@ -685,7 +703,7 @@ export class ProvidersAuthComponent {
       await runtimeApi.providerAuthLogin(providerId);
       await this.refresh(providerId);
     } catch (err) {
-      this.error.set(err instanceof Error ? err.message : 'Не удалось начать OAuth-авторизацию.');
+      this.error.set(err instanceof Error ? err.message : this.t('Не удалось начать OAuth-авторизацию.'));
     } finally {
       this.busy.set(false);
     }
@@ -702,7 +720,7 @@ export class ProvidersAuthComponent {
       await runtimeApi.providerAuthAnswer(providerId, login.id, login.prompt.id, value);
       await this.refresh(providerId);
     } catch (err) {
-      this.error.set(err instanceof Error ? err.message : 'Не удалось отправить ответ авторизации.');
+      this.error.set(err instanceof Error ? err.message : this.t('Не удалось отправить ответ авторизации.'));
     } finally {
       this.busy.set(false);
     }
@@ -718,7 +736,7 @@ export class ProvidersAuthComponent {
     try {
       this.status.set(await runtimeApi.providerAuthCancel(providerId, login.id));
     } catch {
-      this.error.set('Не удалось отменить вход. Повторите попытку.');
+      this.error.set(this.t('Не удалось отменить вход. Повторите попытку.'));
     } finally {
       this.popup?.close();
       this.popup = null;
@@ -740,7 +758,7 @@ export class ProvidersAuthComponent {
       this.status.set(await runtimeApi.providerAuthSetApiKey(providerId, raw));
       this.changed.emit();
     } catch (err) {
-      this.error.set(err instanceof Error ? err.message : 'Не удалось сохранить API-ключ.');
+      this.error.set(err instanceof Error ? err.message : this.t('Не удалось сохранить API-ключ.'));
     } finally {
       this.busy.set(false);
     }
@@ -756,7 +774,7 @@ export class ProvidersAuthComponent {
       this.status.set(await runtimeApi.providerAuthLogout(providerId));
       this.changed.emit();
     } catch {
-      this.error.set('Не удалось отключить провайдера.');
+      this.error.set(this.t('Не удалось отключить провайдера.'));
     } finally {
       this.busy.set(false);
     }
@@ -775,10 +793,10 @@ export class ProvidersAuthComponent {
   }
 
   methodLabel(method: ProviderAuthStatus['method']): string {
-    if (method === 'chatgpt') return 'Подписка ChatGPT';
+    if (method === 'chatgpt') return this.t('Подписка ChatGPT');
     if (method === 'oauth') return 'OAuth';
-    if (method === 'api_key') return 'API-ключ';
-    return 'Не подключён';
+    if (method === 'api_key') return this.t('API-ключ');
+    return this.t('Не подключён');
   }
 
   textValue(event: Event): string {
@@ -820,7 +838,7 @@ export class ProvidersAuthComponent {
       }
     } catch {
       if (this.alive && gen === this.generation && this.selectedId() === providerId) {
-        this.error.set('Не удалось получить статус подключения провайдера.');
+        this.error.set(this.t('Не удалось получить статус подключения провайдера.'));
       }
     }
   }

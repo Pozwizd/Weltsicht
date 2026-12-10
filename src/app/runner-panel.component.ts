@@ -21,6 +21,7 @@ import type {
 import { ContextXrayComponent } from './context-xray.component';
 import { EvalPanelComponent } from './eval-panel.component';
 import { GraphDocumentStore } from './graph-document.store';
+import { I18nService } from './i18n.service';
 import { RunComparisonComponent } from './run-comparison.component';
 import { RunExecutionStore } from './run-execution.store';
 import { RunStepComponent } from './run-step.component';
@@ -41,32 +42,34 @@ import { SessionTreeComponent } from './session-tree.component';
     ContextXrayComponent,
   ],
   template: `
-    <section class="run-panel" aria-label="Исполнение графа">
+    <section class="run-panel" [attr.aria-label]="t('Исполнение графа')">
       <header class="run-panel-header">
         <div class="run-panel-tabs">
-          <button [class.active]="runTab() === 'trace'" (click)="runTab.set('trace')">Шаги</button
-          ><button [class.active]="runTab() === 'result'" (click)="runTab.set('result')">Результат</button>
+          <button [class.active]="runTab() === 'trace'" (click)="runTab.set('trace')">{{ t('Шаги') }}</button
+          ><button [class.active]="runTab() === 'result'" (click)="runTab.set('result')">
+            {{ t('Результат') }}
+          </button>
           <button [class.active]="runTab() === 'history'" (click)="runTab.set('history'); refreshRuns()">
-            История
+            {{ t('История') }}
           </button>
           <button [class.active]="runTab() === 'compare'" (click)="runTab.set('compare'); refreshRuns()">
-            Сравнить</button
+            {{ t('Сравнить') }}</button
           ><button [class.active]="runTab() === 'eval'" (click)="runTab.set('eval'); refreshEvals()">
-            Проверка</button
+            {{ t('Проверка') }}</button
           ><button [class.active]="runTab() === 'session'" (click)="runTab.set('session')">
-            Сессия
+            {{ t('Сессия') }}
             @if (activeSession()?.pendingTool) {
               <span class="tab-alert-dot" aria-hidden="true"></span>
             }
           </button>
           <button [class.active]="runTab() === 'tree'" (click)="runTab.set('tree'); refreshSessionContext()">
-            Дерево
+            {{ t('Дерево') }}
           </button>
           <button
             [class.active]="runTab() === 'context'"
             (click)="runTab.set('context'); refreshSessionContext()"
           >
-            Контекст
+            {{ t('Контекст') }}
           </button>
         </div>
         <div class="run-state-label" [attr.data-status]="runState()?.status">
@@ -75,10 +78,14 @@ import { SessionTreeComponent } from './session-tree.component';
             <small>v{{ runState()!.revision }}</small>
           }
           @if (running() && !streamConnected()) {
-            <small>переподключение…</small>
+            <small>{{ t('переподключение…') }}</small>
           }
         </div>
-        <button class="icon-button" aria-label="Закрыть исполнение" (click)="runnerOpen.set(false)">
+        <button
+          class="icon-button"
+          [attr.aria-label]="t('Закрыть исполнение')"
+          (click)="runnerOpen.set(false)"
+        >
           <svg class="icon small"><use href="#i-close" /></svg>
         </button>
       </header>
@@ -87,21 +94,21 @@ import { SessionTreeComponent } from './session-tree.component';
         (runState()!.workflowId !== diagram().id || runState()!.revision !== revision() || dirty())
       ) {
         <div class="run-version-note">
-          Запуск: {{ runState()!.title }} · v{{ runState()!.revision }}. Изменения черновика не влияют на этот
-          запуск.
+          {{ t('Запуск:') }} {{ runState()!.title }} · v{{ runState()!.revision }}.
+          {{ t('Изменения черновика не влияют на этот запуск.') }}
         </div>
       }
       <div class="run-panel-body">
         @if (agentReadiness(); as readiness) {
           @if (!readiness.ready) {
-            <div class="readiness-banner" aria-label="Недостающие подключения агента">
-              <strong>Перед запуском подключите зависимости агента:</strong>
+            <div class="readiness-banner" [attr.aria-label]="t('Недостающие подключения агента')">
+              <strong>{{ t('Перед запуском подключите зависимости агента:') }}</strong>
               @for (issue of readiness.missing; track issue.kind + ':' + issue.targetId) {
                 <div class="readiness-row">
                   <span>{{ issue.message }}</span>
                   @if (issue.kind !== 'compaction_workflow') {
                     <button type="button" class="show-skipped" (click)="resolveReadiness.emit(issue)">
-                      Подключить
+                      {{ t('Подключить') }}
                     </button>
                   }
                 </div>
@@ -110,12 +117,12 @@ import { SessionTreeComponent } from './session-tree.component';
           }
         }
         <form class="run-form" (submit)="$event.preventDefault(); launch()">
-          <label for="run-input">Входная задача</label
+          <label for="run-input">{{ t('Входная задача') }}</label
           ><textarea
             id="run-input"
             class="run-input"
-            aria-label="Входная задача"
-            placeholder="Какую задачу должен решить этот граф?"
+            [attr.aria-label]="t('Входная задача')"
+            [placeholder]="t('Какую задачу должен решить этот граф?')"
             maxlength="20000"
             [value]="runInput()"
             (input)="runInput.set(textValue($event))"
@@ -123,19 +130,23 @@ import { SessionTreeComponent } from './session-tree.component';
           ></textarea>
           <div class="run-form-footer">
             @if (activeSession(); as active) {
-              <span class="session-pill" [title]="'Активная сессия: ' + active.title">
-                <span>Сессия: {{ active.title }}</span>
-                <button type="button" aria-label="Отвязать сессию" (click)="selectSession('')">×</button>
+              <span class="session-pill" [title]="t('Активная сессия: ') + active.title">
+                <span>{{ t('Сессия:') }} {{ active.title }}</span>
+                <button type="button" [attr.aria-label]="t('Отвязать сессию')" (click)="selectSession('')">
+                  ×
+                </button>
               </span>
             } @else {
               <small>{{
-                running()
-                  ? 'Выполняется сохранённая версия графа'
-                  : 'Состояние шагов сохраняется в Pi Durable'
+                t(
+                  running()
+                    ? 'Выполняется сохранённая версия графа'
+                    : 'Состояние шагов сохраняется в Pi Durable'
+                )
               }}</small>
             }
             @if (running()) {
-              <button type="button" class="button stop-run" (click)="stopRun()">Остановить</button>
+              <button type="button" class="button stop-run" (click)="stopRun()">{{ t('Остановить') }}</button>
             } @else {
               <button
                 type="submit"
@@ -143,7 +154,7 @@ import { SessionTreeComponent } from './session-tree.component';
                 [disabled]="runBusy() || saveBusy() || !health() || !runInput().trim()"
               >
                 <svg class="icon small"><use href="#i-play" /></svg
-                >{{ runBusy() ? 'Запускаю…' : 'Выполнить' }}
+                >{{ t(runBusy() ? 'Запускаю…' : 'Выполнить') }}
               </button>
             }
           </div>
@@ -151,12 +162,13 @@ import { SessionTreeComponent } from './session-tree.component';
         <div class="run-details">
           @if (runState()?.pending; as request) {
             @if (!request.answer) {
-              <section class="human-request" aria-label="Решение человека">
-                <strong>Требуется ваше решение</strong>
+              <section class="human-request" [attr.aria-label]="t('Решение человека')">
+                <strong>{{ t('Требуется ваше решение') }}</strong>
                 <pre>{{ request.prompt }}</pre>
                 <label
-                  >Текст для следующего шага<textarea
-                    aria-label="Текст для следующего шага"
+                  >{{ t('Текст для следующего шага')
+                  }}<textarea
+                    [attr.aria-label]="t('Текст для следующего шага')"
                     rows="4"
                     maxlength="100000"
                     [value]="decisionDraft()"
@@ -165,12 +177,13 @@ import { SessionTreeComponent } from './session-tree.component';
                 </label>
                 @if (request.draft !== undefined && decisionDraft() !== request.draft) {
                   <button type="button" class="show-skipped" (click)="resetDecisionDraft()">
-                    Вернуть исходный текст
+                    {{ t('Вернуть исходный текст') }}
                   </button>
                 }
                 <label
-                  >Комментарий<textarea
-                    aria-label="Комментарий к решению"
+                  >{{ t('Комментарий')
+                  }}<textarea
+                    [attr.aria-label]="t('Комментарий к решению')"
                     rows="2"
                     maxlength="20000"
                     [value]="decisionNote()"
@@ -179,27 +192,27 @@ import { SessionTreeComponent } from './session-tree.component';
                 </label>
                 <div>
                   <button class="button primary" [disabled]="decisionBusy()" (click)="answerHuman('true')">
-                    Да, продолжить</button
+                    {{ t('Да, продолжить') }}</button
                   ><button
                     class="button secondary"
                     [disabled]="decisionBusy()"
                     (click)="answerHuman('false')"
                   >
-                    Нет, другая ветка
+                    {{ t('Нет, другая ветка') }}
                   </button>
                 </div>
                 @if (decisionError()) {
                   <p role="alert">{{ decisionError() }}</p>
                 }
                 @if (request.expiresAt) {
-                  <small>Ответ до {{ formatTime(request.expiresAt) }}</small>
+                  <small>{{ t('Ответ до') }} {{ formatTime(request.expiresAt) }}</small>
                 }
               </section>
             }
           }
           @if (runState()?.parentRunId) {
             <button class="parent-run-link" (click)="showRun(runState()!.parentRunId!)">
-              Открыть исходный запуск
+              {{ t('Открыть исходный запуск') }}
             </button>
           }
           @if (runTab() === 'history') {
@@ -213,7 +226,7 @@ import { SessionTreeComponent } from './session-tree.component';
                   ><svg class="icon small"><use href="#i-chevron" /></svg>
                 </button>
               } @empty {
-                <p class="run-placeholder">Здесь будут запуски этого графа.</p>
+                <p class="run-placeholder">{{ t('Здесь будут запуски этого графа.') }}</p>
               }
             </div>
           } @else if (runTab() === 'eval') {
@@ -229,7 +242,7 @@ import { SessionTreeComponent } from './session-tree.component';
                 (openRun)="showRun($event)"
               />
             } @placeholder {
-              <p class="run-placeholder">Загрузка панели проверки…</p>
+              <p class="run-placeholder">{{ t('Загрузка панели проверки…') }}</p>
             }
           } @else if (runTab() === 'compare' && runState()) {
             @defer (when runTab() === 'compare' && runState()) {
@@ -240,7 +253,7 @@ import { SessionTreeComponent } from './session-tree.component';
                 (pick)="compareWith($event)"
               />
             } @placeholder {
-              <p class="run-placeholder">Загрузка сравнения…</p>
+              <p class="run-placeholder">{{ t('Загрузка сравнения…') }}</p>
             }
           } @else if (runTab() === 'session') {
             @defer (when runTab() === 'session') {
@@ -268,7 +281,7 @@ import { SessionTreeComponent } from './session-tree.component';
                 (clearExtensions)="clearWorkspaceExtensions()"
               />
             } @placeholder {
-              <p class="run-placeholder">Загрузка сессии…</p>
+              <p class="run-placeholder">{{ t('Загрузка сессии…') }}</p>
             }
           } @else if (runTab() === 'tree') {
             @defer (when runTab() === 'tree') {
@@ -285,7 +298,7 @@ import { SessionTreeComponent } from './session-tree.component';
                 (compareWith)="compareSessions($event)"
               />
             } @placeholder {
-              <p class="run-placeholder">Загрузка дерева веток…</p>
+              <p class="run-placeholder">{{ t('Загрузка дерева веток…') }}</p>
             }
           } @else if (runTab() === 'context') {
             @defer (when runTab() === 'context') {
@@ -300,12 +313,12 @@ import { SessionTreeComponent } from './session-tree.component';
                 (refresh)="refreshSessionContext()"
               />
             } @placeholder {
-              <p class="run-placeholder">Загрузка инспектора контекста…</p>
+              <p class="run-placeholder">{{ t('Загрузка инспектора контекста…') }}</p>
             }
           } @else if (runTab() === 'result') {
             @if (runState(); as run) {
               <div class="result-output">
-                <span class="eyebrow">{{ run.error ? 'ОШИБКА ИСПОЛНЕНИЯ' : 'РЕЗУЛЬТАТ ГРАФА' }}</span>
+                <span class="eyebrow">{{ t(run.error ? 'ОШИБКА ИСПОЛНЕНИЯ' : 'РЕЗУЛЬТАТ ГРАФА') }}</span>
                 @if (run.stopReason; as stop) {
                   <div class="stop-reason-banner" role="status">
                     {{ stop.message }}
@@ -314,11 +327,11 @@ import { SessionTreeComponent } from './session-tree.component';
                 <pre [class.error-text]="run.error">{{
                   run.error ||
                     run.output ||
-                    (run.status === 'running' ? 'Граф выполняется…' : 'Нет результата')
+                    t(run.status === 'running' ? 'Граф выполняется…' : 'Нет результата')
                 }}</pre>
               </div>
             } @else {
-              <p class="run-placeholder">Запустите граф, чтобы получить результат.</p>
+              <p class="run-placeholder">{{ t('Запустите граф, чтобы получить результат.') }}</p>
             }
           } @else {
             <div class="trace-options">
@@ -327,7 +340,7 @@ import { SessionTreeComponent } from './session-tree.component';
                 [attr.aria-pressed]="showSkipped()"
                 (click)="showSkipped.set(!showSkipped())"
               >
-                {{ showSkipped() ? 'Скрыть пропущенные' : 'Показать пропущенные' }}
+                {{ t(showSkipped() ? 'Скрыть пропущенные' : 'Показать пропущенные') }}
               </button>
             </div>
             <div class="trace-layout">
@@ -350,7 +363,7 @@ import { SessionTreeComponent } from './session-tree.component';
                     >
                   </button>
                 } @empty {
-                  <p class="run-placeholder">Задайте вход и нажмите «Выполнить».</p>
+                  <p class="run-placeholder">{{ t('Задайте вход и нажмите «Выполнить».') }}</p>
                 }
               </div>
               <div class="step-detail">
@@ -364,7 +377,7 @@ import { SessionTreeComponent } from './session-tree.component';
                 } @else {
                   <div class="trace-empty">
                     <svg class="icon"><use href="#i-flow" /></svg>
-                    <p>От задачи к результату.<br />Каждый шаг — в журнале.</p>
+                    <p>{{ t('От задачи к результату.') }}<br />{{ t('Каждый шаг — в журнале.') }}</p>
                   </div>
                 }
               </div>
@@ -383,6 +396,8 @@ export class RunnerPanelComponent {
   private readonly docStore = inject(GraphDocumentStore);
   private readonly runStore = inject(RunExecutionStore);
   private readonly sessionStore = inject(SessionStore);
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
 
   readonly agentReadiness = input<AgentReadinessReport | null>(null);
   readonly revisions = input.required<WorkflowRevisionSnapshot[]>();
@@ -444,7 +459,7 @@ export class RunnerPanelComponent {
   }
 
   statusLabel(status?: string): string {
-    return (
+    return this.t(
       (
         {
           running: 'Выполняется',
@@ -459,7 +474,7 @@ export class RunnerPanelComponent {
   }
 
   formatTime(value: number): string {
-    return new Date(value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    return new Date(value).toLocaleTimeString(this.i18n.dateLocale(), { hour: '2-digit', minute: '2-digit' });
   }
 
   canReplayStep(nodeId: string): boolean {
@@ -476,13 +491,13 @@ export class RunnerPanelComponent {
     if (!this.canReplayStep(nodeId)) return;
     if (this.issues().length) {
       this.validationFailed.emit();
-      this.notify.emit('Исправьте граф перед повтором.');
+      this.notify.emit(this.t('Исправьте граф перед повтором.'));
       return;
     }
     try {
       await this.runStore.replayFrom(nodeId);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось повторить шаг.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось повторить шаг.'));
     }
   }
 
@@ -490,7 +505,7 @@ export class RunnerPanelComponent {
     try {
       await this.runStore.compareWith(id);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось открыть сравнение.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось открыть сравнение.'));
     }
   }
 
@@ -521,14 +536,14 @@ export class RunnerPanelComponent {
         const run = await this.sessionStore.runGraphTurn(
           this.runInput().trim(),
           saved.workflow.id,
-          saved.revision,
+          saved.revision
         );
         this.runStore.attachRun(run);
       } else {
         await this.runStore.startRun();
       }
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось запустить граф.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось запустить граф.'));
     }
   }
 
@@ -536,7 +551,7 @@ export class RunnerPanelComponent {
     try {
       await this.runStore.showRun(id);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось открыть запуск.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось открыть запуск.'));
     }
   }
 
@@ -544,7 +559,7 @@ export class RunnerPanelComponent {
     try {
       await this.runStore.stopRun();
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось остановить запуск.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось остановить запуск.'));
     }
   }
 
@@ -560,23 +575,27 @@ export class RunnerPanelComponent {
   async saveEvalCases(cases: EvalCase[]): Promise<void> {
     try {
       await this.runStore.saveEvalCases(cases);
-      this.notify.emit('Набор тестов сохранён.');
+      this.notify.emit(this.t('Набор тестов сохранён.'));
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось сохранить набор тестов.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось сохранить набор тестов.'));
     }
   }
 
   async runEvalSuite(
-    payload: EvalCase[] | { cases: EvalCase[]; revision?: number; modelOverride?: EvalModelOverride },
+    payload: EvalCase[] | { cases: EvalCase[]; revision?: number; modelOverride?: EvalModelOverride }
   ): Promise<void> {
     try {
       const result = await this.runStore.runEvalSuite(payload);
       const latest = result?.batches[0];
       if (latest) {
-        this.notify.emit(`Проверка завершена: пройдено ${latest.passedCount} из ${latest.totalCount}.`);
+        this.notify.emit(
+          `${this.t('Проверка завершена: пройдено')} ${latest.passedCount} ${this.t('из')} ${latest.totalCount}.`
+        );
       }
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось выполнить пакетную проверку.');
+      this.notify.emit(
+        error instanceof Error ? error.message : this.t('Не удалось выполнить пакетную проверку.')
+      );
     }
   }
 
@@ -584,16 +603,16 @@ export class RunnerPanelComponent {
     try {
       await this.sessionStore.selectSession(id);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось переключить сессию.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось переключить сессию.'));
     }
   }
 
   async createSession(input: CreateSessionPayload): Promise<void> {
     try {
       const created = await this.sessionStore.createSession(input);
-      this.notify.emit(`Сессия «${created.title}» создана.`);
+      this.notify.emit(`${this.t('Сессия')} «${created.title}» ${this.t('создана.')}`);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось создать сессию.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось создать сессию.'));
     }
   }
 
@@ -605,12 +624,12 @@ export class RunnerPanelComponent {
       toolRules: ToolPolicyRule[];
       compactionStrategy: CompactionStrategy;
       compactionWorkflowId: string;
-    }>,
+    }>
   ): Promise<void> {
     try {
       await this.sessionStore.updateActiveSession(patch);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось обновить сессию.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось обновить сессию.'));
     }
   }
 
@@ -618,16 +637,18 @@ export class RunnerPanelComponent {
     try {
       await this.sessionStore.continueRun();
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось продолжить генерацию сессии.');
+      this.notify.emit(
+        error instanceof Error ? error.message : this.t('Не удалось продолжить генерацию сессии.')
+      );
     }
   }
 
   async deleteSession(id: string): Promise<void> {
     try {
       await this.sessionStore.deleteSession(id);
-      this.notify.emit('Сессия удалена.');
+      this.notify.emit(this.t('Сессия удалена.'));
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось удалить сессию.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось удалить сессию.'));
     }
   }
 
@@ -635,34 +656,36 @@ export class RunnerPanelComponent {
     try {
       await this.sessionStore.steer(event.content, event.mode);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось отправить сообщение в сессию.');
+      this.notify.emit(
+        error instanceof Error ? error.message : this.t('Не удалось отправить сообщение в сессию.')
+      );
     }
   }
 
   async abortSession(): Promise<void> {
     try {
       await this.sessionStore.abort();
-      this.notify.emit('Активный ход сессии прерван.');
+      this.notify.emit(this.t('Активный ход сессии прерван.'));
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось прервать сессию.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось прервать сессию.'));
     }
   }
 
   async resetSession(handoff?: string): Promise<void> {
     try {
       await this.sessionStore.reset(handoff);
-      this.notify.emit('Контекст сессии сброшен.');
+      this.notify.emit(this.t('Контекст сессии сброшен.'));
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось сбросить сессию.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось сбросить сессию.'));
     }
   }
 
   async forkSession(event: { at: number; title?: string }): Promise<void> {
     try {
       const child = await this.sessionStore.fork(event.at, event.title);
-      if (child) this.notify.emit(`Создана ветка «${child.title}».`);
+      if (child) this.notify.emit(`${this.t('Создана ветка')} «${child.title}».`);
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось создать ветку сессии.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось создать ветку сессии.'));
     }
   }
 
@@ -675,13 +698,13 @@ export class RunnerPanelComponent {
       const res = await this.sessionStore.compact(
         event.strategy,
         event.instructions,
-        event.compactionWorkflowId,
+        event.compactionWorkflowId
       );
       if (res) {
-        this.notify.emit(res.compacted ? 'Контекст сжат.' : 'Нечего сжимать: записей недостаточно.');
+        this.notify.emit(this.t(res.compacted ? 'Контекст сжат.' : 'Нечего сжимать: записей недостаточно.'));
       }
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось выполнить сжатие.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось выполнить сжатие.'));
     }
   }
 
@@ -693,10 +716,10 @@ export class RunnerPanelComponent {
     try {
       await this.sessionStore.editContext(event.target, event.action, event.text);
       this.notify.emit(
-        event.action === 'omit' ? 'Запись скрыта из контекста.' : 'Запись контекста обновлена.',
+        this.t(event.action === 'omit' ? 'Запись скрыта из контекста.' : 'Запись контекста обновлена.')
       );
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось изменить контекст.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось изменить контекст.'));
     }
   }
 
@@ -711,10 +734,10 @@ export class RunnerPanelComponent {
         event.approvalId,
         event.decision,
         event.args as Record<string, never>,
-        event.reason,
+        event.reason
       );
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось отправить решение.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось отправить решение.'));
     }
   }
 
@@ -732,20 +755,20 @@ export class RunnerPanelComponent {
       const loaded = list.filter((item) => item.loaded).length;
       this.notify.emit(
         list.length
-          ? `Расширения загружены: ${loaded} из ${list.length}.`
-          : 'В .weltsicht/extensions не найдено файлов расширений.',
+          ? `${this.t('Расширения загружены:')} ${loaded} ${this.t('из')} ${list.length}.`
+          : this.t('В .weltsicht/extensions не найдено файлов расширений.')
       );
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось загрузить расширения.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось загрузить расширения.'));
     }
   }
 
   async clearWorkspaceExtensions(): Promise<void> {
     try {
       await this.runStore.clearExtensions();
-      this.notify.emit('Расширения рабочего пространства выгружены.');
+      this.notify.emit(this.t('Расширения рабочего пространства выгружены.'));
     } catch (error) {
-      this.notify.emit(error instanceof Error ? error.message : 'Не удалось выгрузить расширения.');
+      this.notify.emit(error instanceof Error ? error.message : this.t('Не удалось выгрузить расширения.'));
     }
   }
 }

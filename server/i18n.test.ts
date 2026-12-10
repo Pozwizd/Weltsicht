@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, rm } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import ts from 'typescript';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
@@ -394,4 +395,97 @@ test('i18n CLI: --help --lang en and validate --lang en emit English without mut
   assert.match(valOut, /OK: Research → Critique → Synthesis \(5 nodes\)/);
   assert.ok(!CYRILLIC_RE.test(valOut), `CLI validate leaked Cyrillic: ${valOut}`);
   assert.equal(getActiveLocale(), 'ru');
+});
+
+test('i18n UI: all src/app Cyrillic strings translate cleanly to English without leftover raw template Cyrillic', async () => {
+  const uiDir = resolve('src/app');
+  const files = (await readdir(uiDir)).filter((f) => f.endsWith('.ts') || f.endsWith('.html'));
+  const collected = new Set<string>();
+
+  const extractExprLiterals = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node)) {
+      if (CYRILLIC_RE.test(node.text)) collected.add(node.text);
+    } else {
+      ts.forEachChild(node, extractExprLiterals);
+    }
+  };
+
+  const collectFromTemplateText = (txt: string, fileLabel: string): void => {
+    const startRe = /\bt\(/g;
+    let m: RegExpExecArray | null;
+    while ((m = startRe.exec(txt)) !== null) {
+      let idx = m.index + 2;
+      let depth = 1;
+      let quote: string | null = null;
+      const argsStart = idx;
+      while (idx < txt.length && depth > 0) {
+        const ch = txt[idx];
+        if (quote) {
+          if (ch === '\\') idx++;
+          else if (ch === quote) quote = null;
+        } else {
+          if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+          else if (ch === '(') depth++;
+          else if (ch === ')') depth--;
+        }
+        idx++;
+      }
+      const exprText = txt.slice(argsStart, idx - 1);
+      const sf = ts.createSourceFile(`${fileLabel}.expr.ts`, `t(${exprText})`, ts.ScriptTarget.Latest, false);
+      const stmt = sf.statements[0];
+      if (stmt && ts.isExpressionStatement(stmt) && ts.isCallExpression(stmt.expression)) {
+        for (const arg of stmt.expression.arguments) {
+          extractExprLiterals(arg);
+        }
+      }
+    }
+  };
+
+  const rawTemplateFailures: string[] = [];
+  for (const file of files) {
+    const content = await readFile(join(uiDir, file), 'utf8');
+    if (file.endsWith('.html')) {
+      collectFromTemplateText(content, file);
+      const withoutT = content.replace(/t\([^)]*\)/g, '');
+      const lines = withoutT.split(/\r?\n/);
+      // Check lines outside multi-line t(...) expressions too
+      let depth = 0;
+      for (const [idx, line] of content.split(/\r?\n/).entries()) {
+        if (CYRILLIC_RE.test(line) && !/\bt\(/.test(line) && depth === 0) {
+          const prevLines = content
+            .split(/\r?\n/)
+            .slice(Math.max(0, idx - 4), idx + 1)
+            .join('\n');
+          if (!/\bt\([\s\S]*$/.test(prevLines)) {
+            rawTemplateFailures.push(`${file}:${idx + 1}: ${line.trim()}`);
+          }
+        }
+        depth += (line.match(/\{\{/g)?.length ?? 0) - (line.match(/\}\}/g)?.length ?? 0);
+      }
+      void lines;
+    } else {
+      const sf = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
+      const visit = (node: ts.Node) => {
+        if (ts.isStringLiteralLike(node) && CYRILLIC_RE.test(node.text)) {
+          if (/\bt\(/.test(node.text) && node.text.includes('<')) {
+            collectFromTemplateText(node.text, file);
+          } else {
+            collected.add(node.text);
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+    }
+  }
+
+  assert.equal(rawTemplateFailures.length, 0, `Unwrapped HTML Cyrillic:\n${rawTemplateFailures.join('\n')}`);
+  assert.ok(collected.size > 900, `Expected >900 collected UI strings, got ${collected.size}`);
+
+  const untranslated: string[] = [];
+  for (const raw of collected) {
+    const en = tr(raw, 'en');
+    if (CYRILLIC_RE.test(en)) untranslated.push(raw);
+  }
+  assert.equal(untranslated.length, 0, `Missing EN translations for UI strings:\n${untranslated.join('\n')}`);
 });

@@ -7,7 +7,7 @@
 >
   <div class="menu-heading">
     <strong>{{ menu().title }}</strong
-    ><button class="icon-button" aria-label="Закрыть меню" (click)="dismissed.emit(true)">
+    ><button class="icon-button" [attr.aria-label]="t('Закрыть меню')" (click)="dismissed.emit(true)">
       <svg class="icon small"><use href="#i-close" /></svg>
     </button>
   </div>
@@ -15,12 +15,12 @@
     <label class="quick-search"
       ><svg class="icon"><use href="#i-search" /></svg
       ><input
-        aria-label="Найти тип узла"
-        placeholder="Какой шаг добавить?"
+        [attr.aria-label]="t('Найти тип узла')"
+        [placeholder]="t('Какой шаг добавить?')"
         [value]="query()"
         (input)="query.set($any($event.target).value)"
     /></label>
-    <div role="menu" aria-label="Тип нового узла" class="menu-items">
+    <div role="menu" [attr.aria-label]="t('Тип нового узла')" class="menu-items">
       @for (item of choices(); track item.type) {
         <button role="menuitem" class="node-choice" (click)="choose.emit(item.type)">
           <svg class="icon"><use [attr.href]="'#i-' + item.icon" /></svg
@@ -30,10 +30,10 @@
           ><svg class="icon small choice-arrow"><use href="#i-arrow" /></svg>
         </button>
       } @empty {
-        <p class="menu-empty">Ничего не найдено. Попробуйте другое название.</p>
+        <p class="menu-empty">{{ t('Ничего не найдено. Попробуйте другое название.') }}</p>
       }
     </div>
-    <div class="menu-footnote">↑ ↓ выбрать · Enter добавить · Esc закрыть</div>
+    <div class="menu-footnote">{{ t('↑ ↓ выбрать · Enter добавить · Esc закрыть') }}</div>
   } @else {
     <div role="menu" [attr.aria-label]="menu().title" class="menu-items">
       @for (item of menu().actions; track item.id) {

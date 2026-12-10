@@ -28,6 +28,7 @@ import type {
   WorkflowRevisionSnapshot,
   WorkflowSchedule,
 } from '../../shared/workflow';
+import { getActiveLocale, tr } from './diagram.model';
 import type { HarnessBundle } from '../../shared/pi-export';
 import type {
   CompactionStrategy,
@@ -43,13 +44,18 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const headers = new Headers(options?.headers);
   if (options?.body !== undefined && !headers.has('content-type'))
     headers.set('content-type', 'application/json');
+  if (!headers.has('x-weltsicht-locale')) {
+    headers.set('x-weltsicht-locale', getActiveLocale());
+  }
   const response = await fetch(`/api${path}`, {
     ...options,
     headers,
     signal: options?.signal ?? AbortSignal.timeout(15000),
   });
-  const data = await response.json().catch(() => ({ error: 'Сервер исполнения вернул некорректный ответ.' }));
-  if (!response.ok) throw new Error(data.error ?? `Ошибка ${response.status}`);
+  const data = await response
+    .json()
+    .catch(() => ({ error: tr('Сервер исполнения вернул некорректный ответ.') }));
+  if (!response.ok) throw new Error(data.error ?? `${tr('Ошибка')} ${response.status}`);
   return data as T;
 }
 export const runtimeApi = {

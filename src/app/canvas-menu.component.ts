@@ -1,5 +1,6 @@
 import {
   ChangeDetectionStrategy,
+  computed,
   effect,
   Component,
   ElementRef,
@@ -8,8 +9,10 @@ import {
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
-import { NODE_TYPES, NodeType } from './diagram.model';
+import { localizeNodeDefinition, NODE_TYPES, NodeType } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 export type CanvasMenuAction = {
   id: string;
@@ -39,13 +42,19 @@ export type CanvasMenu = {
   styleUrl: './canvas-menu.component.css',
 })
 export class CanvasMenuComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
   readonly menu = input.required<CanvasMenu>();
   readonly action = output<string>();
   readonly choose = output<NodeType>();
   readonly dismissed = output<boolean>();
   readonly query = signal('');
   readonly position = signal({ x: 12, y: 12 });
-  readonly types = NODE_TYPES;
+  readonly types = computed(() => {
+    const locale = this.i18n.locale();
+    this.i18n.revision();
+    return NODE_TYPES.map((item) => localizeNodeDefinition(item, locale));
+  });
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   constructor() {
@@ -64,10 +73,10 @@ export class CanvasMenuComponent {
 
   choices() {
     const query = this.query().trim().toLowerCase();
-    return this.types.filter(
+    return this.types().filter(
       (item) =>
         this.menu().choices?.includes(item.type) &&
-        `${item.name} ${item.description}`.toLowerCase().includes(query),
+        `${item.name} ${item.description}`.toLowerCase().includes(query)
     );
   }
 
@@ -96,7 +105,7 @@ export class CanvasMenuComponent {
       if (event.target instanceof HTMLInputElement && !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
       event.preventDefault();
       const buttons = Array.from(
-        this.host.nativeElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+        this.host.nativeElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
       );
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       const next =

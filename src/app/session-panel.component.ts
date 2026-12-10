@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import type {
   CompactionStrategy,
   SavedWorkflow,
@@ -11,6 +20,7 @@ import type {
   ToolRuleEffect,
   WorkspaceExtensionStatus,
 } from './diagram.model';
+import { I18nService } from './i18n.service';
 
 @Component({
   selector: 'app-session-panel',
@@ -20,15 +30,16 @@ import type {
     <div class="session-panel">
       <div class="session-toolbar">
         <select
-          aria-label="Активная сессия"
+          [attr.aria-label]="t('Активная сессия')"
           [value]="activeSession()?.id ?? ''"
           [disabled]="busy()"
           (change)="onSelect($event)"
         >
-          <option value="">Без сессии (автономный запуск)</option>
+          <option value="">{{ t('Без сессии (автономный запуск)') }}</option>
           @for (item of sessions(); track item.id) {
             <option [value]="item.id">
-              {{ item.title }}{{ item.forkedAtEntryId ? ' (форк #' + item.forkedAtEntryId + ')' : '' }}
+              {{ item.title
+              }}{{ item.forkedAtEntryId ? ' (' + t('форк') + ' #' + item.forkedAtEntryId + ')' : '' }}
             </option>
           }
         </select>
@@ -38,7 +49,7 @@ import type {
           [disabled]="busy()"
           (click)="createOpen.set(!createOpen())"
         >
-          {{ createOpen() ? 'Отмена' : '+ Новая сессия' }}
+          {{ t(createOpen() ? 'Отмена' : '+ Новая сессия') }}
         </button>
       </div>
 
@@ -49,20 +60,20 @@ import type {
       @if (createOpen()) {
         <form class="session-create-form" (submit)="$event.preventDefault(); submitCreate()">
           <label>
-            Название сессии
+            {{ t('Название сессии') }}
             <input
-              aria-label="Название сессии"
-              placeholder="Например, Разбор архитектуры"
+              [attr.aria-label]="t('Название сессии')"
+              [placeholder]="t('Например, Разбор архитектуры')"
               maxlength="120"
               [value]="newTitle()"
               (input)="newTitle.set(textValue($event))"
             />
           </label>
           <label>
-            Рабочая папка (cwd)
+            {{ t('Рабочая папка (cwd)') }}
             <input
-              aria-label="Рабочая папка"
-              placeholder="По умолчанию workspace сервера"
+              [attr.aria-label]="t('Рабочая папка')"
+              [placeholder]="t('По умолчанию workspace сервера')"
               maxlength="500"
               [value]="newCwd()"
               (input)="newCwd.set(textValue($event))"
@@ -70,22 +81,22 @@ import type {
           </label>
           <div class="session-create-row">
             <label>
-              Режим инструментов
+              {{ t('Режим инструментов') }}
               <select
-                aria-label="Режим инструментов при создании"
+                [attr.aria-label]="t('Режим инструментов при создании')"
                 [value]="newExecutionMode()"
                 (change)="newExecutionMode.set(executionModeValue($event))"
               >
-                <option value="direct">Прямой вызов</option>
+                <option value="direct">{{ t('Прямой вызов') }}</option>
                 <option value="codemode">Code Mode (QuickJS)</option>
-                <option value="tool_search">Поиск (tool_search)</option>
+                <option value="tool_search">{{ t('Поиск (tool_search)') }}</option>
               </select>
             </label>
             <label>
-              Лимит раундов (0 — без лимита)
+              {{ t('Лимит раундов (0 — без лимита)') }}
               <input
                 type="number"
-                aria-label="Лимит раундов при создании"
+                [attr.aria-label]="t('Лимит раундов при создании')"
                 min="0"
                 max="50"
                 [value]="newMaxTurns()"
@@ -95,39 +106,39 @@ import type {
           </div>
           <div class="session-create-row">
             <label>
-              Политика инструментов
+              {{ t('Политика инструментов') }}
               <select
-                aria-label="Политика инструментов при создании"
+                [attr.aria-label]="t('Политика инструментов при создании')"
                 [value]="newToolPolicy()"
                 (change)="newToolPolicy.set(policyValue($event))"
               >
-                <option value="confirm">Подтверждать запись/команды</option>
-                <option value="auto">Автоматически</option>
+                <option value="confirm">{{ t('Подтверждать запись/команды') }}</option>
+                <option value="auto">{{ t('Автоматически') }}</option>
               </select>
             </label>
             <label>
-              Стратегия сжатия
+              {{ t('Стратегия сжатия') }}
               <select
-                aria-label="Стратегия сжатия при создании"
+                [attr.aria-label]="t('Стратегия сжатия при создании')"
                 [value]="newStrategy()"
                 (change)="newStrategy.set(strategyValue($event))"
               >
-                <option value="default">Стандартная (модель)</option>
-                <option value="prune_tools">Свернуть выводы инструментов</option>
-                <option value="structured_memory">Структурированная память</option>
-                <option value="workflow">Граф-компрессор</option>
+                <option value="default">{{ t('Стандартная (модель)') }}</option>
+                <option value="prune_tools">{{ t('Свернуть выводы инструментов') }}</option>
+                <option value="structured_memory">{{ t('Структурированная память') }}</option>
+                <option value="workflow">{{ t('Граф-компрессор') }}</option>
               </select>
             </label>
           </div>
           @if (newStrategy() === 'workflow') {
             <label>
-              Граф-компрессор
+              {{ t('Граф-компрессор') }}
               <select
-                aria-label="Граф-компрессор при создании"
+                [attr.aria-label]="t('Граф-компрессор при создании')"
                 [value]="newCompactionWorkflowId()"
                 (change)="newCompactionWorkflowId.set(textValue($event))"
               >
-                <option value="">— Выберите сохранённый граф —</option>
+                <option value="">{{ t('— Выберите сохранённый граф —') }}</option>
                 @for (wf of workflows(); track wf.workflow.id) {
                   <option [value]="wf.workflow.id">{{ wf.workflow.title }} (v{{ wf.revision }})</option>
                 }
@@ -135,7 +146,9 @@ import type {
             </label>
           }
           <div class="session-create-actions">
-            <button type="submit" class="button primary" [disabled]="busy()">Создать сессию</button>
+            <button type="submit" class="button primary" [disabled]="busy()">
+              {{ t('Создать сессию') }}
+            </button>
           </div>
         </form>
       }
@@ -154,23 +167,23 @@ import type {
 
           <div class="session-settings-grid">
             <label>
-              <span>Режим вызова</span>
+              <span>{{ t('Режим вызова') }}</span>
               <select
-                aria-label="Режим инструментов сессии"
+                [attr.aria-label]="t('Режим инструментов сессии')"
                 [value]="session.toolExecutionMode ?? 'direct'"
                 [disabled]="busy()"
                 (change)="updateSession.emit({ toolExecutionMode: executionModeValue($event) })"
               >
-                <option value="direct">Прямой вызов</option>
+                <option value="direct">{{ t('Прямой вызов') }}</option>
                 <option value="codemode">Code Mode (QuickJS)</option>
-                <option value="tool_search">Поиск (tool_search)</option>
+                <option value="tool_search">{{ t('Поиск (tool_search)') }}</option>
               </select>
             </label>
             <label>
-              <span>Макс. раундов</span>
+              <span>{{ t('Макс. раундов') }}</span>
               <input
                 type="number"
-                aria-label="Лимит раундов сессии"
+                [attr.aria-label]="t('Лимит раундов сессии')"
                 min="0"
                 max="50"
                 [value]="session.maxTurns ?? 0"
@@ -181,29 +194,29 @@ import type {
           </div>
           <div class="session-settings-grid">
             <label>
-              <span>Инструменты</span>
+              <span>{{ t('Инструменты') }}</span>
               <select
-                aria-label="Политика инструментов"
+                [attr.aria-label]="t('Политика инструментов')"
                 [value]="session.toolPolicy"
                 [disabled]="busy()"
                 (change)="updateSession.emit({ toolPolicy: policyValue($event) })"
               >
-                <option value="confirm">Подтверждать (confirm)</option>
-                <option value="auto">Авто (auto)</option>
+                <option value="confirm">{{ t('Подтверждать (confirm)') }}</option>
+                <option value="auto">{{ t('Авто (auto)') }}</option>
               </select>
             </label>
             <label>
-              <span>Сжатие</span>
+              <span>{{ t('Сжатие') }}</span>
               <select
-                aria-label="Стратегия сжатия"
+                [attr.aria-label]="t('Стратегия сжатия')"
                 [value]="session.compactionStrategy"
                 [disabled]="busy()"
                 (change)="onStrategyChange(session, $event)"
               >
-                <option value="default">Стандартная</option>
-                <option value="prune_tools">Свернуть инструменты</option>
-                <option value="structured_memory">Структурированная память</option>
-                <option value="workflow">Граф-компрессор</option>
+                <option value="default">{{ t('Стандартная') }}</option>
+                <option value="prune_tools">{{ t('Свернуть инструменты') }}</option>
+                <option value="structured_memory">{{ t('Структурированная память') }}</option>
+                <option value="workflow">{{ t('Граф-компрессор') }}</option>
               </select>
             </label>
           </div>
@@ -211,14 +224,14 @@ import type {
           @if (session.compactionStrategy === 'workflow') {
             <div class="session-settings-grid">
               <label style="grid-column: 1 / -1">
-                <span>Граф-компрессор</span>
+                <span>{{ t('Граф-компрессор') }}</span>
                 <select
-                  aria-label="Граф-компрессор"
+                  [attr.aria-label]="t('Граф-компрессор')"
                   [value]="session.compactionWorkflowId ?? ''"
                   [disabled]="busy()"
                   (change)="updateSession.emit({ compactionWorkflowId: textValue($event) })"
                 >
-                  <option value="">— Выберите сохранённый граф —</option>
+                  <option value="">{{ t('— Выберите сохранённый граф —') }}</option>
                   @for (wf of workflows(); track wf.workflow.id) {
                     <option [value]="wf.workflow.id">{{ wf.workflow.title }} (v{{ wf.revision }})</option>
                   }
@@ -230,10 +243,10 @@ import type {
           @if (snapshot()?.usage; as usage) {
             @if (usage.totalTokens > 0) {
               <div class="session-usage-line">
-                <span>Токены: {{ usage.totalTokens }}</span>
-                <span>Вход: {{ usage.input }} · Выход: {{ usage.output }}</span>
+                <span>{{ t('Токены:') }} {{ usage.totalTokens }}</span>
+                <span>{{ t('Вход:') }} {{ usage.input }} · {{ t('Выход:') }} {{ usage.output }}</span>
                 @if (usage.costTotal > 0) {
-                  <span>Стоимость: \${{ usage.costTotal.toFixed(4) }}</span>
+                  <span>{{ t('Стоимость:') }} \${{ usage.costTotal.toFixed(4) }}</span>
                 }
               </div>
             }
@@ -253,7 +266,7 @@ import type {
                 })
               "
             >
-              Сжать
+              {{ t('Сжать') }}
             </button>
             <button
               type="button"
@@ -261,7 +274,7 @@ import type {
               [disabled]="busy()"
               (click)="resetOpen.set(!resetOpen())"
             >
-              Сбросить
+              {{ t('Сбросить') }}
             </button>
             <button
               type="button"
@@ -269,30 +282,30 @@ import type {
               [disabled]="busy()"
               (click)="deleteSession.emit(session.id)"
             >
-              Удалить
+              {{ t('Удалить') }}
             </button>
           </div>
 
           @if (resetOpen()) {
             <div class="session-reset-box">
               <textarea
-                aria-label="Текст передачи (handoff)"
+                [attr.aria-label]="t('Текст передачи (handoff)')"
                 rows="3"
                 maxlength="40000"
-                placeholder="Опциональный контекст передачи (handoff) после сброса…"
+                [placeholder]="t('Опциональный контекст передачи (handoff) после сброса…')"
                 [value]="handoffText()"
                 (input)="handoffText.set(textValue($event))"
               ></textarea>
               <div class="session-reset-actions">
                 <button type="button" class="button primary" [disabled]="busy()" (click)="submitReset()">
-                  Сбросить контекст
+                  {{ t('Сбросить контекст') }}
                 </button>
               </div>
             </div>
           }
 
           <details class="tool-rules-box">
-            <summary>Правила инструментов ({{ (session.toolRules ?? []).length }})</summary>
+            <summary>{{ t('Правила инструментов') }} ({{ (session.toolRules ?? []).length }})</summary>
             <div class="tool-rule-list">
               @for (rule of session.toolRules ?? []; track rule.id) {
                 <div class="tool-rule-row">
@@ -303,7 +316,7 @@ import type {
                   }}</span>
                   <button
                     type="button"
-                    aria-label="Удалить правило"
+                    [attr.aria-label]="t('Удалить правило')"
                     [disabled]="busy()"
                     (click)="removeRule(session, rule.id)"
                   >
@@ -311,16 +324,18 @@ import type {
                   </button>
                 </div>
               } @empty {
-                <small class="tool-rules-empty">Нет точечных правил. Действует общая политика сессии.</small>
+                <small class="tool-rules-empty">{{
+                  t('Нет точечных правил. Действует общая политика сессии.')
+                }}</small>
               }
             </div>
             <form class="tool-rule-form" (submit)="$event.preventDefault(); addRule(session)">
               <select
-                aria-label="Инструмент правила"
+                [attr.aria-label]="t('Инструмент правила')"
                 [value]="ruleTool()"
                 (change)="ruleTool.set(textValue($event))"
               >
-                <option value="*">* (все)</option>
+                <option value="*">* ({{ t('все') }})</option>
                 <option value="read">read</option>
                 <option value="write">write</option>
                 <option value="edit">edit</option>
@@ -328,22 +343,24 @@ import type {
                 <option value="powershell">powershell</option>
               </select>
               <input
-                aria-label="Паттерн правила"
-                placeholder="src/** или git status"
+                [attr.aria-label]="t('Паттерн правила')"
+                [placeholder]="t('src/** или git status')"
                 maxlength="300"
                 [value]="rulePattern()"
                 (input)="rulePattern.set(textValue($event))"
               />
               <select
-                aria-label="Действие правила"
+                [attr.aria-label]="t('Действие правила')"
                 [value]="ruleEffect()"
                 (change)="ruleEffect.set(effectValue($event))"
               >
-                <option value="allow">Разрешить</option>
-                <option value="confirm">Подтверждать</option>
-                <option value="deny">Запретить</option>
+                <option value="allow">{{ t('Разрешить') }}</option>
+                <option value="confirm">{{ t('Подтверждать') }}</option>
+                <option value="deny">{{ t('Запретить') }}</option>
               </select>
-              <button type="submit" class="button secondary" [disabled]="busy()">+ Добавить правило</button>
+              <button type="submit" class="button secondary" [disabled]="busy()">
+                {{ t('+ Добавить правило') }}
+              </button>
             </form>
             <div class="tool-rule-presets">
               <button
@@ -352,7 +369,7 @@ import type {
                 [disabled]="busy()"
                 (click)="addPresetRule(session, 'bash', 'rm -rf', 'deny')"
               >
-                Запретить rm -rf
+                {{ t('Запретить') }} rm -rf
               </button>
               <button
                 type="button"
@@ -360,13 +377,13 @@ import type {
                 [disabled]="busy()"
                 (click)="addPresetRule(session, 'bash', 'git status', 'allow')"
               >
-                Авто git status
+                {{ t('Авто') }} git status
               </button>
             </div>
           </details>
 
           <details class="extensions-box">
-            <summary>Расширения проекта ({{ extensions().length }})</summary>
+            <summary>{{ t('Расширения проекта') }} ({{ extensions().length }})</summary>
             <div class="session-action-row" style="margin-top: 8px">
               <button
                 type="button"
@@ -374,7 +391,7 @@ import type {
                 [disabled]="busy() || !session.cwd"
                 (click)="loadExtensions.emit(session.cwd)"
               >
-                Загрузить из .weltsicht/extensions
+                {{ t('Загрузить из .weltsicht/extensions') }}
               </button>
               @if (extensions().length) {
                 <button
@@ -383,7 +400,7 @@ import type {
                   [disabled]="busy()"
                   (click)="clearExtensions.emit()"
                 >
-                  Выгрузить
+                  {{ t('Выгрузить') }}
                 </button>
               }
             </div>
@@ -395,20 +412,22 @@ import type {
                     ext.error || ext.tools.join(', ') || 'hooks: ' + ext.hookCount
                   }}</span>
                   <span class="tool-rule-effect" [attr.data-effect]="ext.loaded ? 'allow' : 'deny'">
-                    {{ ext.loaded ? ext.toolCount + ' инстр.' : 'ошибка' }}
+                    {{ ext.loaded ? ext.toolCount + ' ' + t('инстр.') : t('ошибка') }}
                   </span>
                 </div>
               } @empty {
-                <small class="tool-rules-empty">Локальные расширения рабочего каталога не загружены.</small>
+                <small class="tool-rules-empty">{{
+                  t('Локальные расширения рабочего каталога не загружены.')
+                }}</small>
               }
             </div>
           </details>
         </div>
 
         @if (session.pendingTool; as tool) {
-          <section class="tool-approval-card" aria-label="Подтверждение инструмента">
+          <section class="tool-approval-card" [attr.aria-label]="t('Подтверждение инструмента')">
             <div class="tool-approval-head">
-              <strong>Требуется подтверждение инструмента</strong>
+              <strong>{{ t('Требуется подтверждение инструмента') }}</strong>
               <code>{{ tool.toolName }}</code>
             </div>
             @if (tool.preview; as preview) {
@@ -417,7 +436,7 @@ import type {
                   <div class="diff-file-head">
                     <span>{{ preview.path }}</span>
                     @if (preview.isNewFile) {
-                      <span class="diff-new-badge">новый файл</span>
+                      <span class="diff-new-badge">{{ t('новый файл') }}</span>
                     }
                   </div>
                   @for (hunk of preview.hunks; track $index) {
@@ -442,11 +461,11 @@ import type {
               }
             }
             <details class="tool-raw-args" [attr.open]="!tool.preview ? '' : null">
-              <summary>Аргументы (JSON)</summary>
+              <summary>{{ t('Аргументы (JSON)') }}</summary>
               <label>
-                Аргументы инструмента (JSON)
+                {{ t('Аргументы инструмента (JSON)') }}
                 <textarea
-                  aria-label="Аргументы инструмента (JSON)"
+                  [attr.aria-label]="t('Аргументы инструмента (JSON)')"
                   rows="4"
                   [value]="argsDraft()"
                   (input)="argsDraft.set(textValue($event)); argsError.set('')"
@@ -463,7 +482,7 @@ import type {
                 [disabled]="busy()"
                 (click)="submitToolDecision(tool.id, 'allow')"
               >
-                Разрешить
+                {{ t('Разрешить') }}
               </button>
               <button
                 type="button"
@@ -471,7 +490,7 @@ import type {
                 [disabled]="busy()"
                 (click)="submitToolDecision(tool.id, 'allow_session')"
               >
-                Разрешить на сессию
+                {{ t('Разрешить на сессию') }}
               </button>
               <button
                 type="button"
@@ -479,23 +498,23 @@ import type {
                 [disabled]="busy()"
                 (click)="submitToolDecision(tool.id, 'deny')"
               >
-                Отклонить
+                {{ t('Отклонить') }}
               </button>
             </div>
           </section>
         }
 
         @if (snapshot()?.streamingText || snapshot()?.activeTools?.length) {
-          <section class="session-live-box" aria-label="Текущий вывод сессии">
-            <span class="eyebrow">ПОТОК СЕССИИ</span>
+          <section class="session-live-box" [attr.aria-label]="t('Текущий вывод сессии')">
+            <span class="eyebrow">{{ t('ПОТОК СЕССИИ') }}</span>
             @if (snapshot()?.turns) {
-              <small> · Раунд инструментов: #{{ snapshot()!.turns }}</small>
+              <small> · {{ t('Раунд инструментов:') }} #{{ snapshot()!.turns }}</small>
             }
             @if (snapshot()?.activeTools?.length) {
               <div class="session-active-tools">
-                @for (t of snapshot()!.activeTools; track t.id) {
-                  <span class="tool-chip" [attr.data-status]="t.status" [class.error]="t.isError">
-                    {{ t.name }} · {{ t.status }}
+                @for (tool of snapshot()!.activeTools; track tool.id) {
+                  <span class="tool-chip" [attr.data-status]="tool.status" [class.error]="tool.isError">
+                    {{ tool.name }} · {{ tool.status }}
                   </span>
                 }
               </div>
@@ -509,9 +528,9 @@ import type {
         <details
           class="tool-feed-box"
           [open]="(snapshot()?.activeTools?.length ?? 0) > 0"
-          aria-label="Лента вызовов инструментов"
+          [attr.aria-label]="t('Лента вызовов инструментов')"
         >
-          <summary>Лента инструментов ({{ toolFeed().length }})</summary>
+          <summary>{{ t('Лента инструментов') }} ({{ toolFeed().length }})</summary>
           <div class="tool-feed-list">
             @for (item of toolFeed(); track item.id) {
               <div class="tool-feed-item">
@@ -529,13 +548,15 @@ import type {
                 }
               </div>
             } @empty {
-              <small class="tool-rules-empty">Вызовы инструментов в этой сессии ещё не выполнялись.</small>
+              <small class="tool-rules-empty">{{
+                t('Вызовы инструментов в этой сессии ещё не выполнялись.')
+              }}</small>
             }
           </div>
         </details>
 
         @if (!snapshot()?.busy && snapshot()?.runFailure; as failure) {
-          <section class="run-error" role="alert" aria-label="Сбой выполнения сессии">
+          <section class="run-error" role="alert" [attr.aria-label]="t('Сбой выполнения сессии')">
             <strong>{{ runFailureLabel(failure.reason) }}</strong>
             @if (failure.detail) {
               <div>{{ failure.detail }}</div>
@@ -543,7 +564,7 @@ import type {
             @if (failure.recoverable) {
               <div style="margin-top: 8px">
                 <button type="button" class="button primary" [disabled]="busy()" (click)="continueRun.emit()">
-                  Продолжить генерацию
+                  {{ t('Продолжить генерацию') }}
                 </button>
               </div>
             }
@@ -552,10 +573,10 @@ import type {
 
         <form class="session-steer-form" (submit)="$event.preventDefault(); sendSteer('steer')">
           <textarea
-            aria-label="Сообщение в сессию"
+            [attr.aria-label]="t('Сообщение в сессию')"
             rows="2"
             maxlength="20000"
-            placeholder="Живое сообщение в активную сессию (Steer / Follow-up)…"
+            [placeholder]="t('Живое сообщение в активную сессию (Steer / Follow-up)…')"
             [value]="steerDraft()"
             (input)="steerDraft.set(textValue($event))"
           ></textarea>
@@ -566,7 +587,7 @@ import type {
               [disabled]="busy() || !steerDraft().trim()"
               (click)="sendSteer('steer')"
             >
-              Отправить (Steer)
+              {{ t('Отправить (Steer)') }}
             </button>
             <button
               type="button"
@@ -574,23 +595,23 @@ import type {
               [disabled]="busy() || !steerDraft().trim()"
               (click)="sendSteer('followUp')"
             >
-              В очередь (Follow-up)
+              {{ t('В очередь (Follow-up)') }}
             </button>
             @if (snapshot()?.busy || session.pendingTool) {
               <button type="button" class="button stop-run" [disabled]="busy()" (click)="abort.emit()">
-                Прервать
+                {{ t('Прервать') }}
               </button>
             }
           </div>
         </form>
 
         @if (session.runIds.length) {
-          <section class="session-runs-box" aria-label="Связанные запуски графа">
-            <span class="eyebrow">ХОДЫ ГРАФА В СЕССИИ ({{ session.runIds.length }})</span>
+          <section class="session-runs-box" [attr.aria-label]="t('Связанные запуски графа')">
+            <span class="eyebrow">{{ t('ХОДЫ ГРАФА В СЕССИИ') }} ({{ session.runIds.length }})</span>
             <div class="session-run-chips">
               @for (rid of session.runIds; track rid) {
                 <button type="button" class="show-skipped" (click)="openRun.emit(rid)">
-                  Открыть ход {{ rid.slice(0, 8) }}
+                  {{ t('Открыть ход') }} {{ rid.slice(0, 8) }}
                 </button>
               }
             </div>
@@ -598,14 +619,20 @@ import type {
         }
       } @else if (!createOpen()) {
         <p class="run-placeholder">
-          Выберите существующую сессию или создайте новую, чтобы граф выполнялся поверх долгой памяти и
-          инструментов.
+          {{
+            t(
+              'Выберите существующую сессию или создайте новую, чтобы граф выполнялся поверх долгой памяти и инструментов.'
+            )
+          }}
         </p>
       }
     </div>
   `,
 })
 export class SessionPanelComponent {
+  readonly i18n = inject(I18nService);
+  readonly t = (text: string) => this.i18n.t(text);
+
   readonly sessions = input.required<SessionState[]>();
   readonly activeSession = input<SessionState | null>(null);
   readonly snapshot = input<SessionEventSnapshot | null>(null);
@@ -760,13 +787,13 @@ export class SessionPanelComponent {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        this.argsError.set('Аргументы инструмента должны быть JSON-объектом.');
+        this.argsError.set(this.t('Аргументы инструмента должны быть JSON-объектом.'));
         return;
       }
       this.argsError.set('');
       this.decideTool.emit({ approvalId, decision, args: parsed as Record<string, SessionJson> });
     } catch {
-      this.argsError.set('Некорректный JSON в аргументах инструмента.');
+      this.argsError.set(this.t('Некорректный JSON в аргументах инструмента.'));
     }
   }
 
@@ -779,10 +806,10 @@ export class SessionPanelComponent {
 
   liveLabel(session: SessionState): string {
     const state = this.liveState(session);
-    if (state === 'waiting_tool') return 'Ждёт инструмент';
-    if (state === 'compacting') return 'Сжатие';
-    if (state === 'running') return 'Активна';
-    return 'Ожидает';
+    if (state === 'waiting_tool') return this.t('Ждёт инструмент');
+    if (state === 'compacting') return this.t('Сжатие');
+    if (state === 'running') return this.t('Активна');
+    return this.t('Ожидает');
   }
 
   textValue(event: Event): string {
@@ -806,12 +833,12 @@ export class SessionPanelComponent {
   }
 
   runFailureLabel(reason: string): string {
-    if (reason === 'turn_limit') return 'Достигнут лимит раундов инструментов (maxTurns)';
-    if (reason === 'interrupted') return 'Генерация была прервана';
-    if (reason === 'model_error') return 'Ошибка запроса к модели';
-    if (reason === 'restart_limit') return 'Превышен лимит перезапусков шага';
-    if (reason === 'no_model') return 'Модель не настроена или недоступна';
-    return `Генерация остановлена (${reason})`;
+    if (reason === 'turn_limit') return this.t('Достигнут лимит раундов инструментов (maxTurns)');
+    if (reason === 'interrupted') return this.t('Генерация была прервана');
+    if (reason === 'model_error') return this.t('Ошибка запроса к модели');
+    if (reason === 'restart_limit') return this.t('Превышен лимит перезапусков шага');
+    if (reason === 'no_model') return this.t('Модель не настроена или недоступна');
+    return `${this.t('Генерация остановлена')} (${reason})`;
   }
 
   strategyValue(event: Event): CompactionStrategy {
@@ -827,9 +854,9 @@ export class SessionPanelComponent {
   }
 
   effectLabel(effect: ToolRuleEffect): string {
-    if (effect === 'allow') return 'Разрешить';
-    if (effect === 'confirm') return 'Подтверждать';
-    return 'Запретить';
+    if (effect === 'allow') return this.t('Разрешить');
+    if (effect === 'confirm') return this.t('Подтверждать');
+    return this.t('Запретить');
   }
 
   addRule(session: SessionState): void {
@@ -924,10 +951,10 @@ export class SessionPanelComponent {
   });
 
   toolStatusLabel(status: 'pending' | 'running' | 'sleeping' | 'waiting' | 'done' | 'error'): string {
-    if (status === 'running') return 'выполняется';
-    if (status === 'pending' || status === 'sleeping' || status === 'waiting') return 'ожидает';
-    if (status === 'error') return 'ошибка';
-    return 'готово';
+    if (status === 'running') return this.t('выполняется');
+    if (status === 'pending' || status === 'sleeping' || status === 'waiting') return this.t('ожидает');
+    if (status === 'error') return this.t('ошибка');
+    return this.t('готово');
   }
 
   formatDiffLines(prefix: '-' | '+', text: string): string {
