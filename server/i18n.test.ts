@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { once } from 'node:events';
+import { mkdir, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
 import { EN_EXACT, EN_PATTERNS } from '../shared/i18n-en.js';
 import { templateDiagram } from '../shared/templates.js';
 import {
@@ -8,6 +14,8 @@ import {
   isEnCatalogLoaded,
   localizeColors,
   localizeNodeDefinition,
+  makeLink,
+  makeMemoryLink,
   makeNode,
   NODE_DEFINITIONS,
   parseLocale,
@@ -16,9 +24,41 @@ import {
   tr,
   validateWorkflow,
   type TemplateKind,
+  type ToolCatalogItem,
 } from '../shared/workflow.js';
+import { runCli } from './cli.js';
+import { createApi } from './http.js';
+import { runWithLocale } from './locale.js';
+import { openRuntime } from './runtime.js';
+import {
+  buildCompactionSummary,
+  evaluateGenerationGuard,
+  formatCompressorInput,
+  YIELD_REPAIR_PREFIX,
+  YIELD_REPAIR_PREFIX_EN,
+} from './sessions.js';
 
 const CYRILLIC_RE = /[\u0400-\u04FF]/;
+
+async function tempDbPath(t: TestContext) {
+  await mkdir('.weltsicht/tests', { recursive: true });
+  const path = resolve(`.weltsicht/tests/${crypto.randomUUID()}.sqlite`);
+  t.after(async () => {
+    for (const suffix of [
+      '',
+      '-wal',
+      '-shm',
+      '.auth',
+      '.knowledge',
+      '.mcp.json',
+      '.memory-connections.json',
+      '.wiki',
+    ]) {
+      await rm(path + suffix, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+  return path;
+}
 
 registerEnCatalog(EN_EXACT, EN_PATTERNS);
 
@@ -149,4 +189,209 @@ test('i18n: validation issues, readiness report, and error patterns translate cl
   assert.equal(tr('Неизвестный тип узла.'), 'Unknown node type.');
   setActiveLocale('ru');
   assert.equal(tr('Неизвестный тип узла.'), 'Неизвестный тип узла.');
+});
+
+test(
+  'i18n HTTP: X-Weltsicht-Locale translates tool catalog, errors, and preflight without breaking RU default',
+  { timeout: 15000 },
+  async (t) => {
+    const runtime = await openRuntime(await tempDbPath(t));
+    const server = createApi(runtime);
+    await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    const port = (server.address() as { port: number }).port;
+    t.after(async () => {
+      server.close();
+      await once(server, 'close').catch(() => undefined);
+      await runtime.close();
+    });
+
+    const base = `http://127.0.0.1:${port}`;
+
+    const toolsEnRes = await fetch(`${base}/api/tools`, {
+      headers: { 'x-weltsicht-locale': 'en' },
+    });
+    assert.equal(toolsEnRes.status, 200);
+    const toolsEn = (await toolsEnRes.json()) as ToolCatalogItem[];
+    assert.ok(toolsEn.length > 0);
+    for (const tool of toolsEn) {
+      assert.ok(
+        !CYRILLIC_RE.test(tool.description),
+        `Tool ${tool.name} desc has Cyrillic: ${tool.description}`,
+      );
+    }
+
+    const toolsRuRes = await fetch(`${base}/api/tools`);
+    const toolsRu = (await toolsRuRes.json()) as ToolCatalogItem[];
+    assert.ok(toolsRu.some((item) => CYRILLIC_RE.test(item.description)));
+
+    const err404En = await fetch(`${base}/api/workflows/does-not-exist/preflight`, {
+      headers: { 'x-weltsicht-locale': 'en' },
+    });
+    assert.equal(err404En.status, 404);
+    const body404En = (await err404En.json()) as { error: string };
+    assert.equal(body404En.error, 'Workflow not found.');
+
+    const draftBadEn = await fetch(`${base}/api/workflows/draft`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-weltsicht-locale': 'en' },
+      body: JSON.stringify({ prompt: '   ' }),
+    });
+    assert.equal(draftBadEn.status, 400);
+    const draftBadBody = (await draftBadEn.json()) as { error: string };
+    assert.ok(!CYRILLIC_RE.test(draftBadBody.error), `Draft error has Cyrillic: ${draftBadBody.error}`);
+
+    const wf = templateDiagram('starter', 'en');
+    await fetch(`${base}/api/workflows/${wf.id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-weltsicht-locale': 'en' },
+      body: JSON.stringify({ workflow: wf, expectedRevision: 0 }),
+    });
+    const missingPreflight = await fetch(`${base}/api/workflows/unknown-wf-id/preflight`, {
+      headers: { 'x-weltsicht-locale': 'en' },
+    });
+    assert.equal(missingPreflight.status, 404);
+    const preflightErr = (await missingPreflight.json()) as { error: string };
+    assert.ok(!CYRILLIC_RE.test(preflightErr.error));
+  },
+);
+
+test(
+  'i18n runtime: durable AI node receives English instructions, context wrapper, JSON contract, and Memory headers',
+  { timeout: 15000 },
+  async (t) => {
+    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
+    const transcripts: string[] = [];
+    faux.setResponses([
+      (transcript) => {
+        transcripts.push(JSON.stringify(transcript));
+        return fauxAssistantMessage('{"answer":"verified"}');
+      },
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const runtime = await openRuntime(await tempDbPath(t), models);
+    try {
+      const graph = templateDiagram('starter', 'en');
+      const inputNode = graph.nodes[0];
+      const ctxNode = graph.nodes[1];
+      const outNode = graph.nodes[2];
+      const agent = makeNode('agent', 600, 240, 'Analyst', 'en');
+      agent.config.instructions = 'Analyze carefully and answer in JSON.';
+      agent.config.prompt = 'Question: {{input}}';
+      agent.config.responseFormat = 'json';
+      agent.config.outputSchema =
+        '{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}';
+      const canon = makeNode('memory_canon', 300, 80, 'Canon', 'en');
+      const state = makeNode('memory_state', 520, 80, 'State', 'en');
+      graph.nodes = [inputNode, ctxNode, agent, canon, state, outNode];
+      graph.links = [
+        makeLink(inputNode.id, ctxNode.id, 'default', 'input', 'en'),
+        makeLink(ctxNode.id, agent.id, 'default', 'input', 'en'),
+        makeLink(agent.id, outNode.id, 'default', 'input', 'en'),
+        makeMemoryLink(canon.id, agent.id, 'memory_canon', ['onCycleBoot']),
+        makeMemoryLink(state.id, agent.id, 'memory_state', ['onBeforeStep', 'onAfterStep']),
+      ];
+      assert.deepEqual(validateWorkflow(graph, 'en'), []);
+
+      const finalRun = await runWithLocale('en', async () => {
+        await runtime.save(graph, 0);
+        const started = await runtime.start(graph.id, 1, 'Check localization', crypto.randomUUID());
+        const ref = await runtime.getRunRef(started.id);
+        await runtime.harness.waitForTask(ref.taskId, BACKGROUND_CONTEXT);
+        return runtime.run(started.id);
+      });
+
+      assert.equal(finalRun.status, 'completed');
+      assert.equal(transcripts.length, 1);
+      assert.ok(!CYRILLIC_RE.test(transcripts[0]), `Transcript leaked Cyrillic: ${transcripts[0]}`);
+      assert.match(transcripts[0], /# Memory Initialization \(onCycleBoot\)/);
+      assert.match(transcripts[0], /Task context:/);
+      assert.match(transcripts[0], /STRICTLY as valid JSON/);
+      assert.equal(getActiveLocale(), 'ru');
+    } finally {
+      await runtime.close();
+    }
+  },
+);
+
+test('i18n sessions: structured compaction and onYield self-repair localize cleanly in EN', () => {
+  const summary = buildCompactionSummary(
+    'structured_memory',
+    [
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'Ship bilingual UI' }],
+        timestamp: 1,
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'c1',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'boom' }],
+        isError: true,
+        timestamp: 2,
+      },
+    ],
+    'Keep error details',
+    'en',
+  );
+  assert.ok(!CYRILLIC_RE.test(summary), `Compaction summary has Cyrillic: ${summary}`);
+  assert.match(summary, /## Goals & Constraints/);
+  assert.match(summary, /## Key Outcomes/);
+  assert.match(summary, /## Additional Instructions/);
+
+  const focusedInput = formatCompressorInput([], 'focus', 'en');
+  assert.ok(!CYRILLIC_RE.test(focusedInput));
+  assert.match(focusedInput, /\[Compaction Focus\]: focus/);
+
+  const emptySlice = formatCompressorInput([], undefined, 'en');
+  assert.ok(!CYRILLIC_RE.test(emptySlice));
+  assert.match(emptySlice, /\[Empty history slice\]/);
+
+  const guardMsg = evaluateGenerationGuard(
+    'not json',
+    {
+      active: true,
+      responseFormat: 'json',
+      outputSchema: '',
+      yieldCheckOperator: 'contains',
+      yieldCheckValue: '',
+      maxRepairs: 1,
+      locale: 'en',
+    },
+    'en',
+  );
+  assert.ok(guardMsg);
+  assert.ok(!CYRILLIC_RE.test(guardMsg), `Guard prompt has Cyrillic: ${guardMsg}`);
+  assert.equal(YIELD_REPAIR_PREFIX, '[Проверка ответа Weltsicht]');
+  assert.equal(YIELD_REPAIR_PREFIX_EN, '[Weltsicht Output Check]');
+});
+
+test('i18n CLI: --help --lang en and validate --lang en emit English without mutating default locale', async () => {
+  let helpOut = '';
+  const helpCode = await runCli(['--help', '--lang', 'en'], {
+    stdout: (chunk) => {
+      helpOut += chunk;
+    },
+    stderr: (chunk) => {
+      helpOut += chunk;
+    },
+  });
+  assert.equal(helpCode, 0);
+  assert.match(helpOut, /Usage:/);
+  assert.ok(!CYRILLIC_RE.test(helpOut), `CLI help leaked Cyrillic: ${helpOut}`);
+
+  let valOut = '';
+  const valCode = await runCli(['validate', 'template:research', '--lang', 'en'], {
+    stdout: (chunk) => {
+      valOut += chunk;
+    },
+    stderr: (chunk) => {
+      valOut += chunk;
+    },
+  });
+  assert.equal(valCode, 0);
+  assert.match(valOut, /OK: Research → Critique → Synthesis \(5 nodes\)/);
+  assert.ok(!CYRILLIC_RE.test(valOut), `CLI validate leaked Cyrillic: ${valOut}`);
+  assert.equal(getActiveLocale(), 'ru');
 });

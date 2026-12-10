@@ -74,11 +74,13 @@ import {
 } from '../shared/workflow.js';
 import type {
   ConditionOperator,
+  Locale,
   NodeConfig,
   StepUsage,
   ToolExecutionModeChoice,
 } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { currentLocale, runWithLocale, tr } from './locale.js';
 import { type MemoryBinding, MemoryBindingsDoc } from './memory-engine.js';
 
 const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
@@ -92,6 +94,7 @@ export type SessionCtxState = {
   toolRules: ToolPolicyRule[];
   compactionStrategy: CompactionStrategy;
   compactionWorkflowId: string;
+  locale?: Locale;
 };
 
 export type GenerationGuardState = {
@@ -101,6 +104,7 @@ export type GenerationGuardState = {
   yieldCheckOperator: ConditionOperator;
   yieldCheckValue: string;
   maxRepairs: number;
+  locale?: Locale;
 };
 
 export type AgentCompactionDocState = {
@@ -111,6 +115,7 @@ export type AgentCompactionDocState = {
   flushToMemory: 'on' | 'off';
   provider: string;
   modelId: string;
+  locale?: Locale;
 };
 
 export const AgentCompactionDoc = defineDoc<AgentCompactionDocState>({
@@ -149,6 +154,7 @@ export const SubworkflowCtxDoc = defineDoc<SubworkflowContextState>({
 });
 
 export const YIELD_REPAIR_PREFIX = '[Проверка ответа Weltsicht]';
+export const YIELD_REPAIR_PREFIX_EN = '[Weltsicht Output Check]';
 
 export const GenerationGuardDoc = defineDoc<GenerationGuardState>({
   kind: 'weltsicht.generation-guard',
@@ -167,22 +173,32 @@ export const GenerationGuardDoc = defineDoc<GenerationGuardState>({
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16,
 });
 
-export function evaluateGenerationGuard(text: string, guard: GenerationGuardState): string | null {
+export function evaluateGenerationGuard(
+  text: string,
+  guard: GenerationGuardState,
+  locale: Locale = guard.locale ?? currentLocale(),
+): string | null {
   if (!text.trim()) {
-    return 'Модель завершила шаг без текстового ответа.';
+    return tr('Модель завершила шаг без текстового ответа.', locale);
   }
   const schemaText = guard.outputSchema?.trim() ?? '';
   if (guard.responseFormat === 'json' || Boolean(schemaText)) {
-    const check = validateJsonOutput(text, schemaText);
+    const check = validateJsonOutput(text, schemaText, locale);
     if (!check.ok) {
-      return `Ответ нарушает требуемый JSON-формат (${check.error}). Верни ТОЛЬКО исправленный валидный JSON без комментариев.`;
+      return tr(
+        `Ответ нарушает требуемый JSON-формат (${check.error}). Верни ТОЛЬКО исправленный валидный JSON без комментариев.`,
+        locale,
+      );
     }
   }
   const yieldValue = guard.yieldCheckValue?.trim() ?? '';
   if (yieldValue) {
     const ok = evaluateCondition(guard.yieldCheckOperator ?? 'contains', text, yieldValue);
     if (!ok) {
-      return `Ответ не прошёл проверку условия (${guard.yieldCheckOperator}: ${yieldValue}). Исправь ответ с учётом этого требования.`;
+      return tr(
+        `Ответ не прошёл проверку условия (${guard.yieldCheckOperator}: ${yieldValue}). Исправь ответ с учётом этого требования.`,
+        locale,
+      );
     }
   }
   return null;
@@ -196,7 +212,7 @@ export const SessionDoc = defineDocFamily<SessionState, string>({
   initial: (id) => ({
     id,
     conversationId: 0,
-    title: 'Новая сессия',
+    title: tr('Новая сессия'),
     workflowId: '',
     cwd: '',
     provider: 'openai',
@@ -323,17 +339,18 @@ export function buildCompactionSummary(
   strategy: CompactionStrategy,
   messages: readonly Message[],
   instructions?: string,
+  locale: Locale = currentLocale(),
 ): string {
   const files = collectFilesFromMessages(messages);
   const filesBlock = [
-    files.read.length ? `Прочитаны: ${files.read.join(', ')}` : '',
-    files.modified.length ? `Изменены: ${files.modified.join(', ')}` : '',
+    files.read.length ? `${tr('Прочитаны', locale)}: ${files.read.join(', ')}` : '',
+    files.modified.length ? `${tr('Изменены', locale)}: ${files.modified.join(', ')}` : '',
   ]
     .filter(Boolean)
     .join('\n');
 
   if (strategy === 'prune_tools') {
-    const lines: string[] = ['[Сжатие: prune_tools]'];
+    const lines: string[] = [tr('[Сжатие: prune_tools]', locale)];
     for (const msg of messages) {
       if (msg.role === 'system') continue;
       const text = messageText(msg).trim();
@@ -349,7 +366,7 @@ export function buildCompactionSummary(
       }
     }
     if (filesBlock) lines.push(filesBlock);
-    if (instructions?.trim()) lines.push(`Указания: ${instructions.trim()}`);
+    if (instructions?.trim()) lines.push(`${tr('Указания', locale)}: ${instructions.trim()}`);
     return lines.join('\n');
   }
 
@@ -369,29 +386,29 @@ export function buildCompactionSummary(
         if (text) results.push(`- ${text.slice(0, 600)}`);
       } else if (msg.role === 'toolResult' && msg.isError) {
         const err = messageText(msg).trim();
-        if (err) results.push(`- Ошибка ${msg.toolName}: ${err.slice(0, 300)}`);
+        if (err) results.push(`- ${tr('Ошибка', locale)} ${msg.toolName}: ${err.slice(0, 300)}`);
       }
     }
     const sections = [
-      '## Цели и ограничения',
-      goals.slice(-6).join('\n') || '- Нет явных пользовательских целей.',
-      '## Прочитанные и изменённые файлы',
-      filesBlock || '- Файлы не затрагивались.',
-      '## Ключевые результаты',
-      results.slice(-8).join('\n') || '- Промежуточных итогов нет.',
+      tr('## Цели и ограничения', locale),
+      goals.slice(-6).join('\n') || tr('- Нет явных пользовательских целей.', locale),
+      tr('## Прочитанные и изменённые файлы', locale),
+      filesBlock || tr('- Файлы не затрагивались.', locale),
+      tr('## Ключевые результаты', locale),
+      results.slice(-8).join('\n') || tr('- Промежуточных итогов нет.', locale),
     ];
-    if (instructions?.trim()) sections.push('## Дополнительные указания', instructions.trim());
+    if (instructions?.trim()) sections.push(tr('## Дополнительные указания', locale), instructions.trim());
     return sections.join('\n\n');
   }
 
-  const lines: string[] = ['[Сводка сессии]'];
+  const lines: string[] = [tr('[Сводка сессии]', locale)];
   for (const msg of messages) {
     if (msg.role === 'system') continue;
     const text = messageText(msg).trim();
     if (text) lines.push(`${msg.role}: ${text.slice(0, 500)}`);
   }
   if (filesBlock) lines.push(filesBlock);
-  if (instructions?.trim()) lines.push(`Указания: ${instructions.trim()}`);
+  if (instructions?.trim()) lines.push(`${tr('Указания', locale)}: ${instructions.trim()}`);
   return lines.join('\n');
 }
 
@@ -402,9 +419,13 @@ export type CompactionWorkflowRunner = (
   context: Context,
 ) => Promise<string>;
 
-export function formatCompressorInput(messages: readonly Message[], instructions?: string): string {
+export function formatCompressorInput(
+  messages: readonly Message[],
+  instructions?: string,
+  locale: Locale = currentLocale(),
+): string {
   const parts: string[] = [];
-  if (instructions?.trim()) parts.push(`[Фокус сжатия]: ${instructions.trim()}`);
+  if (instructions?.trim()) parts.push(`${tr('[Фокус сжатия]', locale)}: ${instructions.trim()}`);
   for (const msg of messages) {
     if (msg.role === 'system') continue;
     const text = messageText(msg).trim();
@@ -416,7 +437,7 @@ export function formatCompressorInput(messages: readonly Message[], instructions
       parts.push(`[Tool result (${msg.toolName})]: ${clipped}`);
     }
   }
-  const combined = parts.join('\n\n') || '[Пустой срез истории]';
+  const combined = parts.join('\n\n') || tr('[Пустой срез истории]', locale);
   return combined.length > 19000 ? combined.slice(0, 19000) : combined;
 }
 
@@ -512,101 +533,107 @@ export function createHarnessHooksExtension(
         beforeTool: async (call, api, context) => {
           if (!CODING_TOOLS.has(call.name)) return undefined;
           const ctxDoc = await api.snapshot(SessionCtxDoc, api.conversationId, context);
-          if (!ctxDoc?.cwd) return { block: 'Рабочий каталог (cwd) сессии не задан.' };
-
-          let resolvedPath: string | undefined;
-          let target = '';
-          if (PATH_TOOLS.has(call.name)) {
-            const rawPath = call.arguments['path'];
-            const checked = typeof rawPath === 'string' ? await assertInsideCwd(ctxDoc.cwd, rawPath) : null;
-            if (!checked) {
-              return { block: `Путь выходит за пределы рабочего каталога сессии (${ctxDoc.cwd}).` };
-            }
-            resolvedPath = checked;
-            const root = await realpath(resolve(ctxDoc.cwd)).catch(() => resolve(ctxDoc.cwd));
-            target = relative(root, resolvedPath).replace(/\\/g, '/');
-          } else if (call.name === 'bash' || call.name === 'powershell') {
-            target = typeof call.arguments['command'] === 'string' ? call.arguments['command'] : '';
-          }
-
-          const signalKey = `approval:${call.id}`;
-          const settled = await api.readSignal(ToolApprovalSignal, signalKey, context);
-          if (settled?.kind === 'value') {
-            const payload = settled.value;
-            if (payload.decision === 'deny') {
-              return { block: payload.reason?.trim() || 'Вызов инструмента отклонён пользователем.' };
-            }
-            if (payload.args) {
-              if (PATH_TOOLS.has(call.name)) {
-                const editedPath = payload.args['path'];
-                if (typeof editedPath !== 'string' || !(await assertInsideCwd(ctxDoc.cwd, editedPath))) {
-                  return { block: `Изменённый путь выходит за пределы рабочего каталога (${ctxDoc.cwd}).` };
-                }
-              }
-              return { arguments: payload.args as JsonObject };
-            }
-            return undefined;
-          }
-
-          const sessionDoc = ctxDoc.sessionId
+          const sessionDoc = ctxDoc?.sessionId
             ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
             : undefined;
-          const ownSession = sessionDoc && sessionDoc.conversationId === Number(api.conversationId);
-          const policy: ToolPolicy = ownSession ? sessionDoc.toolPolicy : ctxDoc.toolPolicy;
-          const rules: ToolPolicyRule[] = ownSession
-            ? (sessionDoc.toolRules ?? [])
-            : (ctxDoc.toolRules ?? []);
+          return runWithLocale(sessionDoc?.locale ?? ctxDoc?.locale, async () => {
+            if (!ctxDoc?.cwd) return { block: tr('Рабочий каталог (cwd) сессии не задан.') };
 
-          const evaluation = evaluateToolPolicy({
-            toolName: call.name,
-            target,
-            defaultPolicy: policy,
-            rules,
+            let resolvedPath: string | undefined;
+            let target = '';
+            if (PATH_TOOLS.has(call.name)) {
+              const rawPath = call.arguments['path'];
+              const checked = typeof rawPath === 'string' ? await assertInsideCwd(ctxDoc.cwd, rawPath) : null;
+              if (!checked) {
+                return { block: tr(`Путь выходит за пределы рабочего каталога сессии (${ctxDoc.cwd}).`) };
+              }
+              resolvedPath = checked;
+              const root = await realpath(resolve(ctxDoc.cwd)).catch(() => resolve(ctxDoc.cwd));
+              target = relative(root, resolvedPath).replace(/\\/g, '/');
+            } else if (call.name === 'bash' || call.name === 'powershell') {
+              target = typeof call.arguments['command'] === 'string' ? call.arguments['command'] : '';
+            }
+
+            const signalKey = `approval:${call.id}`;
+            const settled = await api.readSignal(ToolApprovalSignal, signalKey, context);
+            if (settled?.kind === 'value') {
+              const payload = settled.value;
+              if (payload.decision === 'deny') {
+                return { block: payload.reason?.trim() || tr('Вызов инструмента отклонён пользователем.') };
+              }
+              if (payload.args) {
+                if (PATH_TOOLS.has(call.name)) {
+                  const editedPath = payload.args['path'];
+                  if (typeof editedPath !== 'string' || !(await assertInsideCwd(ctxDoc.cwd, editedPath))) {
+                    return {
+                      block: tr(`Изменённый путь выходит за пределы рабочего каталога (${ctxDoc.cwd}).`),
+                    };
+                  }
+                }
+                return { arguments: payload.args as JsonObject };
+              }
+              return undefined;
+            }
+
+            const ownSession = sessionDoc && sessionDoc.conversationId === Number(api.conversationId);
+            const policy: ToolPolicy = ownSession ? sessionDoc.toolPolicy : ctxDoc.toolPolicy;
+            const rules: ToolPolicyRule[] = ownSession
+              ? (sessionDoc.toolRules ?? [])
+              : (ctxDoc.toolRules ?? []);
+
+            const evaluation = evaluateToolPolicy({
+              toolName: call.name,
+              target,
+              defaultPolicy: policy,
+              rules,
+            });
+            if (evaluation.effect === 'deny') {
+              const patternNote = evaluation.matchedRule?.pattern
+                ? ` (${evaluation.matchedRule.pattern})`
+                : '';
+              return { block: tr(`Вызов ${call.name} запрещён правилом политики${patternNote}.`) };
+            }
+            if (evaluation.effect === 'allow') return undefined;
+
+            const harness = harnessRef.current;
+            if (!harness || !ctxDoc.sessionId || !ownSession) {
+              return { block: tr('Ожидает подтверждения пользователя (активная сессия недоступна).') };
+            }
+
+            const preview = await buildToolApprovalPreview(
+              call.name,
+              call.arguments,
+              ctxDoc.cwd,
+              resolvedPath,
+              target,
+            );
+            const existingPending =
+              sessionDoc.pendingTool?.callId === call.id &&
+              sessionDoc.pendingTool?.taskId === Number(api.taskId)
+                ? sessionDoc.pendingTool
+                : undefined;
+            const approvalId = existingPending?.id ?? crypto.randomUUID();
+            const pending: PendingToolApproval = {
+              id: approvalId,
+              callId: call.id,
+              taskId: Number(api.taskId),
+              toolName: call.name,
+              args: JSON.parse(JSON.stringify(call.arguments)) as Record<string, SessionJson>,
+              ...(preview ? { preview } : {}),
+              createdAt: existingPending?.createdAt ?? api.now(),
+            };
+            await harness.commit(async (tx) => {
+              const doc = await tx.doc(SessionDoc, ctxDoc.sessionId, ctxDoc.sessionId);
+              doc.pendingTool = pending;
+              doc.updatedAt = Date.now();
+            }, context);
+
+            return {
+              sleep: {
+                signals: [ToolApprovalSignal.key(signalKey)],
+              },
+            };
           });
-          if (evaluation.effect === 'deny') {
-            const patternNote = evaluation.matchedRule?.pattern ? ` (${evaluation.matchedRule.pattern})` : '';
-            return { block: `Вызов ${call.name} запрещён правилом политики${patternNote}.` };
-          }
-          if (evaluation.effect === 'allow') return undefined;
-
-          const harness = harnessRef.current;
-          if (!harness || !ctxDoc.sessionId || !ownSession) {
-            return { block: 'Ожидает подтверждения пользователя (активная сессия недоступна).' };
-          }
-
-          const preview = await buildToolApprovalPreview(
-            call.name,
-            call.arguments,
-            ctxDoc.cwd,
-            resolvedPath,
-            target,
-          );
-          const existingPending =
-            sessionDoc.pendingTool?.callId === call.id &&
-            sessionDoc.pendingTool?.taskId === Number(api.taskId)
-              ? sessionDoc.pendingTool
-              : undefined;
-          const approvalId = existingPending?.id ?? crypto.randomUUID();
-          const pending: PendingToolApproval = {
-            id: approvalId,
-            callId: call.id,
-            taskId: Number(api.taskId),
-            toolName: call.name,
-            args: JSON.parse(JSON.stringify(call.arguments)) as Record<string, SessionJson>,
-            ...(preview ? { preview } : {}),
-            createdAt: existingPending?.createdAt ?? api.now(),
-          };
-          await harness.commit(async (tx) => {
-            const doc = await tx.doc(SessionDoc, ctxDoc.sessionId, ctxDoc.sessionId);
-            doc.pendingTool = pending;
-            doc.updatedAt = Date.now();
-          }, context);
-
-          return {
-            sleep: {
-              signals: [ToolApprovalSignal.key(signalKey)],
-            },
-          };
         },
       }),
       hook(CompactionTask, {
@@ -616,137 +643,150 @@ export function createHarnessHooksExtension(
           const sessionDoc = ctxDoc?.sessionId
             ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
             : undefined;
-          const ownSession = sessionDoc && sessionDoc.conversationId === Number(api.conversationId);
-          const strategy = agentComp?.active
-            ? agentComp.strategy
-            : ownSession
-              ? sessionDoc.compactionStrategy
-              : (ctxDoc?.compactionStrategy ?? 'default');
-          const flushToMemory = agentComp?.active ? agentComp.flushToMemory : 'off';
-          if (flushToMemory === 'on' && preCompactFlushRef?.current) {
-            const memDoc = await api.snapshot(MemoryBindingsDoc, api.conversationId, context);
-            if (memDoc?.bindings?.length) {
-              const flushSummary = buildCompactionSummary(
-                'structured_memory',
-                compaction.messages,
-                agentComp?.promptText || compaction.instructions,
-              );
-              await preCompactFlushRef
-                .current(memDoc.bindings, memDoc.scopeFallback || '', flushSummary, context)
-                .catch(() => undefined);
-            }
-          }
-          if (strategy === 'default') return undefined;
-          if (strategy === 'workflow') {
-            const compactionWorkflowId = agentComp?.active
-              ? agentComp.compactionWorkflowId
+          const activeLocale = agentComp?.locale ?? sessionDoc?.locale ?? ctxDoc?.locale;
+          return runWithLocale(activeLocale, async () => {
+            const ownSession = sessionDoc && sessionDoc.conversationId === Number(api.conversationId);
+            const strategy = agentComp?.active
+              ? agentComp.strategy
               : ownSession
-                ? (sessionDoc.compactionWorkflowId ?? '')
-                : (ctxDoc?.compactionWorkflowId ?? '');
-            if (!compactionWorkflowId) throw new Error('Не выбран граф-компрессор для сжатия контекста.');
-            const runner = compactionRunnerRef?.current;
-            if (!runner) throw new Error('Исполнитель графа-компрессора недоступен.');
-            const summary = await runner(
-              compactionWorkflowId,
-              compaction.messages,
-              agentComp?.active && agentComp.promptText ? agentComp.promptText : compaction.instructions,
-              context,
-            );
-            return { kind: 'summary', summary };
-          }
-          if (strategy === 'custom_prompt') {
-            const customPrompt =
-              (agentComp?.active ? agentComp.promptText : '') ||
-              compaction.instructions ||
-              'Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.';
-            const prov = (agentComp?.active ? agentComp.provider : '') || sessionDoc?.provider || '';
-            const modId = (agentComp?.active ? agentComp.modelId : '') || sessionDoc?.model || '';
-            const model = prov && modId ? api.models.getModel(prov, modId) : undefined;
-            if (model) {
-              try {
-                const now = api.now();
-                const response = await api.models.completeSimple(
-                  model,
-                  {
-                    messages: [
-                      { role: 'system', content: customPrompt, timestamp: now },
-                      {
-                        role: 'user',
-                        content: [
-                          {
-                            type: 'text',
-                            text: formatCompressorInput(compaction.messages, compaction.instructions),
-                          },
-                        ],
-                        timestamp: now,
-                      },
-                    ],
-                  },
-                  {
-                    cacheRetention: 'none',
-                    maxTokens: 2048,
-                    signal: context.abortSignal,
-                  },
+                ? sessionDoc.compactionStrategy
+                : (ctxDoc?.compactionStrategy ?? 'default');
+            const flushToMemory = agentComp?.active ? agentComp.flushToMemory : 'off';
+            if (flushToMemory === 'on' && preCompactFlushRef?.current) {
+              const memDoc = await api.snapshot(MemoryBindingsDoc, api.conversationId, context);
+              if (memDoc?.bindings?.length) {
+                const flushSummary = buildCompactionSummary(
+                  'structured_memory',
+                  compaction.messages,
+                  agentComp?.promptText || compaction.instructions,
                 );
-                const summaryText =
-                  response.stopReason === 'stop'
-                    ? response.content
-                        .filter((part): part is TextContent => part.type === 'text')
-                        .map((part) => part.text)
-                        .join('\n')
-                        .trim()
-                    : '';
-                if (summaryText) return { kind: 'summary', summary: summaryText };
-              } catch {
-                // Fall back to deterministic summary below if model call fails during compaction
+                await preCompactFlushRef
+                  .current(memDoc.bindings, memDoc.scopeFallback || '', flushSummary, context)
+                  .catch(() => undefined);
               }
+            }
+            if (strategy === 'default') return undefined;
+            if (strategy === 'workflow') {
+              const compactionWorkflowId = agentComp?.active
+                ? agentComp.compactionWorkflowId
+                : ownSession
+                  ? (sessionDoc.compactionWorkflowId ?? '')
+                  : (ctxDoc?.compactionWorkflowId ?? '');
+              if (!compactionWorkflowId)
+                throw new Error(tr('Не выбран граф-компрессор для сжатия контекста.'));
+              const runner = compactionRunnerRef?.current;
+              if (!runner) throw new Error(tr('Исполнитель графа-компрессора недоступен.'));
+              const summary = await runner(
+                compactionWorkflowId,
+                compaction.messages,
+                agentComp?.active && agentComp.promptText ? agentComp.promptText : compaction.instructions,
+                context,
+              );
+              return { kind: 'summary', summary };
+            }
+            if (strategy === 'custom_prompt') {
+              const customPrompt =
+                (agentComp?.active ? agentComp.promptText : '') ||
+                compaction.instructions ||
+                tr('Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.');
+              const prov = (agentComp?.active ? agentComp.provider : '') || sessionDoc?.provider || '';
+              const modId = (agentComp?.active ? agentComp.modelId : '') || sessionDoc?.model || '';
+              const model = prov && modId ? api.models.getModel(prov, modId) : undefined;
+              if (model) {
+                try {
+                  const now = api.now();
+                  const response = await api.models.completeSimple(
+                    model,
+                    {
+                      messages: [
+                        { role: 'system', content: customPrompt, timestamp: now },
+                        {
+                          role: 'user',
+                          content: [
+                            {
+                              type: 'text',
+                              text: formatCompressorInput(compaction.messages, compaction.instructions),
+                            },
+                          ],
+                          timestamp: now,
+                        },
+                      ],
+                    },
+                    {
+                      cacheRetention: 'none',
+                      maxTokens: 2048,
+                      signal: context.abortSignal,
+                    },
+                  );
+                  const summaryText =
+                    response.stopReason === 'stop'
+                      ? response.content
+                          .filter((part): part is TextContent => part.type === 'text')
+                          .map((part) => part.text)
+                          .join('\n')
+                          .trim()
+                      : '';
+                  if (summaryText) return { kind: 'summary', summary: summaryText };
+                } catch {
+                  // Fall back to deterministic summary below if model call fails during compaction
+                }
+              }
+              return {
+                kind: 'summary',
+                summary: buildCompactionSummary('structured_memory', compaction.messages, customPrompt),
+              };
             }
             return {
               kind: 'summary',
-              summary: buildCompactionSummary('structured_memory', compaction.messages, customPrompt),
+              summary: buildCompactionSummary(
+                strategy,
+                compaction.messages,
+                (agentComp?.active && agentComp.promptText) || compaction.instructions,
+              ),
             };
-          }
-          return {
-            kind: 'summary',
-            summary: buildCompactionSummary(
-              strategy,
-              compaction.messages,
-              (agentComp?.active && agentComp.promptText) || compaction.instructions,
-            ),
-          };
+          });
         },
       }),
       hook(GenerationTask, {
         onYield: async (answer, api, context) => {
           const guard = await api.snapshot(GenerationGuardDoc, api.conversationId, context);
           if (!guard?.active) return undefined;
-          const text = answer.content
-            .filter((part): part is TextContent => part.type === 'text' && typeof part.text === 'string')
-            .map((part) => part.text)
-            .join('\n');
-          const problem = evaluateGenerationGuard(text, guard);
-          if (!problem) return undefined;
-          const live = await api.snapshot(LiveDoc, api.conversationId, context);
-          const page = await api.entries(
-            {
-              ...(live?.run?.first !== undefined ? { minEntryId: live.run.first } : {}),
-              order: 'descending',
-            },
-            40,
-            undefined,
-            context,
-          );
-          const repairs = page.items.filter(
-            (entry) =>
-              UserEntry.is(entry) &&
-              entry.model?.[0] &&
-              messageText(entry.model[0]).startsWith(YIELD_REPAIR_PREFIX),
-          ).length;
-          if (repairs >= (guard.maxRepairs || 1)) return undefined;
-          return {
-            kind: 'continue',
-            continue: `${YIELD_REPAIR_PREFIX} ${problem}`,
-          };
+          const ctxDoc = await api.snapshot(SessionCtxDoc, api.conversationId, context);
+          const sessionDoc = ctxDoc?.sessionId
+            ? await api.snapshot(SessionDoc, ctxDoc.sessionId, context)
+            : undefined;
+          const effectiveLocale = guard.locale ?? sessionDoc?.locale ?? ctxDoc?.locale ?? currentLocale();
+          return runWithLocale(effectiveLocale, async () => {
+            const text = answer.content
+              .filter((part): part is TextContent => part.type === 'text' && typeof part.text === 'string')
+              .map((part) => part.text)
+              .join('\n');
+            const problem = evaluateGenerationGuard(text, guard, effectiveLocale);
+            if (!problem) return undefined;
+            const live = await api.snapshot(LiveDoc, api.conversationId, context);
+            const page = await api.entries(
+              {
+                ...(live?.run?.first !== undefined ? { minEntryId: live.run.first } : {}),
+                order: 'descending',
+              },
+              40,
+              undefined,
+              context,
+            );
+            const repairs = page.items.filter(
+              (entry) =>
+                UserEntry.is(entry) &&
+                entry.model?.[0] &&
+                (messageText(entry.model[0]).startsWith(YIELD_REPAIR_PREFIX) ||
+                  messageText(entry.model[0]).startsWith(YIELD_REPAIR_PREFIX_EN)),
+            ).length;
+            if (repairs >= (guard.maxRepairs || 1)) return undefined;
+            const prefix = effectiveLocale === 'en' ? YIELD_REPAIR_PREFIX_EN : YIELD_REPAIR_PREFIX;
+            return {
+              kind: 'continue',
+              continue: `${prefix} ${problem}`,
+            };
+          });
         },
       }),
     ],
@@ -1175,7 +1215,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const title =
       typeof input['title'] === 'string' && input['title'].trim()
         ? input['title'].trim().slice(0, 120)
-        : 'Новая сессия';
+        : tr('Новая сессия');
     const workflowId =
       typeof input['workflowId'] === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(input['workflowId'])
         ? input['workflowId']
@@ -1227,6 +1267,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctxDoc.toolRules = toolRules;
       ctxDoc.compactionStrategy = compactionStrategy;
       ctxDoc.compactionWorkflowId = compactionWorkflowId;
+      ctxDoc.locale = currentLocale();
       const doc = await tx.doc(SessionDoc, id, id);
       Object.assign(doc, {
         id,
@@ -1247,6 +1288,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         compactionWorkflowId,
         runIds: [],
         pendingTool: null,
+        locale: currentLocale(),
         createdAt: now,
         updatedAt: now,
       });
@@ -1394,7 +1436,10 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctx,
     );
     await deps.harness.commit(async (tx) => {
+      const ctxDoc = await tx.doc(SessionCtxDoc, session.conversationId as ConversationId);
+      ctxDoc.locale = currentLocale();
       const doc = await tx.doc(SessionDoc, id, id);
+      doc.locale = currentLocale();
       doc.updatedAt = Date.now();
     }, ctx);
     deps.harness.resume();
@@ -1414,7 +1459,10 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       throw error;
     }
     await deps.harness.commit(async (tx) => {
+      const ctxDoc = await tx.doc(SessionCtxDoc, session.conversationId as ConversationId);
+      ctxDoc.locale = currentLocale();
       const doc = await tx.doc(SessionDoc, id, id);
+      doc.locale = currentLocale();
       doc.updatedAt = Date.now();
     }, ctx);
     deps.harness.resume();
@@ -1438,7 +1486,10 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const conversation = await requireConversation(session);
     await conversation.reset(handoff?.trim() || undefined, ctx);
     await deps.harness.commit(async (tx) => {
+      const ctxDoc = await tx.doc(SessionCtxDoc, session.conversationId as ConversationId);
+      ctxDoc.locale = currentLocale();
       const doc = await tx.doc(SessionDoc, id, id);
+      doc.locale = currentLocale();
       doc.updatedAt = Date.now();
     }, ctx);
     return get(id);
@@ -1475,7 +1526,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const title =
       typeof input.title === 'string' && input.title.trim()
         ? input.title.trim().slice(0, 120)
-        : `${parent.title} (форк #${input.at})`;
+        : `${parent.title} (${tr('форк')} #${input.at})`;
     const workflowId =
       typeof input.workflowId === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(input.workflowId)
         ? input.workflowId
@@ -1489,6 +1540,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctxDoc.toolRules = toolRules;
       ctxDoc.compactionStrategy = strategy;
       ctxDoc.compactionWorkflowId = compactionWorkflowId;
+      ctxDoc.locale = currentLocale();
       const doc = await tx.doc(SessionDoc, childId, childId);
       Object.assign(doc, {
         ...parent,
@@ -1503,6 +1555,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         forkedAtEntryId: input.at,
         runIds: [],
         pendingTool: null,
+        locale: currentLocale(),
         createdAt: now,
         updatedAt: now,
       });
@@ -1658,8 +1711,14 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       ctx,
     );
     if (settled.state.outcome.status === 'failed') {
-      const message = settled.state.outcome.error.message || 'Ошибка сжатия контекста.';
-      const statusCode = message.includes('подтверждения') ? 422 : message.includes('не найден') ? 404 : 502;
+      const message = settled.state.outcome.error.message || tr('Ошибка сжатия контекста.');
+      const lower = message.toLowerCase();
+      const statusCode =
+        lower.includes('подтверждения') || lower.includes('approval')
+          ? 422
+          : lower.includes('не найден') || lower.includes('not found')
+            ? 404
+            : 502;
       throw new ApiError(statusCode, message);
     }
 
@@ -1704,7 +1763,10 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     }
 
     await deps.harness.commit(async (tx) => {
+      const ctxDoc = await tx.doc(SessionCtxDoc, session.conversationId as ConversationId);
+      ctxDoc.locale = currentLocale();
       const doc = await tx.doc(SessionDoc, id, id);
+      doc.locale = currentLocale();
       doc.updatedAt = Date.now();
     }, ctx);
 

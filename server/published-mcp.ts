@@ -1,5 +1,6 @@
 import type { PublishedRunResponse } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { tr } from './locale.js';
 
 export type PublishedMcpDescriptor = {
   slug: string;
@@ -43,7 +44,7 @@ function rpcError(
       id,
       error: {
         code,
-        message,
+        message: tr(message),
         ...(data !== undefined ? { data } : {}),
       },
     },
@@ -51,19 +52,19 @@ function rpcError(
 }
 
 function toMcpTool(ep: PublishedMcpDescriptor) {
-  const versionLabel = ep.pinnedRevision ? `v${ep.pinnedRevision}` : 'актуальная версия';
+  const versionLabel = ep.pinnedRevision ? `v${ep.pinnedRevision}` : tr('актуальная версия');
   return {
     name: ep.slug,
-    description: `Запустить опубликованный граф Weltsicht «${ep.title || ep.slug}» (${versionLabel}).`,
+    description: tr(`Запустить опубликованный граф Weltsicht «${ep.title || ep.slug}» (${versionLabel}).`),
     inputSchema: {
       type: 'object',
       properties: {
         input: {
           type: 'string',
-          description: 'Входная задача или запрос для графа-агента.',
+          description: tr('Входная задача или запрос для графа-агента.'),
         },
         payload: {
-          description: 'Опциональный JSON-объект события webhook.',
+          description: tr('Опциональный JSON-объект события webhook.'),
         },
       },
       required: ['input'],

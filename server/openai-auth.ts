@@ -2,6 +2,7 @@ import type { AuthInteraction, AuthPrompt, CredentialStore } from '@earendil-wor
 import type { Models } from '@earendil-works/pi-ai/models';
 import type { OpenAIAuthStatus, OpenAILogin } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { tr } from './locale.js';
 
 type Attempt = {
   view: OpenAILogin;
@@ -10,6 +11,12 @@ type Attempt = {
   answer?: { id: string; resolve: (value: string) => void; reject: (error: Error) => void };
 };
 const pending = (view: OpenAILogin) => ['starting', 'waiting', 'exchanging'].includes(view.status);
+function localizeLogin(view: OpenAILogin): OpenAILogin {
+  const copy = structuredClone(view);
+  if (copy.message) copy.message = tr(copy.message);
+  if (copy.prompt?.message) copy.prompt.message = tr(copy.prompt.message);
+  return copy;
+}
 const authUrl = (url: string) => {
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' || parsed.hostname !== 'auth.openai.com')
@@ -46,12 +53,12 @@ export class OpenAIAuth {
       method,
       storedCredential: credential?.type ?? null,
       subscription: method === 'chatgpt',
-      login: this.attempt ? structuredClone(this.attempt.view) : null,
+      login: this.attempt ? localizeLogin(this.attempt.view) : null,
     };
   }
 
   begin(): OpenAILogin {
-    if (this.attempt && pending(this.attempt.view)) return structuredClone(this.attempt.view);
+    if (this.attempt && pending(this.attempt.view)) return localizeLogin(this.attempt.view);
     if (!this.models.getProvider('openai')?.auth.oauth)
       throw new ApiError(400, 'Провайдер OpenAI не поддерживает вход через ChatGPT.');
     const attempt: Attempt = {

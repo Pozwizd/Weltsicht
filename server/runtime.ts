@@ -71,6 +71,7 @@ import type {
   EvalCaseResult,
   EvalModelOverride,
   KnowledgeDocSummary,
+  Locale,
   McpServerStatus,
   ProviderAuthMethod,
   ProviderModelInfo,
@@ -94,6 +95,7 @@ import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
 import { ProviderAuthManager } from './provider-auth.js';
 import { ApiError } from './errors.js';
+import { currentLocale, runWithLocale, tr } from './locale.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
 import { createBuiltinTools, createKnowledgeStore, type LookupFn } from './tools.js';
@@ -289,6 +291,7 @@ type NodeResult = {
 type NodeInput = {
   node: CanvasNode;
   values: Values;
+  locale?: Locale;
   workflowId?: string;
   memoryBindings?: MemoryBinding[];
   compactionNode?: CanvasNode;
@@ -397,755 +400,779 @@ export function createThinkingNode(
     }),
     initial: () => ({ phase: 'execute' }),
     phases: {
-      execute: async (task, runtime, ctx) => {
-        const { node, values } = task.input;
-        if (node.type === 'agent') {
-          const mode: SessionMode = task.input.sessionConversationId
-            ? (node.config.sessionMode ?? 'isolated')
-            : 'isolated';
-          const memoryBindings = task.input.memoryBindings ?? [];
-          const memoryEngine = memoryRef?.current;
-          let sessionCwd: string | undefined;
-          if (task.input.sessionConversationId && (mode === 'shared' || mode === 'forked')) {
-            const sCtx = await runtime.snapshot(SessionCtxDoc, task.input.sessionConversationId, ctx);
-            if (sCtx?.cwd) sessionCwd = sCtx.cwd;
-          }
-          const scopeFallback = task.input.workflowId || `node-${node.id}`;
-          const bootHeader = memoryEngine
-            ? await memoryEngine.buildBootHeader(memoryBindings, sessionCwd).catch(() => '')
-            : '';
-          const pushContext = memoryEngine
-            ? await memoryEngine
-                .buildBeforeStepPush(
-                  memoryBindings,
-                  scopeFallback,
-                  interpolate(node.config.prompt, values),
-                  ctx,
-                )
-                .catch(() => '')
-            : '';
-          const memoryStepTools = memoryEngine ? memoryEngine.selectStepTools(memoryBindings) : [];
-          await runtime.commit(async (tx) => {
-            const tooling = resolveConversationTooling(
-              runtime.registry,
-              node.config.tools ?? [],
-              node.config.toolExecutionMode ?? 'direct',
-              runtime.registry.extension('codemode'),
-              runtime.registry.extension('tool-search'),
-              memoryStepTools,
-            );
-            const schemaText = node.config.outputSchema?.trim() ?? '';
-            const wantsJson = node.config.responseFormat === 'json' || Boolean(schemaText);
-            const memoryBlock = [bootHeader, pushContext].filter(Boolean).join('\n\n');
-            const instructions =
-              (memoryBlock ? `${memoryBlock}\n\n` : '') +
-              node.config.instructions +
-              (values.context ? `\n\nКонтекст задачи:\n${values.context}` : '') +
-              (wantsJson
-                ? '\n\nВАЖНО: Верни итоговый ответ СТРОГО в формате валидного JSON без пояснений вне JSON.' +
-                  (schemaText ? `\nСхема ответа (JSON Schema):\n${schemaText}` : '')
-                : '');
-            let targetId: ConversationId;
-            let extraConfig: { cwd?: string } = {};
-            let lastEntryIdBefore = 0;
+      execute: async (task, runtime, ctx) =>
+        runWithLocale(task.input.locale, async () => {
+          const { node, values } = task.input;
+          if (node.type === 'agent') {
+            const mode: SessionMode = task.input.sessionConversationId
+              ? (node.config.sessionMode ?? 'isolated')
+              : 'isolated';
+            const memoryBindings = task.input.memoryBindings ?? [];
+            const memoryEngine = memoryRef?.current;
+            let sessionCwd: string | undefined;
+            if (task.input.sessionConversationId && (mode === 'shared' || mode === 'forked')) {
+              const sCtx = await runtime.snapshot(SessionCtxDoc, task.input.sessionConversationId, ctx);
+              if (sCtx?.cwd) sessionCwd = sCtx.cwd;
+            }
+            const scopeFallback = task.input.workflowId || `node-${node.id}`;
+            const bootHeader = memoryEngine
+              ? await memoryEngine.buildBootHeader(memoryBindings, sessionCwd).catch(() => '')
+              : '';
+            const pushContext = memoryEngine
+              ? await memoryEngine
+                  .buildBeforeStepPush(
+                    memoryBindings,
+                    scopeFallback,
+                    interpolate(node.config.prompt, values),
+                    ctx,
+                  )
+                  .catch(() => '')
+              : '';
+            const memoryStepTools = memoryEngine ? memoryEngine.selectStepTools(memoryBindings) : [];
+            await runtime.commit(async (tx) => {
+              const tooling = resolveConversationTooling(
+                runtime.registry,
+                node.config.tools ?? [],
+                node.config.toolExecutionMode ?? 'direct',
+                runtime.registry.extension('codemode'),
+                runtime.registry.extension('tool-search'),
+                memoryStepTools,
+              );
+              const schemaText = node.config.outputSchema?.trim() ?? '';
+              const wantsJson = node.config.responseFormat === 'json' || Boolean(schemaText);
+              const memoryBlock = [bootHeader, pushContext].filter(Boolean).join('\n\n');
+              const nodeLocale = task.input.locale ?? currentLocale();
+              const instructions =
+                (memoryBlock ? `${memoryBlock}\n\n` : '') +
+                node.config.instructions +
+                (values.context ? `\n\n${tr('Контекст задачи', nodeLocale)}:\n${values.context}` : '') +
+                (wantsJson
+                  ? `\n\n${tr('ВАЖНО: Верни итоговый ответ СТРОГО в формате валидного JSON без пояснений вне JSON.', nodeLocale)}` +
+                    (schemaText ? `\n${tr('Схема ответа (JSON Schema)', nodeLocale)}:\n${schemaText}` : '')
+                  : '');
+              let targetId: ConversationId;
+              let extraConfig: { cwd?: string } = {};
+              let lastEntryIdBefore = 0;
 
-            if (mode === 'shared') {
-              targetId = task.input.sessionConversationId!;
-              const latestBefore = (
-                await tx.scanEntries({ conversationId: targetId, order: 'descending' }, 1)
-              ).items[0];
-              lastEntryIdBefore = latestBefore ? Number(latestBefore.id) : 0;
-            } else if (mode === 'forked') {
-              const sourceId = task.input.sessionConversationId!;
-              const latest = (await tx.scanEntries({ conversationId: sourceId, order: 'descending' }, 1))
-                .items[0];
-              lastEntryIdBefore = latest ? Number(latest.id) : 0;
-              if (latest) {
-                const forked = await tx.forkConversation(sourceId, latest.id, {
-                  ownership: { kind: 'task', taskId: task.id },
-                });
-                targetId = forked.id;
+              if (mode === 'shared') {
+                targetId = task.input.sessionConversationId!;
+                const latestBefore = (
+                  await tx.scanEntries({ conversationId: targetId, order: 'descending' }, 1)
+                ).items[0];
+                lastEntryIdBefore = latestBefore ? Number(latestBefore.id) : 0;
+              } else if (mode === 'forked') {
+                const sourceId = task.input.sessionConversationId!;
+                const latest = (await tx.scanEntries({ conversationId: sourceId, order: 'descending' }, 1))
+                  .items[0];
+                lastEntryIdBefore = latest ? Number(latest.id) : 0;
+                if (latest) {
+                  const forked = await tx.forkConversation(sourceId, latest.id, {
+                    ownership: { kind: 'task', taskId: task.id },
+                  });
+                  targetId = forked.id;
+                } else {
+                  const created = await tx.createConversation({
+                    ownership: { kind: 'task', taskId: task.id },
+                  });
+                  targetId = created.id;
+                  const srcCtx = await tx.doc(SessionCtxDoc, sourceId);
+                  const dstCtx = await tx.doc(SessionCtxDoc, targetId);
+                  dstCtx.sessionId = '';
+                  dstCtx.cwd = srcCtx.cwd;
+                  dstCtx.toolPolicy = srcCtx.toolPolicy;
+                  dstCtx.compactionStrategy = srcCtx.compactionStrategy;
+                  if (srcCtx.cwd) extraConfig = { cwd: srcCtx.cwd };
+                }
               } else {
-                const created = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
-                targetId = created.id;
-                const srcCtx = await tx.doc(SessionCtxDoc, sourceId);
-                const dstCtx = await tx.doc(SessionCtxDoc, targetId);
-                dstCtx.sessionId = '';
-                dstCtx.cwd = srcCtx.cwd;
-                dstCtx.toolPolicy = srcCtx.toolPolicy;
-                dstCtx.compactionStrategy = srcCtx.compactionStrategy;
-                if (srcCtx.cwd) extraConfig = { cwd: srcCtx.cwd };
+                const child = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
+                targetId = child.id;
               }
-            } else {
-              const child = await tx.createConversation({ ownership: { kind: 'task', taskId: task.id } });
-              targetId = child.id;
-            }
 
-            await tx.doc(LiveDoc, targetId);
-            const baselineUsage = sumUsageDoc(await tx.doc(UsageDoc, targetId));
-            const yieldVal = node.config.yieldCheckValue?.trim() ?? '';
-            const guard = await tx.doc(GenerationGuardDoc, targetId);
-            Object.assign(guard, {
-              active: wantsJson || Boolean(yieldVal),
-              responseFormat: node.config.responseFormat ?? 'text',
-              outputSchema: schemaText,
-              yieldCheckOperator: node.config.yieldCheckOperator ?? 'contains',
-              yieldCheckValue: yieldVal,
-              maxRepairs: 1,
-            });
-            const subCtx = await tx.doc(SubworkflowCtxDoc, targetId);
-            subCtx.ancestors = [...(task.input.subworkflowContext?.ancestors ?? [])];
-            subCtx.depth = task.input.subworkflowContext?.depth ?? 0;
-            const memBindingsDoc = await tx.doc(MemoryBindingsDoc, targetId);
-            memBindingsDoc.bindings = JSON.parse(JSON.stringify(memoryBindings)) as MemoryBinding[];
-            memBindingsDoc.scopeFallback = scopeFallback;
-            const compNode = task.input.compactionNode;
-            const agentComp = await tx.doc(AgentCompactionDoc, targetId);
-            Object.assign(
-              agentComp,
-              compNode
-                ? {
-                    active: true,
-                    strategy: compNode.config.compactionStrategy ?? 'default',
-                    compactionWorkflowId: compNode.config.compactionWorkflowId ?? '',
-                    promptText: compNode.config.text ?? '',
-                    flushToMemory: compNode.config.compactionFlushToMemory ?? 'on',
-                    provider: node.config.provider,
-                    modelId: node.config.model,
-                  }
-                : {
-                    active: false,
-                    strategy: 'default',
-                    compactionWorkflowId: '',
-                    promptText: '',
-                    flushToMemory: 'off',
-                    provider: '',
-                    modelId: '',
-                  },
-            );
-
-            const maxTurns = (node.config.maxTurns ?? 0) > 0 ? node.config.maxTurns : null;
-            await configure(tx, targetId, {
-              model: { provider: node.config.provider, modelId: node.config.model },
-              thinkingLevel: node.config.thinkingLevel,
-              instructions,
-              tools: tooling.tools,
-              modelTools: tooling.modelTools,
-              extensions: tooling.extensions,
-              maxTurns,
-              ...(compNode
-                ? {
-                    compaction: {
-                      enabled: true,
-                      reserveTokens: compNode.config.compactionReserveTokens,
-                      keepRecentTokens: compNode.config.compactionKeepRecentTokens,
-                      backgroundTokens: compNode.config.compactionBackgroundTokens,
+              await tx.doc(LiveDoc, targetId);
+              const baselineUsage = sumUsageDoc(await tx.doc(UsageDoc, targetId));
+              const yieldVal = node.config.yieldCheckValue?.trim() ?? '';
+              const guard = await tx.doc(GenerationGuardDoc, targetId);
+              Object.assign(guard, {
+                active: wantsJson || Boolean(yieldVal),
+                responseFormat: node.config.responseFormat ?? 'text',
+                outputSchema: schemaText,
+                yieldCheckOperator: node.config.yieldCheckOperator ?? 'contains',
+                yieldCheckValue: yieldVal,
+                maxRepairs: 1,
+                ...(nodeLocale ? { locale: nodeLocale } : {}),
+              });
+              if (mode === 'isolated' || mode === 'forked') {
+                const dstSessionCtx = await tx.doc(SessionCtxDoc, targetId);
+                dstSessionCtx.locale = nodeLocale;
+              }
+              const subCtx = await tx.doc(SubworkflowCtxDoc, targetId);
+              subCtx.ancestors = [...(task.input.subworkflowContext?.ancestors ?? [])];
+              subCtx.depth = task.input.subworkflowContext?.depth ?? 0;
+              const memBindingsDoc = await tx.doc(MemoryBindingsDoc, targetId);
+              memBindingsDoc.bindings = JSON.parse(JSON.stringify(memoryBindings)) as MemoryBinding[];
+              memBindingsDoc.scopeFallback = scopeFallback;
+              const compNode = task.input.compactionNode;
+              const agentComp = await tx.doc(AgentCompactionDoc, targetId);
+              Object.assign(
+                agentComp,
+                compNode
+                  ? {
+                      active: true,
+                      strategy: compNode.config.compactionStrategy ?? 'default',
+                      compactionWorkflowId: compNode.config.compactionWorkflowId ?? '',
+                      promptText: compNode.config.text ?? '',
+                      flushToMemory: compNode.config.compactionFlushToMemory ?? 'on',
+                      provider: node.config.provider,
+                      modelId: node.config.model,
+                      ...(nodeLocale ? { locale: nodeLocale } : {}),
+                    }
+                  : {
+                      active: false,
+                      strategy: 'default',
+                      compactionWorkflowId: '',
+                      promptText: '',
+                      flushToMemory: 'off',
+                      provider: '',
+                      modelId: '',
+                      ...(nodeLocale ? { locale: nodeLocale } : {}),
                     },
-                  }
-                : {}),
-              ...extraConfig,
-            });
-            return {
-              status: 'running',
-              checkpoint: {
-                phase: 'agent',
-                conversationId: targetId,
-                sessionMode: mode,
-                baselineUsage,
-                lastEntryIdBefore,
-              },
-            };
-          }, ctx);
-          return;
-        }
-        if (node.type === 'compact') {
-          const sessionConvId = task.input.sessionConversationId;
-          if (!sessionConvId) {
-            await runtime.commit(
-              (tx) =>
-                completeNode(tx, runtime.conversationId, task.id, {
-                  output: values.previous,
-                  context: values.context,
-                  branch: 'default',
-                }),
-              ctx,
-            );
-            return;
-          }
-          const strategy = node.config.compactionStrategy ?? 'default';
-          const configuredWorkflowId = node.config.compactionWorkflowId?.trim() ?? '';
-          const instructions = interpolate(node.config.text, values).trim();
-          await runtime.commit(async (tx) => {
-            const ctxDoc = await tx.doc(SessionCtxDoc, sessionConvId);
-            const sessionDoc = task.input.sessionId
-              ? await tx.doc(SessionDoc, task.input.sessionId, task.input.sessionId)
-              : undefined;
-            const activeSession = sessionDoc?.conversationId ? sessionDoc : undefined;
-            const compactionWorkflowId =
-              strategy === 'workflow'
-                ? configuredWorkflowId ||
-                  activeSession?.compactionWorkflowId ||
-                  ctxDoc.compactionWorkflowId ||
-                  ''
-                : (ctxDoc.compactionWorkflowId ?? '');
-            if (strategy === 'workflow' && !compactionWorkflowId) {
-              return failNode(
-                tx,
-                runtime.conversationId,
-                task.id,
-                'Для стратегии «Граф-компрессор» укажите ID сохранённого графа.',
               );
-            }
-            ctxDoc.compactionStrategy = strategy;
-            ctxDoc.compactionWorkflowId = compactionWorkflowId;
-            if (activeSession) {
-              activeSession.compactionStrategy = strategy;
-              if (strategy === 'workflow') activeSession.compactionWorkflowId = compactionWorkflowId;
-            }
-            const compactionInput: CompactionInput = {
-              reason: 'manual',
-              ...(instructions ? { instructions } : {}),
-            };
-            const childTaskId = await tx.createTask(CompactionTask, compactionInput, {
-              ownership: { kind: 'conversation' },
-              conversationId: sessionConvId,
-            });
-            return {
-              status: 'waiting',
-              on: [childTaskId],
-              policy: 'allSettled',
-              checkpoint: {
-                phase: 'compact',
-                childTaskId,
-                sessionConversationId: sessionConvId,
-                strategy,
-                compactionWorkflowId,
+
+              const maxTurns = (node.config.maxTurns ?? 0) > 0 ? node.config.maxTurns : null;
+              await configure(tx, targetId, {
+                model: { provider: node.config.provider, modelId: node.config.model },
+                thinkingLevel: node.config.thinkingLevel,
                 instructions,
-              },
-            };
-          }, ctx);
-          return;
-        }
-        if (node.type === 'wait') {
-          await runtime.commit(async (tx) => {
-            const run = await tx.doc(RunDoc, runtime.conversationId);
-            const step = run.steps.find((s) => s.id === String(task.id));
-            if (step) step.status = 'waiting';
-            return {
-              status: 'sleeping',
-              until: runtime.now() + node.config.seconds * 1000,
-              checkpoint: { phase: 'wake' },
-            };
-          }, ctx);
-          return;
-        }
-        const result: NodeResult = { output: values.previous, context: values.context, branch: 'default' };
-        if (node.type === 'input') result.output = values.input;
-        if (node.type === 'context')
-          result.context = [values.context, interpolate(node.config.text, values)]
-            .filter(Boolean)
-            .join('\n\n');
-        if (node.type === 'output') result.output = interpolate(node.config.text, values);
-        if (node.type === 'condition') {
-          result.branch = String(
-            evaluateCondition(node.config.operator, values[node.config.source], node.config.value),
-          );
-        }
-        if (result.context.length > 100000 || result.output.length > 100000)
-          throw new Error('Превышен лимит текста одного шага (100 000 символов).');
-        await runtime.commit((tx) => completeNode(tx, runtime.conversationId, task.id, result), ctx);
-      },
-      agent: async (task, runtime, ctx) => {
-        const childId = task.state.checkpoint.conversationId;
-        const child = await runtime.conversation(childId, ctx);
-        if (!child) throw new Error('Не найдена сохранённая сессия AI-узла.');
-        const liveWatch = await runtime.watchDoc(LiveDoc, childId, ctx);
-        let stopped = false;
-        let lastSignature = '';
-        let pendingCommit: Promise<void> = Promise.resolve();
-        const extractText = (live: Readonly<LiveState> | null | undefined) => {
-          const content = live?.generation?.message?.content;
-          if (!Array.isArray(content)) return '';
-          return content
-            .filter(
-              (part): part is { type: 'text'; text: string } =>
-                typeof part === 'object' &&
-                part !== null &&
-                part['type'] === 'text' &&
-                typeof part['text'] === 'string',
-            )
-            .map((part) => part.text)
-            .join('\n')
-            .slice(0, 100000);
-        };
-        const extractTools = (live: Readonly<LiveState> | null | undefined): ToolCallTrace[] => {
-          const traces: ToolCallTrace[] = [];
-          if (Array.isArray(live?.tools)) {
-            for (const slot of live.tools) {
-              traces.push({
-                id: slot.callId,
-                name: slot.name,
-                args: '',
-                status: slot.status,
-                output: typeof slot.output === 'string' ? slot.output.slice(0, 8000) : '',
-                ...(slot.diagnostics?.some((item) => item.severity === 'error') ? { isError: true } : {}),
-              });
-            }
-          }
-          if (Array.isArray(live?.nestedTools)) {
-            for (const slot of live.nestedTools) {
-              traces.push({
-                id: slot.callId,
-                name: `codemode → ${slot.name}`,
-                args: JSON.stringify(slot.arguments ?? {}).slice(0, 2000),
-                status: slot.status,
-                output:
-                  typeof slot.output === 'string' ? slot.output.slice(0, 4000) : (slot.summary?.error ?? ''),
-                ...(slot.summary?.isError || slot.diagnostics?.some((item) => item.severity === 'error')
-                  ? { isError: true }
+                tools: tooling.tools,
+                modelTools: tooling.modelTools,
+                extensions: tooling.extensions,
+                maxTurns,
+                ...(compNode
+                  ? {
+                      compaction: {
+                        enabled: true,
+                        reserveTokens: compNode.config.compactionReserveTokens,
+                        keepRecentTokens: compNode.config.compactionKeepRecentTokens,
+                        backgroundTokens: compNode.config.compactionBackgroundTokens,
+                      },
+                    }
                   : {}),
-                ...(slot.summary?.durationMs !== undefined ? { durationMs: slot.summary.durationMs } : {}),
+                ...extraConfig,
               });
-            }
-          }
-          return traces;
-        };
-        const pushLive = (partial: string, tools: ToolCallTrace[]) => {
-          const signature = `${partial}\0${JSON.stringify(tools)}`;
-          if ((!partial && !tools.length) || signature === lastSignature || stopped || runtime.signal.aborted)
+              return {
+                status: 'running',
+                checkpoint: {
+                  phase: 'agent',
+                  conversationId: targetId,
+                  sessionMode: mode,
+                  baselineUsage,
+                  lastEntryIdBefore,
+                },
+              };
+            }, ctx);
             return;
-          lastSignature = signature;
-          pendingCommit = pendingCommit
-            .then(async () => {
-              if (stopped || runtime.signal.aborted) return;
-              await runtime.commit(async (tx) => {
-                const run = await tx.doc(RunDoc, runtime.conversationId);
-                const step = run.steps.find((s) => s.id === String(task.id));
-                if (step && step.status === 'running') {
-                  if (partial) step.output = partial;
-                  if (tools.length) step.toolCalls = tools;
-                }
-                return undefined;
-              }, ctx);
-            })
-            .catch(() => undefined);
-        };
-        liveWatch?.start(async (call) => {
-          if (call.kind === 'value' && !call.retired) {
-            pushLive(extractText(call.value), extractTools(call.value));
           }
-        });
-        const currentSettled = await (async () => {
-          try {
-            const submission = await child.submit(
-              {
-                type: 'input',
-                content: interpolate(task.input.node.config.prompt, task.input.values),
-                requestId: `node-${task.id}`,
-              },
-              ctx,
-            );
-            return await submission.wait(ctx);
-          } finally {
-            stopped = true;
-            await liveWatch?.stop();
-            await pendingCommit;
-          }
-        })();
-        const schemaText = task.input.node.config.outputSchema?.trim() ?? '';
-        const wantsJson = task.input.node.config.responseFormat === 'json' || Boolean(schemaText);
-        const yieldVal = task.input.node.config.yieldCheckValue?.trim() ?? '';
-        const yieldOp = task.input.node.config.yieldCheckOperator ?? 'contains';
-        const extractAssistantEntryText = (
-          entry: { readonly model?: readonly Message[] } | undefined,
-        ): string => {
-          const message = entry?.model?.[0];
-          return message?.role === 'assistant'
-            ? message.content
-                .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
-                .map((part) => part.text)
-                .join('\n')
-            : '';
-        };
-        let completedAgentOutput = '';
-        await runtime.commit(async (tx) => {
-          if (task.state.checkpoint.sessionMode === 'shared') {
-            const guard = await tx.doc(GenerationGuardDoc, childId);
-            guard.active = false;
-            const subCtx = await tx.doc(SubworkflowCtxDoc, childId);
-            subCtx.ancestors = [];
-            subCtx.depth = 0;
-          }
-          if (
-            currentSettled.status !== 'done' ||
-            currentSettled.type !== 'input' ||
-            currentSettled.answer === undefined
-          ) {
-            if (currentSettled.status === 'unanswered' && currentSettled.reason === 'turn_limit') {
-              const limitLabel = currentSettled.detail || `${task.input.node.config.maxTurns} turns`;
-              return failNode(
-                tx,
-                runtime.conversationId,
-                task.id,
-                `Превышен лимит раундов инструментов AI-узла (maxTurns: ${limitLabel}).`,
+          if (node.type === 'compact') {
+            const sessionConvId = task.input.sessionConversationId;
+            if (!sessionConvId) {
+              await runtime.commit(
+                (tx) =>
+                  completeNode(tx, runtime.conversationId, task.id, {
+                    output: values.previous,
+                    context: values.context,
+                    branch: 'default',
+                  }),
+                ctx,
               );
+              return;
             }
-            const reason =
-              currentSettled.status === 'unanswered'
-                ? currentSettled.detail || currentSettled.reason
-                : 'Нет ответа модели';
-            return failNode(tx, runtime.conversationId, task.id, String(reason));
-          }
-          const finalAnswerId = currentSettled.answer;
-          let output = extractAssistantEntryText(await tx.entry(AssistantEntry, finalAnswerId));
-          if (!output)
-            return failNode(
-              tx,
-              runtime.conversationId,
-              task.id,
-              'Модель завершила шаг без текстового ответа.',
-            );
-          if (wantsJson) {
-            const checked = validateJsonOutput(output, schemaText);
-            if (!checked.ok) {
-              return failNode(
-                tx,
-                runtime.conversationId,
-                task.id,
-                `Ответ AI-узла нарушает JSON-контракт: ${checked.error}`,
-              );
-            }
-            output = checked.normalized;
-          }
-          if (yieldVal && !evaluateCondition(yieldOp, output, yieldVal)) {
-            return failNode(
-              tx,
-              runtime.conversationId,
-              task.id,
-              `Ответ AI-узла не прошёл проверку onYield (${yieldOp}: ${yieldVal}).`,
-            );
-          }
-          const usage = diffUsage(
-            sumUsageDoc(await tx.doc(UsageDoc, childId)),
-            task.state.checkpoint.baselineUsage,
-          );
-          const recent = await tx.scanEntries({ conversationId: childId, order: 'descending' }, 200);
-          const baselineEntryId = task.state.checkpoint.lastEntryIdBefore ?? 0;
-          const stepEntries = recent.items.filter((item) => Number(item.id) > baselineEntryId).reverse();
-          const toolCalls: ToolCallTrace[] = [];
-          const callIndex = new Map<string, ToolCallTrace>();
-          for (const item of stepEntries) {
-            if (AssistantEntry.is(item)) {
-              const assistantMsg = item.model?.[0];
-              if (assistantMsg?.role === 'assistant') {
-                for (const part of assistantMsg.content) {
-                  if (part.type === 'toolCall') {
-                    const trace: ToolCallTrace = {
-                      id: part.id,
-                      name: part.name,
-                      args: JSON.stringify(part.arguments ?? {}).slice(0, 4000),
-                      status: 'done',
-                      output: '',
-                    };
-                    toolCalls.push(trace);
-                    callIndex.set(part.id, trace);
-                  }
-                }
+            const strategy = node.config.compactionStrategy ?? 'default';
+            const configuredWorkflowId = node.config.compactionWorkflowId?.trim() ?? '';
+            const instructions = interpolate(node.config.text, values).trim();
+            await runtime.commit(async (tx) => {
+              const ctxDoc = await tx.doc(SessionCtxDoc, sessionConvId);
+              const sessionDoc = task.input.sessionId
+                ? await tx.doc(SessionDoc, task.input.sessionId, task.input.sessionId)
+                : undefined;
+              const activeSession = sessionDoc?.conversationId ? sessionDoc : undefined;
+              const compactionWorkflowId =
+                strategy === 'workflow'
+                  ? configuredWorkflowId ||
+                    activeSession?.compactionWorkflowId ||
+                    ctxDoc.compactionWorkflowId ||
+                    ''
+                  : (ctxDoc.compactionWorkflowId ?? '');
+              if (strategy === 'workflow' && !compactionWorkflowId) {
+                return failNode(
+                  tx,
+                  runtime.conversationId,
+                  task.id,
+                  tr('Для стратегии «Граф-компрессор» укажите ID сохранённого графа.'),
+                );
               }
-            } else if (ToolResultEntry.is(item)) {
-              const resultMsg = item.model?.[0];
-              if (resultMsg?.role === 'toolResult') {
-                const text = resultMsg.content
+              ctxDoc.compactionStrategy = strategy;
+              ctxDoc.compactionWorkflowId = compactionWorkflowId;
+              if (activeSession) {
+                activeSession.compactionStrategy = strategy;
+                if (strategy === 'workflow') activeSession.compactionWorkflowId = compactionWorkflowId;
+              }
+              const compactionInput: CompactionInput = {
+                reason: 'manual',
+                ...(instructions ? { instructions } : {}),
+              };
+              const childTaskId = await tx.createTask(CompactionTask, compactionInput, {
+                ownership: { kind: 'conversation' },
+                conversationId: sessionConvId,
+              });
+              return {
+                status: 'waiting',
+                on: [childTaskId],
+                policy: 'allSettled',
+                checkpoint: {
+                  phase: 'compact',
+                  childTaskId,
+                  sessionConversationId: sessionConvId,
+                  strategy,
+                  compactionWorkflowId,
+                  instructions,
+                },
+              };
+            }, ctx);
+            return;
+          }
+          if (node.type === 'wait') {
+            await runtime.commit(async (tx) => {
+              const run = await tx.doc(RunDoc, runtime.conversationId);
+              const step = run.steps.find((s) => s.id === String(task.id));
+              if (step) step.status = 'waiting';
+              return {
+                status: 'sleeping',
+                until: runtime.now() + node.config.seconds * 1000,
+                checkpoint: { phase: 'wake' },
+              };
+            }, ctx);
+            return;
+          }
+          const result: NodeResult = { output: values.previous, context: values.context, branch: 'default' };
+          if (node.type === 'input') result.output = values.input;
+          if (node.type === 'context')
+            result.context = [values.context, interpolate(node.config.text, values)]
+              .filter(Boolean)
+              .join('\n\n');
+          if (node.type === 'output') result.output = interpolate(node.config.text, values);
+          if (node.type === 'condition') {
+            result.branch = String(
+              evaluateCondition(node.config.operator, values[node.config.source], node.config.value),
+            );
+          }
+          if (result.context.length > 100000 || result.output.length > 100000)
+            throw new Error(tr('Превышен лимит текста одного шага (100 000 символов).'));
+          await runtime.commit((tx) => completeNode(tx, runtime.conversationId, task.id, result), ctx);
+        }),
+      agent: async (task, runtime, ctx) =>
+        runWithLocale(task.input.locale, async () => {
+          const childId = task.state.checkpoint.conversationId;
+          const child = await runtime.conversation(childId, ctx);
+          if (!child) throw new Error(tr('Не найдена сохранённая сессия AI-узла.'));
+          const liveWatch = await runtime.watchDoc(LiveDoc, childId, ctx);
+          let stopped = false;
+          let lastSignature = '';
+          let pendingCommit: Promise<void> = Promise.resolve();
+          const extractText = (live: Readonly<LiveState> | null | undefined) => {
+            const content = live?.generation?.message?.content;
+            if (!Array.isArray(content)) return '';
+            return content
+              .filter(
+                (part): part is { type: 'text'; text: string } =>
+                  typeof part === 'object' &&
+                  part !== null &&
+                  part['type'] === 'text' &&
+                  typeof part['text'] === 'string',
+              )
+              .map((part) => part.text)
+              .join('\n')
+              .slice(0, 100000);
+          };
+          const extractTools = (live: Readonly<LiveState> | null | undefined): ToolCallTrace[] => {
+            const traces: ToolCallTrace[] = [];
+            if (Array.isArray(live?.tools)) {
+              for (const slot of live.tools) {
+                traces.push({
+                  id: slot.callId,
+                  name: slot.name,
+                  args: '',
+                  status: slot.status,
+                  output: typeof slot.output === 'string' ? slot.output.slice(0, 8000) : '',
+                  ...(slot.diagnostics?.some((item) => item.severity === 'error') ? { isError: true } : {}),
+                });
+              }
+            }
+            if (Array.isArray(live?.nestedTools)) {
+              for (const slot of live.nestedTools) {
+                traces.push({
+                  id: slot.callId,
+                  name: `codemode → ${slot.name}`,
+                  args: JSON.stringify(slot.arguments ?? {}).slice(0, 2000),
+                  status: slot.status,
+                  output:
+                    typeof slot.output === 'string'
+                      ? slot.output.slice(0, 4000)
+                      : (slot.summary?.error ?? ''),
+                  ...(slot.summary?.isError || slot.diagnostics?.some((item) => item.severity === 'error')
+                    ? { isError: true }
+                    : {}),
+                  ...(slot.summary?.durationMs !== undefined ? { durationMs: slot.summary.durationMs } : {}),
+                });
+              }
+            }
+            return traces;
+          };
+          const pushLive = (partial: string, tools: ToolCallTrace[]) => {
+            const signature = `${partial}\0${JSON.stringify(tools)}`;
+            if (
+              (!partial && !tools.length) ||
+              signature === lastSignature ||
+              stopped ||
+              runtime.signal.aborted
+            )
+              return;
+            lastSignature = signature;
+            pendingCommit = pendingCommit
+              .then(async () => {
+                if (stopped || runtime.signal.aborted) return;
+                await runtime.commit(async (tx) => {
+                  const run = await tx.doc(RunDoc, runtime.conversationId);
+                  const step = run.steps.find((s) => s.id === String(task.id));
+                  if (step && step.status === 'running') {
+                    if (partial) step.output = partial;
+                    if (tools.length) step.toolCalls = tools;
+                  }
+                  return undefined;
+                }, ctx);
+              })
+              .catch(() => undefined);
+          };
+          liveWatch?.start(async (call) => {
+            if (call.kind === 'value' && !call.retired) {
+              pushLive(extractText(call.value), extractTools(call.value));
+            }
+          });
+          const currentSettled = await (async () => {
+            try {
+              const submission = await child.submit(
+                {
+                  type: 'input',
+                  content: interpolate(task.input.node.config.prompt, task.input.values),
+                  requestId: `node-${task.id}`,
+                },
+                ctx,
+              );
+              return await submission.wait(ctx);
+            } finally {
+              stopped = true;
+              await liveWatch?.stop();
+              await pendingCommit;
+            }
+          })();
+          const schemaText = task.input.node.config.outputSchema?.trim() ?? '';
+          const wantsJson = task.input.node.config.responseFormat === 'json' || Boolean(schemaText);
+          const yieldVal = task.input.node.config.yieldCheckValue?.trim() ?? '';
+          const yieldOp = task.input.node.config.yieldCheckOperator ?? 'contains';
+          const extractAssistantEntryText = (
+            entry: { readonly model?: readonly Message[] } | undefined,
+          ): string => {
+            const message = entry?.model?.[0];
+            return message?.role === 'assistant'
+              ? message.content
                   .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
                   .map((part) => part.text)
                   .join('\n')
-                  .slice(0, 8000);
-                const target = callIndex.get(resultMsg.toolCallId);
-                if (target) {
-                  target.output = text;
-                  target.isError = resultMsg.isError;
-                  if (resultMsg.durationMs !== undefined) target.durationMs = resultMsg.durationMs;
-                } else {
-                  toolCalls.push({
-                    id: resultMsg.toolCallId,
-                    name: resultMsg.toolName,
-                    args: '',
-                    status: 'done',
-                    output: text,
-                    isError: resultMsg.isError,
-                    ...(resultMsg.durationMs !== undefined ? { durationMs: resultMsg.durationMs } : {}),
-                  });
-                }
-                if (resultMsg.toolName === 'codemode') {
-                  const details = (resultMsg as { details?: unknown }).details as
-                    | Partial<CodemodeToolDetails>
-                    | undefined;
-                  if (Array.isArray(details?.calls)) {
-                    for (const nested of details.calls) {
-                      toolCalls.push({
-                        id: `${resultMsg.toolCallId}/c${nested.id}`,
-                        name: `codemode → ${nested.name}`,
-                        args: nested.args,
+              : '';
+          };
+          let completedAgentOutput = '';
+          await runtime.commit(async (tx) => {
+            if (task.state.checkpoint.sessionMode === 'shared') {
+              const guard = await tx.doc(GenerationGuardDoc, childId);
+              guard.active = false;
+              const subCtx = await tx.doc(SubworkflowCtxDoc, childId);
+              subCtx.ancestors = [];
+              subCtx.depth = 0;
+            }
+            if (
+              currentSettled.status !== 'done' ||
+              currentSettled.type !== 'input' ||
+              currentSettled.answer === undefined
+            ) {
+              if (currentSettled.status === 'unanswered' && currentSettled.reason === 'turn_limit') {
+                const limitLabel = currentSettled.detail || `${task.input.node.config.maxTurns} turns`;
+                return failNode(
+                  tx,
+                  runtime.conversationId,
+                  task.id,
+                  tr(`Превышен лимит раундов инструментов AI-узла (maxTurns: ${limitLabel}).`),
+                );
+              }
+              const reason =
+                currentSettled.status === 'unanswered'
+                  ? currentSettled.detail || currentSettled.reason
+                  : tr('Нет ответа модели');
+              return failNode(tx, runtime.conversationId, task.id, String(reason));
+            }
+            const finalAnswerId = currentSettled.answer;
+            let output = extractAssistantEntryText(await tx.entry(AssistantEntry, finalAnswerId));
+            if (!output)
+              return failNode(
+                tx,
+                runtime.conversationId,
+                task.id,
+                tr('Модель завершила шаг без текстового ответа.'),
+              );
+            if (wantsJson) {
+              const checked = validateJsonOutput(output, schemaText);
+              if (!checked.ok) {
+                return failNode(
+                  tx,
+                  runtime.conversationId,
+                  task.id,
+                  tr(`Ответ AI-узла нарушает JSON-контракт: ${checked.error}`),
+                );
+              }
+              output = checked.normalized;
+            }
+            if (yieldVal && !evaluateCondition(yieldOp, output, yieldVal)) {
+              return failNode(
+                tx,
+                runtime.conversationId,
+                task.id,
+                tr(`Ответ AI-узла не прошёл проверку onYield (${yieldOp}: ${yieldVal}).`),
+              );
+            }
+            const usage = diffUsage(
+              sumUsageDoc(await tx.doc(UsageDoc, childId)),
+              task.state.checkpoint.baselineUsage,
+            );
+            const recent = await tx.scanEntries({ conversationId: childId, order: 'descending' }, 200);
+            const baselineEntryId = task.state.checkpoint.lastEntryIdBefore ?? 0;
+            const stepEntries = recent.items.filter((item) => Number(item.id) > baselineEntryId).reverse();
+            const toolCalls: ToolCallTrace[] = [];
+            const callIndex = new Map<string, ToolCallTrace>();
+            for (const item of stepEntries) {
+              if (AssistantEntry.is(item)) {
+                const assistantMsg = item.model?.[0];
+                if (assistantMsg?.role === 'assistant') {
+                  for (const part of assistantMsg.content) {
+                    if (part.type === 'toolCall') {
+                      const trace: ToolCallTrace = {
+                        id: part.id,
+                        name: part.name,
+                        args: JSON.stringify(part.arguments ?? {}).slice(0, 4000),
                         status: 'done',
-                        output: nested.error ?? '',
-                        isError: nested.status === 'error',
-                        ...(nested.durationMs !== undefined ? { durationMs: nested.durationMs } : {}),
-                      });
+                        output: '',
+                      };
+                      toolCalls.push(trace);
+                      callIndex.set(part.id, trace);
+                    }
+                  }
+                }
+              } else if (ToolResultEntry.is(item)) {
+                const resultMsg = item.model?.[0];
+                if (resultMsg?.role === 'toolResult') {
+                  const text = resultMsg.content
+                    .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+                    .map((part) => part.text)
+                    .join('\n')
+                    .slice(0, 8000);
+                  const target = callIndex.get(resultMsg.toolCallId);
+                  if (target) {
+                    target.output = text;
+                    target.isError = resultMsg.isError;
+                    if (resultMsg.durationMs !== undefined) target.durationMs = resultMsg.durationMs;
+                  } else {
+                    toolCalls.push({
+                      id: resultMsg.toolCallId,
+                      name: resultMsg.toolName,
+                      args: '',
+                      status: 'done',
+                      output: text,
+                      isError: resultMsg.isError,
+                      ...(resultMsg.durationMs !== undefined ? { durationMs: resultMsg.durationMs } : {}),
+                    });
+                  }
+                  if (resultMsg.toolName === 'codemode') {
+                    const details = (resultMsg as { details?: unknown }).details as
+                      | Partial<CodemodeToolDetails>
+                      | undefined;
+                    if (Array.isArray(details?.calls)) {
+                      for (const nested of details.calls) {
+                        toolCalls.push({
+                          id: `${resultMsg.toolCallId}/c${nested.id}`,
+                          name: `codemode → ${nested.name}`,
+                          args: nested.args,
+                          status: 'done',
+                          output: nested.error ?? '',
+                          isError: nested.status === 'error',
+                          ...(nested.durationMs !== undefined ? { durationMs: nested.durationMs } : {}),
+                        });
+                      }
                     }
                   }
                 }
               }
             }
-          }
-          completedAgentOutput = output;
-          return completeNode(tx, runtime.conversationId, task.id, {
-            output,
-            context: task.input.values.context,
-            branch: 'default',
-            entryId: Number(finalAnswerId),
-            ...(usage.totalTokens > 0 || usage.costTotal > 0 ? { usage } : {}),
-            ...(toolCalls.length ? { toolCalls } : {}),
-          });
-        }, ctx);
-        if (completedAgentOutput && task.input.memoryBindings?.length && memoryRef?.current) {
-          await memoryRef.current
-            .runAfterStep(
-              task.input.memoryBindings,
-              {
-                at: Date.now(),
-                workflowId: task.input.workflowId ?? '',
-                runId: String(task.id),
-                nodeId: task.input.node.id,
-                nodeLabel: task.input.node.label,
-                summary: completedAgentOutput,
-              },
-              ctx,
-            )
-            .catch(() => undefined);
-        }
-      },
-      compact: async (task, runtime, ctx) => {
-        const { childTaskId, sessionConversationId, strategy, compactionWorkflowId, instructions } =
-          task.state.checkpoint;
-        const [outcome] = await runtime.outcomes([childTaskId], ctx);
-        if (outcome.status !== 'completed') {
-          const message =
-            outcome.status === 'aborted'
-              ? 'Сжатие остановлено.'
-              : 'error' in outcome
-                ? (outcome.error?.message ?? 'Ошибка сжатия контекста.')
-                : 'Сжатие остановлено.';
-          await runtime.commit(async (tx) => {
-            if (outcome.status === 'aborted') {
-              const run = await tx.doc(RunDoc, runtime.conversationId);
-              const step = run.steps.find((s) => s.id === String(task.id));
-              if (step && step.status !== 'completed') {
-                step.status = 'aborted';
-                step.error = '';
-                step.finishedAt = Date.now();
-              }
-              return { status: 'terminal', outcome: { status: 'aborted' } };
-            }
-            return failNode(tx, runtime.conversationId, task.id, message);
-          }, ctx);
-          return;
-        }
-
-        const result = outcome.result;
-        if (result.submissionId) {
-          const convHandle = await runtime.conversation(sessionConversationId, ctx);
-          await convHandle?.waitForIdle(ctx);
-        }
-
-        const active =
-          !result.entryId && !result.submissionId
-            ? await runtime.context(sessionConversationId, ctx)
-            : undefined;
-
-        if (
-          !result.entryId &&
-          !result.submissionId &&
-          active &&
-          active.entries.length >= 2 &&
-          strategy === 'workflow'
-        ) {
-          const saved = await runtime.snapshot(WorkflowDoc, compactionWorkflowId, ctx);
-          if (!saved?.revision) {
-            await runtime.commit(
-              (tx) =>
-                failNode(
-                  tx,
-                  runtime.conversationId,
-                  task.id,
-                  'Граф-компрессор не найден. Сохраните его в библиотеке.',
-                ),
-              ctx,
-            );
-            return;
-          }
-          let graph: Diagram;
-          try {
-            graph = parseDiagram(saved.workflow);
-          } catch (error) {
-            await runtime.commit(
-              (tx) =>
-                failNode(
-                  tx,
-                  runtime.conversationId,
-                  task.id,
-                  error instanceof Error ? error.message : 'Некорректный граф-компрессор.',
-                ),
-              ctx,
-            );
-            return;
-          }
-          const issues = validateWorkflow(graph);
-          if (issues.length) {
-            await runtime.commit(
-              (tx) => failNode(tx, runtime.conversationId, task.id, issues.map((i) => i.message).join('\n')),
-              ctx,
-            );
-            return;
-          }
-          if (graph.nodes.some((n) => n.type === 'approval')) {
-            await runtime.commit(
-              (tx) =>
-                failNode(
-                  tx,
-                  runtime.conversationId,
-                  task.id,
-                  'Граф-компрессор не может содержать узлы подтверждения человеком.',
-                ),
-              ctx,
-            );
-            return;
-          }
-          const compressorInput = formatCompressorInput(active.messages, instructions);
-          await runtime.commit(async (tx) => {
-            const state = await tx.doc(WorkspaceDoc);
-            state.workflowIndex ??= [];
-            if (!state.workflowIndex.some((w) => w.id === compactionWorkflowId)) {
-              return failNode(
-                tx,
-                runtime.conversationId,
-                task.id,
-                'Граф-компрессор не найден. Сохраните его в библиотеке.',
-              );
-            }
-            const conv = await tx.createConversation({ ownership: { kind: 'ownerless' } });
-            const graphTaskId = await tx.createTask(
-              graphTaskRef?.current ?? ThinkingGraphWithPorts,
-              { graph, input: compressorInput, reused: [] },
-              { ownership: { kind: 'conversation' }, conversationId: conv.id },
-            );
-            const runId = crypto.randomUUID();
-            const ref: RunRef = {
-              id: runId,
-              workflowId: compactionWorkflowId,
-              conversationId: conv.id,
-              taskId: graphTaskId,
-              requestId: `compact-node-${task.id}`,
-              revision: saved.revision,
-              input: compressorInput,
-            };
-            const run = await tx.doc(RunDoc, conv.id);
-            Object.assign(run, {
-              id: ref.id,
-              workflowId: compactionWorkflowId,
-              title: saved.workflow.title,
-              revision: saved.revision,
-              input: compressorInput,
-              startedAt: Date.now(),
-              taskId: String(graphTaskId),
-              graph,
-              steps: [],
-              decisions: [],
-              pending: null,
+            completedAgentOutput = output;
+            return completeNode(tx, runtime.conversationId, task.id, {
+              output,
+              context: task.input.values.context,
+              branch: 'default',
+              entryId: Number(finalAnswerId),
+              ...(usage.totalTokens > 0 || usage.costTotal > 0 ? { usage } : {}),
+              ...(toolCalls.length ? { toolCalls } : {}),
             });
-            state.runs.push(ref);
-            return {
-              status: 'waiting',
-              on: [graphTaskId],
-              policy: 'allSettled',
-              checkpoint: {
-                phase: 'compactWorkflow',
-                graphTaskId,
-                graphConversationId: conv.id,
-                sessionConversationId,
-                strategy,
-                compactionWorkflowId,
-              },
-            };
           }, ctx);
-          return;
-        }
-
-        await runtime.commit(async (tx) => {
-          let entryId = result.entryId ? Number(result.entryId) : undefined;
-          if (!entryId && result.submissionId) {
-            const latestCompaction = (
-              await tx.scanEntries({ conversationId: sessionConversationId, order: 'descending' }, 10)
-            ).items.find((entry) => CompactionEntry.is(entry));
-            if (latestCompaction) entryId = Number(latestCompaction.id);
+          if (completedAgentOutput && task.input.memoryBindings?.length && memoryRef?.current) {
+            await memoryRef.current
+              .runAfterStep(
+                task.input.memoryBindings,
+                {
+                  at: Date.now(),
+                  workflowId: task.input.workflowId ?? '',
+                  runId: String(task.id),
+                  nodeId: task.input.node.id,
+                  nodeLabel: task.input.node.label,
+                  summary: completedAgentOutput,
+                },
+                ctx,
+              )
+              .catch(() => undefined);
           }
-          if (!entryId && active && active.entries.length >= 2) {
-            const summary = buildCompactionSummary(strategy, active.messages, instructions);
+        }),
+      compact: async (task, runtime, ctx) =>
+        runWithLocale(task.input.locale, async () => {
+          const { childTaskId, sessionConversationId, strategy, compactionWorkflowId, instructions } =
+            task.state.checkpoint;
+          const [outcome] = await runtime.outcomes([childTaskId], ctx);
+          if (outcome.status !== 'completed') {
+            const message =
+              outcome.status === 'aborted'
+                ? tr('Сжатие остановлено.')
+                : 'error' in outcome
+                  ? tr(outcome.error?.message ?? 'Ошибка сжатия контекста.')
+                  : tr('Сжатие остановлено.');
+            await runtime.commit(async (tx) => {
+              if (outcome.status === 'aborted') {
+                const run = await tx.doc(RunDoc, runtime.conversationId);
+                const step = run.steps.find((s) => s.id === String(task.id));
+                if (step && step.status !== 'completed') {
+                  step.status = 'aborted';
+                  step.error = '';
+                  step.finishedAt = Date.now();
+                }
+                return { status: 'terminal', outcome: { status: 'aborted' } };
+              }
+              return failNode(tx, runtime.conversationId, task.id, message);
+            }, ctx);
+            return;
+          }
+
+          const result = outcome.result;
+          if (result.submissionId) {
+            const convHandle = await runtime.conversation(sessionConversationId, ctx);
+            await convHandle?.waitForIdle(ctx);
+          }
+
+          const active =
+            !result.entryId && !result.submissionId
+              ? await runtime.context(sessionConversationId, ctx)
+              : undefined;
+
+          if (
+            !result.entryId &&
+            !result.submissionId &&
+            active &&
+            active.entries.length >= 2 &&
+            strategy === 'workflow'
+          ) {
+            const saved = await runtime.snapshot(WorkflowDoc, compactionWorkflowId, ctx);
+            if (!saved?.revision) {
+              await runtime.commit(
+                (tx) =>
+                  failNode(
+                    tx,
+                    runtime.conversationId,
+                    task.id,
+                    tr('Граф-компрессор не найден. Сохраните его в библиотеке.'),
+                  ),
+                ctx,
+              );
+              return;
+            }
+            let graph: Diagram;
+            try {
+              graph = parseDiagram(saved.workflow);
+            } catch (error) {
+              await runtime.commit(
+                (tx) =>
+                  failNode(
+                    tx,
+                    runtime.conversationId,
+                    task.id,
+                    tr(error instanceof Error ? error.message : 'Некорректный граф-компрессор.'),
+                  ),
+                ctx,
+              );
+              return;
+            }
+            const issues = validateWorkflow(graph);
+            if (issues.length) {
+              await runtime.commit(
+                (tx) =>
+                  failNode(tx, runtime.conversationId, task.id, issues.map((i) => i.message).join('\n')),
+                ctx,
+              );
+              return;
+            }
+            if (graph.nodes.some((n) => n.type === 'approval')) {
+              await runtime.commit(
+                (tx) =>
+                  failNode(
+                    tx,
+                    runtime.conversationId,
+                    task.id,
+                    tr('Граф-компрессор не может содержать узлы подтверждения человеком.'),
+                  ),
+                ctx,
+              );
+              return;
+            }
+            const compressorInput = formatCompressorInput(active.messages, instructions);
+            await runtime.commit(async (tx) => {
+              const state = await tx.doc(WorkspaceDoc);
+              state.workflowIndex ??= [];
+              if (!state.workflowIndex.some((w) => w.id === compactionWorkflowId)) {
+                return failNode(
+                  tx,
+                  runtime.conversationId,
+                  task.id,
+                  tr('Граф-компрессор не найден. Сохраните его в библиотеке.'),
+                );
+              }
+              const conv = await tx.createConversation({ ownership: { kind: 'ownerless' } });
+              const graphTaskId = await tx.createTask(
+                graphTaskRef?.current ?? ThinkingGraphWithPorts,
+                { graph, input: compressorInput, reused: [], locale: task.input.locale },
+                { ownership: { kind: 'conversation' }, conversationId: conv.id },
+              );
+              const runId = crypto.randomUUID();
+              const ref: RunRef = {
+                id: runId,
+                workflowId: compactionWorkflowId,
+                conversationId: conv.id,
+                taskId: graphTaskId,
+                requestId: `compact-node-${task.id}`,
+                revision: saved.revision,
+                input: compressorInput,
+              };
+              const run = await tx.doc(RunDoc, conv.id);
+              Object.assign(run, {
+                id: ref.id,
+                workflowId: compactionWorkflowId,
+                title: saved.workflow.title,
+                revision: saved.revision,
+                input: compressorInput,
+                startedAt: Date.now(),
+                taskId: String(graphTaskId),
+                graph,
+                steps: [],
+                decisions: [],
+                pending: null,
+              });
+              state.runs.push(ref);
+              return {
+                status: 'waiting',
+                on: [graphTaskId],
+                policy: 'allSettled',
+                checkpoint: {
+                  phase: 'compactWorkflow',
+                  graphTaskId,
+                  graphConversationId: conv.id,
+                  sessionConversationId,
+                  strategy,
+                  compactionWorkflowId,
+                },
+              };
+            }, ctx);
+            return;
+          }
+
+          await runtime.commit(async (tx) => {
+            let entryId = result.entryId ? Number(result.entryId) : undefined;
+            if (!entryId && result.submissionId) {
+              const latestCompaction = (
+                await tx.scanEntries({ conversationId: sessionConversationId, order: 'descending' }, 10)
+              ).items.find((entry) => CompactionEntry.is(entry));
+              if (latestCompaction) entryId = Number(latestCompaction.id);
+            }
+            if (!entryId && active && active.entries.length >= 2) {
+              const summary = buildCompactionSummary(strategy, active.messages, instructions);
+              const lastKept = [...active.entries]
+                .reverse()
+                .find((entry) => entry.model?.[0]?.role === 'user' || entry.model?.[0]?.role === 'assistant');
+              const head: EntryId | 'self' =
+                lastKept && lastKept.id !== active.entries[0].id ? lastKept.id : 'self';
+              const appended = await tx.appendEntry(sessionConversationId, {
+                kind: 'weltsicht.compaction',
+                head,
+                model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: Date.now() }],
+                data: { reason: 'manual', strategy },
+              });
+              entryId = Number(appended.id);
+            }
+            return completeNode(tx, runtime.conversationId, task.id, {
+              output: task.input.values.previous,
+              context: task.input.values.context,
+              branch: 'default',
+              ...(entryId ? { entryId } : {}),
+            });
+          }, ctx);
+        }),
+      compactWorkflow: async (task, runtime, ctx) =>
+        runWithLocale(task.input.locale, async () => {
+          const { graphTaskId, graphConversationId, sessionConversationId, strategy, compactionWorkflowId } =
+            task.state.checkpoint;
+          const [outcome] = await runtime.outcomes([graphTaskId], ctx);
+          const finalRun = await runtime.snapshot(RunDoc, graphConversationId, ctx);
+          if (outcome.status !== 'completed' || finalRun?.status !== 'completed' || !finalRun.output.trim()) {
+            const message =
+              outcome.status === 'aborted'
+                ? tr('Граф-компрессор остановлен.')
+                : tr(finalRun?.error || 'Граф-компрессор завершился без текстового резюме.');
+            await runtime.commit((tx) => failNode(tx, runtime.conversationId, task.id, message), ctx);
+            return;
+          }
+          const summary = finalRun.output.trim();
+          const active = await runtime.context(sessionConversationId, ctx);
+          await runtime.commit(async (tx) => {
             const lastKept = [...active.entries]
               .reverse()
               .find((entry) => entry.model?.[0]?.role === 'user' || entry.model?.[0]?.role === 'assistant');
             const head: EntryId | 'self' =
-              lastKept && lastKept.id !== active.entries[0].id ? lastKept.id : 'self';
+              active.entries.length && lastKept && lastKept.id !== active.entries[0].id
+                ? lastKept.id
+                : 'self';
             const appended = await tx.appendEntry(sessionConversationId, {
               kind: 'weltsicht.compaction',
               head,
               model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: Date.now() }],
-              data: { reason: 'manual', strategy },
+              data: { reason: 'manual', strategy, workflowId: compactionWorkflowId },
             });
-            entryId = Number(appended.id);
-          }
-          return completeNode(tx, runtime.conversationId, task.id, {
-            output: task.input.values.previous,
-            context: task.input.values.context,
-            branch: 'default',
-            ...(entryId ? { entryId } : {}),
-          });
-        }, ctx);
-      },
-      compactWorkflow: async (task, runtime, ctx) => {
-        const { graphTaskId, graphConversationId, sessionConversationId, strategy, compactionWorkflowId } =
-          task.state.checkpoint;
-        const [outcome] = await runtime.outcomes([graphTaskId], ctx);
-        const finalRun = await runtime.snapshot(RunDoc, graphConversationId, ctx);
-        if (outcome.status !== 'completed' || finalRun?.status !== 'completed' || !finalRun.output.trim()) {
-          const message =
-            outcome.status === 'aborted'
-              ? 'Граф-компрессор остановлен.'
-              : finalRun?.error || 'Граф-компрессор завершился без текстового резюме.';
-          await runtime.commit((tx) => failNode(tx, runtime.conversationId, task.id, message), ctx);
-          return;
-        }
-        const summary = finalRun.output.trim();
-        const active = await runtime.context(sessionConversationId, ctx);
-        await runtime.commit(async (tx) => {
-          const lastKept = [...active.entries]
-            .reverse()
-            .find((entry) => entry.model?.[0]?.role === 'user' || entry.model?.[0]?.role === 'assistant');
-          const head: EntryId | 'self' =
-            active.entries.length && lastKept && lastKept.id !== active.entries[0].id ? lastKept.id : 'self';
-          const appended = await tx.appendEntry(sessionConversationId, {
-            kind: 'weltsicht.compaction',
-            head,
-            model: [{ role: 'user', content: [{ type: 'text', text: summary }], timestamp: Date.now() }],
-            data: { reason: 'manual', strategy, workflowId: compactionWorkflowId },
-          });
-          return completeNode(tx, runtime.conversationId, task.id, {
-            output: task.input.values.previous,
-            context: task.input.values.context,
-            branch: 'default',
-            entryId: Number(appended.id),
-          });
-        }, ctx);
-      },
+            return completeNode(tx, runtime.conversationId, task.id, {
+              output: task.input.values.previous,
+              context: task.input.values.context,
+              branch: 'default',
+              entryId: Number(appended.id),
+            });
+          }, ctx);
+        }),
       wake: (task, runtime, ctx) =>
         runtime.commit(
           (tx) =>
@@ -1180,7 +1207,7 @@ export function createThinkingNode(
 export const ThinkingNode = createThinkingNode();
 
 type Token = { nodeId: string; values: Values };
-type GraphInput = { graph: Diagram; input: string };
+type GraphInput = { graph: Diagram; input: string; locale?: Locale };
 type GraphPhase =
   | { phase: 'dispatch'; queue: Token[]; count: number }
   | { phase: 'collect'; queue: Token[]; count: number; child: TaskId<NodeResult>; nodeId: string };
@@ -1198,87 +1225,94 @@ export const ThinkingGraph = defineTask<GraphInput, GraphPhase, string>({
     count: 0,
   }),
   phases: {
-    dispatch: async (task, runtime, ctx) => {
-      const { queue, count } = task.state.checkpoint;
-      await runtime.commit(async (tx) => {
-        const run = await tx.doc(RunDoc, runtime.conversationId);
-        if (!queue.length) {
-          run.status = 'completed';
-          run.finishedAt = runtime.now();
-          return { status: 'terminal', outcome: { status: 'completed', result: run.output } };
-        }
-        if (count >= 200) {
-          run.status = 'failed';
-          run.error = 'Превышен лимит: 200 исполненных шагов за запуск.';
-          run.finishedAt = runtime.now();
-          return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
-        }
-        const next = queue[0];
-        const node = task.input.graph.nodes.find((n) => n.id === next.nodeId)!;
-        const child = await tx.createTask(
-          ThinkingNode,
-          { node, values: next.values },
-          { ownership: { kind: 'task', taskId: task.id } },
-        );
-        run.steps.push({
-          id: String(child),
-          nodeId: node.id,
-          label: node.label,
-          type: node.type,
-          status: 'running',
-          input: node.type === 'agent' ? interpolate(node.config.prompt, next.values) : next.values.previous,
-          output: '',
-          context: next.values.context,
-          instructions: node.type === 'agent' ? node.config.instructions : '',
-          branch: '',
-          error: '',
-          startedAt: runtime.now(),
-          finishedAt: 0,
-        });
-        return {
-          status: 'waiting',
-          checkpoint: { phase: 'collect', queue, count: count + 1, child, nodeId: node.id },
-          on: [child],
-          policy: 'allSettled',
-        };
-      }, ctx);
-    },
-    collect: async (task, runtime, ctx) => {
-      const { child, queue, count, nodeId } = task.state.checkpoint;
-      const [outcome] = await runtime.outcomes([child], ctx);
-      await runtime.commit(async (tx) => {
-        const run = await tx.doc(RunDoc, runtime.conversationId);
-        if (outcome.status !== 'completed') {
-          const error =
-            'error' in outcome
-              ? (outcome.error?.message ?? `Шаг завершён: ${outcome.status}`)
-              : `Шаг завершён: ${outcome.status}`;
-          run.status = 'failed';
-          run.error = error;
-          run.finishedAt = runtime.now();
-          const step = run.steps.find((s) => s.id === String(child));
-          if (step) {
-            step.status = 'failed';
-            step.error = error;
-            step.finishedAt = runtime.now();
+    dispatch: async (task, runtime, ctx) =>
+      runWithLocale(task.input.locale, async () => {
+        const { queue, count } = task.state.checkpoint;
+        await runtime.commit(async (tx) => {
+          const run = await tx.doc(RunDoc, runtime.conversationId);
+          if (!queue.length) {
+            run.status = 'completed';
+            run.finishedAt = runtime.now();
+            return { status: 'terminal', outcome: { status: 'completed', result: run.output } };
           }
-          return { status: 'terminal', outcome: { status: 'failed', error: { message: error } } };
-        }
-        const result = outcome.result;
-        const node = task.input.graph.nodes.find((n) => n.id === nodeId)!;
-        if (node.type === 'output') run.output = [run.output, result.output].filter(Boolean).join('\n\n');
-        const successors = task.input.graph.links
-          .filter((l) => l.from === nodeId && l.output === result.branch)
-          .map((l) => ({
-            nodeId: l.to,
-            values: { input: task.input.input, previous: result.output, context: result.context },
-          }));
-        return {
-          status: 'running',
-          checkpoint: { phase: 'dispatch', count, queue: [...queue.slice(1), ...successors] },
-        };
-      }, ctx);
-    },
+          if (count >= 200) {
+            run.status = 'failed';
+            run.error = tr('Превышен лимит: 200 исполненных шагов за запуск.');
+            run.finishedAt = runtime.now();
+            return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
+          }
+          const next = queue[0];
+          const node = task.input.graph.nodes.find((n) => n.id === next.nodeId)!;
+          const child = await tx.createTask(
+            ThinkingNode,
+            {
+              node,
+              values: next.values,
+              ...(task.input.locale ? { locale: task.input.locale } : {}),
+            },
+            { ownership: { kind: 'task', taskId: task.id } },
+          );
+          run.steps.push({
+            id: String(child),
+            nodeId: node.id,
+            label: node.label,
+            type: node.type,
+            status: 'running',
+            input:
+              node.type === 'agent' ? interpolate(node.config.prompt, next.values) : next.values.previous,
+            output: '',
+            context: next.values.context,
+            instructions: node.type === 'agent' ? node.config.instructions : '',
+            branch: '',
+            error: '',
+            startedAt: runtime.now(),
+            finishedAt: 0,
+          });
+          return {
+            status: 'waiting',
+            checkpoint: { phase: 'collect', queue, count: count + 1, child, nodeId: node.id },
+            on: [child],
+            policy: 'allSettled',
+          };
+        }, ctx);
+      }),
+    collect: async (task, runtime, ctx) =>
+      runWithLocale(task.input.locale, async () => {
+        const { child, queue, count, nodeId } = task.state.checkpoint;
+        const [outcome] = await runtime.outcomes([child], ctx);
+        await runtime.commit(async (tx) => {
+          const run = await tx.doc(RunDoc, runtime.conversationId);
+          if (outcome.status !== 'completed') {
+            const error =
+              'error' in outcome
+                ? tr(outcome.error?.message ?? `Шаг завершён: ${outcome.status}`)
+                : tr(`Шаг завершён: ${outcome.status}`);
+            run.status = 'failed';
+            run.error = error;
+            run.finishedAt = runtime.now();
+            const step = run.steps.find((s) => s.id === String(child));
+            if (step) {
+              step.status = 'failed';
+              step.error = error;
+              step.finishedAt = runtime.now();
+            }
+            return { status: 'terminal', outcome: { status: 'failed', error: { message: error } } };
+          }
+          const result = outcome.result;
+          const node = task.input.graph.nodes.find((n) => n.id === nodeId)!;
+          if (node.type === 'output') run.output = [run.output, result.output].filter(Boolean).join('\n\n');
+          const successors = task.input.graph.links
+            .filter((l) => l.from === nodeId && l.output === result.branch)
+            .map((l) => ({
+              nodeId: l.to,
+              values: { input: task.input.input, previous: result.output, context: result.context },
+            }));
+          return {
+            status: 'running',
+            checkpoint: { phase: 'dispatch', count, queue: [...queue.slice(1), ...successors] },
+          };
+        }, ctx);
+      }),
   },
   abort: (_task, runtime, ctx) =>
     runtime.commit(async (tx) => {
@@ -1616,6 +1650,7 @@ export async function openRuntime(
           graph,
           input,
           reused,
+          locale: currentLocale(),
           subworkflowContext: effectiveSubCtx,
           ...(sessionLink
             ? { sessionId: sessionLink.sessionId, sessionConversationId: sessionLink.sessionConversationId }
@@ -1703,7 +1738,7 @@ export async function openRuntime(
             if (!taskInput.trim() || taskInput.length > 20000) {
               return {
                 isError: true,
-                output: [{ type: 'text', text: 'Укажите входной текст до 20 000 символов.' }],
+                output: [{ type: 'text', text: tr('Укажите входной текст до 20 000 символов.') }],
               };
             }
             const subCtx = await api.snapshot(SubworkflowCtxDoc, api.conversationId, toolCtx);
@@ -1715,7 +1750,9 @@ export async function openRuntime(
                 output: [
                   {
                     type: 'text',
-                    text: `Обнаружен рекурсивный вызов графа-агента (${[...ancestors, targetWorkflowId].join(' → ')}).`,
+                    text: tr(
+                      `Обнаружен рекурсивный вызов графа-агента (${[...ancestors, targetWorkflowId].join(' → ')}).`,
+                    ),
                   },
                 ],
               };
@@ -1726,7 +1763,9 @@ export async function openRuntime(
                 output: [
                   {
                     type: 'text',
-                    text: `Превышена максимальная глубина вложенных графов-агентов (${MAX_SUBWORKFLOW_DEPTH}).`,
+                    text: tr(
+                      `Превышена максимальная глубина вложенных графов-агентов (${MAX_SUBWORKFLOW_DEPTH}).`,
+                    ),
                   },
                 ],
               };
@@ -1739,7 +1778,7 @@ export async function openRuntime(
             if (!latestSaved || !latestSaved.revision) {
               return {
                 isError: true,
-                output: [{ type: 'text', text: `Дочерний граф «${targetWorkflowId}» не найден.` }],
+                output: [{ type: 'text', text: tr(`Дочерний граф «${targetWorkflowId}» не найден.`) }],
               };
             }
             if (latestSaved.workflow.nodes.some((n) => n.type === 'approval' && n.config.seconds === 0)) {
@@ -1748,7 +1787,9 @@ export async function openRuntime(
                 output: [
                   {
                     type: 'text',
-                    text: 'Нельзя вызвать граф с интерактивным подтверждением без таймаута как инструмент.',
+                    text: tr(
+                      'Нельзя вызвать граф с интерактивным подтверждением без таймаута как инструмент.',
+                    ),
                   },
                 ],
               };
@@ -1792,7 +1833,7 @@ export async function openRuntime(
               );
               if (finalRun?.status === 'completed') {
                 return {
-                  output: [{ type: 'text', text: finalRun.output || '(пустой результат)' }],
+                  output: [{ type: 'text', text: finalRun.output || tr('(пустой результат)') }],
                 };
               }
               return {
@@ -1800,9 +1841,10 @@ export async function openRuntime(
                 output: [
                   {
                     type: 'text',
-                    text:
+                    text: tr(
                       finalRun?.error ||
-                      `Дочерний граф «${targetWorkflowId}» завершился со статусом ${finalRun?.status ?? 'unknown'}.`,
+                        `Дочерний граф «${targetWorkflowId}» завершился со статусом ${finalRun?.status ?? 'unknown'}.`,
+                    ),
                   },
                 ],
               };
@@ -1812,10 +1854,11 @@ export async function openRuntime(
                 output: [
                   {
                     type: 'text',
-                    text:
+                    text: tr(
                       error instanceof Error
                         ? error.message
                         : `Ошибка запуска дочернего графа «${targetWorkflowId}».`,
+                    ),
                   },
                 ],
               };
@@ -2369,7 +2412,7 @@ export async function openRuntime(
         )
         .map((entry) => ({
           name: entry.tool.name,
-          description: entry.tool.description,
+          description: tr(entry.tool.description),
           source:
             entry.extension.name === 'weltsicht-mcp' || entry.extension.name.startsWith('weltsicht-mcp:')
               ? 'mcp'
@@ -3358,13 +3401,16 @@ export async function openRuntime(
         evalCase: EvalCase,
         candidateOutput: string,
       ): Promise<{ pass: boolean; reason: string }> => {
+        const judgeLocale = currentLocale();
         const model = await resolveJudgeModel(evalCase);
         const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
         await conv.configure(
           {
             model,
             instructions:
-              'Ты строгий судья качества ответа AI-агента. Верни ТОЛЬКО JSON без комментариев и markdown-блоков в формате: {"pass": true|false, "reason": "краткое объяснение"}',
+              judgeLocale === 'en'
+                ? 'You are a strict quality judge for an AI agent response. Return ONLY valid JSON with no commentary or markdown fences: {"pass": true|false, "reason": "short explanation"}'
+                : 'Ты строгий судья качества ответа AI-агента. Верни ТОЛЬКО JSON без комментариев и markdown-блоков в формате: {"pass": true|false, "reason": "краткое объяснение"}',
             tools: [],
             extensions: { remove: [codemodeExtension, toolSearchExtension] },
           },
@@ -3373,13 +3419,16 @@ export async function openRuntime(
         const submission = await conv.submit(
           {
             type: 'input',
-            content: `Входная задача:\n${evalCase.input}\n\nКритерий / рубрика оценки:\n${evalCase.expected}\n\nОтвет кандидата:\n${candidateOutput}`,
+            content:
+              judgeLocale === 'en'
+                ? `Input task:\n${evalCase.input}\n\nEvaluation criteria / rubric:\n${evalCase.expected}\n\nCandidate output:\n${candidateOutput}`
+                : `Входная задача:\n${evalCase.input}\n\nКритерий / рубрика оценки:\n${evalCase.expected}\n\nОтвет кандидата:\n${candidateOutput}`,
           },
           context,
         );
         const settled = await submission.wait(context);
         if (settled.status !== 'done' || settled.type !== 'input' || settled.answer === undefined) {
-          return { pass: false, reason: 'LLM-судья не смог оценить ответ.' };
+          return { pass: false, reason: tr('LLM-судья не смог оценить ответ.', judgeLocale) };
         }
         const page = await conv.entries({ order: 'descending' }, 5, undefined, context);
         const entry = page.items.find((item) => item.id === settled.answer);
@@ -3391,7 +3440,8 @@ export async function openRuntime(
                 .map((part) => part.text)
                 .join('\n')
             : '';
-        if (!rawText.trim()) return { pass: false, reason: 'LLM-судья вернул пустой ответ.' };
+        if (!rawText.trim())
+          return { pass: false, reason: tr('LLM-судья вернул пустой ответ.', judgeLocale) };
         const candidate = extractJsonCandidate(rawText);
         let parsed: unknown;
         try {
@@ -3403,16 +3453,16 @@ export async function openRuntime(
             try {
               parsed = JSON.parse(candidate.slice(s, e + 1));
             } catch {
-              return { pass: false, reason: 'LLM-судья вернул некорректный JSON.' };
+              return { pass: false, reason: tr('LLM-судья вернул некорректный JSON.', judgeLocale) };
             }
           } else {
-            return { pass: false, reason: 'LLM-судья вернул некорректный JSON.' };
+            return { pass: false, reason: tr('LLM-судья вернул некорректный JSON.', judgeLocale) };
           }
         }
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           return {
             pass: false,
-            reason: 'LLM-судья должен вернуть JSON-объект {"pass":boolean,"reason":string}.',
+            reason: tr('LLM-судья должен вернуть JSON-объект {"pass":boolean,"reason":string}.', judgeLocale),
           };
         }
         const rec = parsed as Record<string, unknown>;
@@ -3450,10 +3500,10 @@ export async function openRuntime(
         let judgeVerdict: string | undefined;
         if (finalRun.status !== 'completed') {
           passed = false;
-          reason = finalRun.error || `Запуск завершился со статусом ${finalRun.status}.`;
+          reason = tr(finalRun.error || `Запуск завершился со статусом ${finalRun.status}.`);
         } else if (evalCase.assertion === 'not_empty') {
           passed = finalRun.output.trim().length > 0;
-          if (!passed) reason = 'Получен пустой ответ.';
+          if (!passed) reason = tr('Получен пустой ответ.');
         } else if (evalCase.assertion === 'json_schema') {
           const check = validateJsonOutput(finalRun.output, evalCase.expected);
           passed = check.ok;
@@ -3462,18 +3512,18 @@ export async function openRuntime(
           const judge = await runJudge(evalCase, finalRun.output);
           passed = judge.pass;
           judgeVerdict = judge.reason;
-          if (!passed) reason = judge.reason || 'Не прошёл оценку LLM-судьи.';
+          if (!passed) reason = judge.reason || tr('Не прошёл оценку LLM-судьи.');
         } else {
           passed = evaluateCondition(evalCase.assertion, finalRun.output, evalCase.expected);
-          if (!passed) reason = `Ответ не удовлетворяет правилу «${evalCase.assertion}».`;
+          if (!passed) reason = tr(`Ответ не удовлетворяет правилу «${evalCase.assertion}».`);
         }
 
         if (passed && evalCase.maxTokens && totalTokens > evalCase.maxTokens) {
           passed = false;
-          reason = `Превышен бюджет токенов кейса (${totalTokens} > ${evalCase.maxTokens}).`;
+          reason = tr(`Превышен бюджет токенов кейса (${totalTokens} > ${evalCase.maxTokens}).`);
         } else if (passed && evalCase.maxDurationMs && durationMs > evalCase.maxDurationMs) {
           passed = false;
-          reason = `Превышен лимит времени кейса (${durationMs} мс > ${evalCase.maxDurationMs} мс).`;
+          reason = tr(`Превышен лимит времени кейса (${durationMs} мс > ${evalCase.maxDurationMs} мс).`);
         }
 
         results.push({

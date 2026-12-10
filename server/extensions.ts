@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import type { Extension, Registry } from '@earendil-works/pi-durable';
 import type { WorkspaceExtensionStatus } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { tr } from './locale.js';
 import { assertInsideCwd } from './sessions.js';
 
 const RESERVED_EXTENSIONS = new Set([
@@ -177,9 +178,14 @@ export function createExtensionLoader(registry: Registry) {
     return results.map((item) => ({ ...item, tools: [...item.tools] }));
   };
 
+  const formatStatus = (item: WorkspaceExtensionStatus): WorkspaceExtensionStatus => ({
+    ...item,
+    tools: [...item.tools],
+    ...(item.error ? { error: tr(item.error) } : {}),
+  });
+
   return {
-    status: (): WorkspaceExtensionStatus[] =>
-      latestStatuses.map((item) => ({ ...item, tools: [...item.tools] })),
+    status: (): WorkspaceExtensionStatus[] => latestStatuses.map(formatStatus),
     load,
     clear,
     isWorkspaceExtension: (name: string) => loadedNames.has(name),

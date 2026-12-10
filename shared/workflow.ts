@@ -1741,37 +1741,38 @@ function checkJsonSchemaNode(
   value: unknown,
   schema: Record<string, unknown>,
   pathLabel: string,
+  locale: Locale = getActiveLocale(),
 ): string | null {
   const expectedType = schema['type'];
   if (typeof expectedType === 'string') {
     if (expectedType === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) {
-      return tr(`Поле ${pathLabel} должно быть JSON-объектом.`);
+      return tr(`Поле ${pathLabel} должно быть JSON-объектом.`, locale);
     }
     if (expectedType === 'array' && !Array.isArray(value)) {
-      return tr(`Поле ${pathLabel} должно быть массивом.`);
+      return tr(`Поле ${pathLabel} должно быть массивом.`, locale);
     }
     if (expectedType === 'string' && typeof value !== 'string') {
-      return tr(`Поле ${pathLabel} должно быть строкой.`);
+      return tr(`Поле ${pathLabel} должно быть строкой.`, locale);
     }
     if (expectedType === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
-      return tr(`Поле ${pathLabel} должно быть числом.`);
+      return tr(`Поле ${pathLabel} должно быть числом.`, locale);
     }
     if (expectedType === 'integer' && (typeof value !== 'number' || !Number.isInteger(value))) {
-      return tr(`Поле ${pathLabel} должно быть целым числом.`);
+      return tr(`Поле ${pathLabel} должно быть целым числом.`, locale);
     }
     if (expectedType === 'boolean' && typeof value !== 'boolean') {
-      return tr(`Поле ${pathLabel} должно быть булевым значением.`);
+      return tr(`Поле ${pathLabel} должно быть булевым значением.`, locale);
     }
   }
   if (Array.isArray(schema['enum']) && !schema['enum'].some((item) => item === value)) {
-    return tr(`Поле ${pathLabel} не входит в допустимые значения enum.`);
+    return tr(`Поле ${pathLabel} не входит в допустимые значения enum.`, locale);
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const rec = value as Record<string, unknown>;
     if (Array.isArray(schema['required'])) {
       for (const reqKey of schema['required']) {
         if (typeof reqKey === 'string' && !Object.hasOwn(rec, reqKey)) {
-          return tr(`Отсутствует обязательное поле «${reqKey}».`);
+          return tr(`Отсутствует обязательное поле «${reqKey}».`, locale);
         }
       }
     }
@@ -1788,6 +1789,7 @@ function checkJsonSchemaNode(
             rec[propKey],
             propSchema as Record<string, unknown>,
             `${pathLabel}.${propKey}`,
+            locale,
           );
           if (err) return err;
         }
@@ -1802,7 +1804,7 @@ function checkJsonSchemaNode(
   ) {
     const itemSchema = schema['items'] as Record<string, unknown>;
     for (let i = 0; i < value.length; i++) {
-      const err = checkJsonSchemaNode(value[i], itemSchema, `${pathLabel}[${i}]`);
+      const err = checkJsonSchemaNode(value[i], itemSchema, `${pathLabel}[${i}]`, locale);
       if (err) return err;
     }
   }
@@ -1812,24 +1814,25 @@ function checkJsonSchemaNode(
 export function validateJsonOutput(
   rawOutput: string,
   rawSchema: string,
+  locale: Locale = getActiveLocale(),
 ): { ok: true; normalized: string } | { ok: false; error: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(extractJsonCandidate(rawOutput));
   } catch {
-    return { ok: false, error: tr('Ответ не является корректным JSON.') };
+    return { ok: false, error: tr('Ответ не является корректным JSON.', locale) };
   }
   if (rawSchema.trim()) {
     let schemaObj: unknown;
     try {
       schemaObj = JSON.parse(rawSchema);
     } catch {
-      return { ok: false, error: tr('Указана некорректная JSON Schema в настройках узла.') };
+      return { ok: false, error: tr('Указана некорректная JSON Schema в настройках узла.', locale) };
     }
     if (!schemaObj || typeof schemaObj !== 'object' || Array.isArray(schemaObj)) {
-      return { ok: false, error: tr('JSON Schema должна быть JSON-объектом.') };
+      return { ok: false, error: tr('JSON Schema должна быть JSON-объектом.', locale) };
     }
-    const err = checkJsonSchemaNode(parsed, schemaObj as Record<string, unknown>, '$');
+    const err = checkJsonSchemaNode(parsed, schemaObj as Record<string, unknown>, '$', locale);
     if (err) return { ok: false, error: err };
   }
   return { ok: true, normalized: JSON.stringify(parsed, null, 2) };

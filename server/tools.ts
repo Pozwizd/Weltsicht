@@ -8,6 +8,7 @@ import type { ToolRegistration } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { KnowledgeDocSummary } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { tr } from './locale.js';
 
 const MAX_KNOWLEDGE_FILES = 100;
 const MAX_KNOWLEDGE_BYTES = 500_000;
@@ -253,7 +254,7 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
     reader.releaseLock();
   }
   const text = Buffer.concat(chunks).toString('utf8');
-  return truncated ? `${text}\n\n[обрезано до 64 КБ]` : text;
+  return truncated ? `${text}\n\n${tr('[обрезано до 64 КБ]')}` : text;
 }
 
 export function createBuiltinTools(
@@ -271,9 +272,10 @@ export function createBuiltinTools(
     execute: async () => {
       const docs = await knowledge.list();
       if (!docs.length) {
-        return { output: [{ type: 'text', text: 'База знаний пока пуста.' }] };
+        return { output: [{ type: 'text', text: tr('База знаний пока пуста.') }] };
       }
-      const lines = docs.map((doc) => `- ${doc.name} (${doc.size} байт)`);
+      const unit = tr('байт');
+      const lines = docs.map((doc) => `- ${doc.name} (${doc.size} ${unit})`);
       return { output: [{ type: 'text', text: lines.join('\n') }] };
     },
   });
@@ -293,7 +295,9 @@ export function createBuiltinTools(
       } catch (error) {
         return {
           isError: true,
-          output: [{ type: 'text', text: error instanceof Error ? error.message : 'Ошибка чтения файла.' }],
+          output: [
+            { type: 'text', text: tr(error instanceof Error ? error.message : 'Ошибка чтения файла.') },
+          ],
         };
       }
     },
@@ -319,7 +323,7 @@ export function createBuiltinTools(
         if (!res.ok) {
           return {
             isError: true,
-            output: [{ type: 'text', text: `Ошибка загрузки: HTTP ${res.status} ${res.statusText}` }],
+            output: [{ type: 'text', text: tr(`Ошибка загрузки: HTTP ${res.status} ${res.statusText}`) }],
           };
         }
         const text = await readBoundedText(res, MAX_FETCH_BYTES);
@@ -328,7 +332,10 @@ export function createBuiltinTools(
         return {
           isError: true,
           output: [
-            { type: 'text', text: error instanceof Error ? error.message : 'Не удалось загрузить страницу.' },
+            {
+              type: 'text',
+              text: tr(error instanceof Error ? error.message : 'Не удалось загрузить страницу.'),
+            },
           ],
         };
       }

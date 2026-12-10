@@ -5,6 +5,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { Registry, ToolRegistration } from '@earendil-works/pi-durable';
 import type { McpServerStatus } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { tr } from './locale.js';
 import { validatePublicHttpsUrl } from './tools.js';
 
 const MCP_EXTENSION_NAME = 'weltsicht-mcp';
@@ -370,8 +371,8 @@ export function createMcpBridge(configPath: string, registry: Registry) {
             name: extName,
             namespace: {
               name,
-              description: `MCP-сервер ${name} (${connected.tools.length} инстр.)`,
-              instructions: `Инструменты MCP-сервера «${name}» (${connected.status.url}).`,
+              description: tr(`MCP-сервер ${name} (${connected.tools.length} инстр.)`),
+              instructions: tr(`Инструменты MCP-сервера «${name}» (${connected.status.url}).`),
             },
             tools: connected.tools,
           }),
@@ -461,8 +462,11 @@ export function createMcpBridge(configPath: string, registry: Registry) {
     return reload();
   };
 
+  const formatStatus = (items: McpServerStatus[]): McpServerStatus[] =>
+    items.map((item) => ({ ...item, ...(item.error ? { error: tr(item.error) } : {}) }));
+
   return {
-    status: () => latestStatus,
+    status: () => formatStatus(latestStatus),
     reload,
     saveServer,
     removeServer,

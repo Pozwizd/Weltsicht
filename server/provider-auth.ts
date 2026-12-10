@@ -3,6 +3,7 @@ import type { Models } from '@earendil-works/pi-ai/models';
 import { isValidProviderId } from '../shared/workflow.js';
 import type { OpenAILogin, ProviderAuthStatus } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { tr } from './locale.js';
 import { OpenAIAuth } from './openai-auth.js';
 
 type Attempt = {
@@ -13,6 +14,12 @@ type Attempt = {
 };
 
 const pending = (view: OpenAILogin) => ['starting', 'waiting', 'exchanging'].includes(view.status);
+function localizeLogin(view: OpenAILogin): OpenAILogin {
+  const copy = structuredClone(view);
+  if (copy.message) copy.message = tr(copy.message);
+  if (copy.prompt?.message) copy.prompt.message = tr(copy.prompt.message);
+  return copy;
+}
 
 function httpsUrl(raw: string): string {
   const parsed = new URL(raw);
@@ -44,12 +51,12 @@ class ProviderAuthSession {
       method,
       storedCredential: credential?.type ?? null,
       subscription: method === 'oauth' && Boolean(provider.auth.oauth?.isSubscription),
-      login: this.attempt ? structuredClone(this.attempt.view) : null,
+      login: this.attempt ? localizeLogin(this.attempt.view) : null,
     };
   }
 
   begin(): OpenAILogin {
-    if (this.attempt && pending(this.attempt.view)) return structuredClone(this.attempt.view);
+    if (this.attempt && pending(this.attempt.view)) return localizeLogin(this.attempt.view);
     const provider = this.models.getProvider(this.providerId);
     if (!provider) throw new ApiError(404, 'Неизвестный провайдер.');
     if (!provider.auth.oauth)

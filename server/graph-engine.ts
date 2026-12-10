@@ -15,6 +15,7 @@ import type {
   CanvasNode,
   Diagram,
   HumanRequest,
+  Locale,
   RunState,
   RunStep,
   RunStopReason,
@@ -23,6 +24,7 @@ import type {
   ToolCallTrace,
   WorkflowStopPolicy,
 } from '../shared/workflow.js';
+import { runWithLocale, tr } from './locale.js';
 import type { MemoryBinding } from './memory-engine.js';
 import type { RunDoc, ThinkingNode } from './runtime.js';
 import type { SubworkflowContextState } from './sessions.js';
@@ -39,6 +41,7 @@ type Input = {
   graph: Diagram;
   input: string;
   reused: RunStep[];
+  locale?: Locale;
   sessionId?: string;
   sessionConversationId?: ConversationId;
   subworkflowContext?: SubworkflowContextState;
@@ -115,7 +118,7 @@ function route(
       if (totalUsed + 1 >= stopPolicy.maxLoops) {
         return {
           ledger: { ...ledger, edges, iterations },
-          limitExceeded: `Достигнут общий лимит циклов агента (${stopPolicy.maxLoops}).`,
+          limitExceeded: tr(`Достигнут общий лимит циклов агента (${stopPolicy.maxLoops}).`),
         };
       }
     }
@@ -125,7 +128,7 @@ function route(
     if (used + 1 >= limit) {
       return {
         ledger: { ...ledger, edges, iterations },
-        limitExceeded: `Достигнут лимит итераций цикла (${limit}) в узле «${node?.label ?? nodeId}».`,
+        limitExceeded: tr(`Достигнут лимит итераций цикла (${limit}) в узле «${node?.label ?? nodeId}».`),
       };
     }
     const body = loopBodyNodes(graph, loopEdge);
@@ -160,7 +163,7 @@ function route(
 }
 function artifactFor(node: CanvasNode, output: string, context: string, inputs: Artifact[]): Artifact {
   if (output.length > 100000 || context.length > 100000)
-    throw new Error('Превышен лимит текста шага (100 000 символов).');
+    throw new Error(tr('Превышен лимит текста шага (100 000 символов).'));
   return {
     id: crypto.randomUUID(),
     sourceNodeId: node.id,
@@ -243,24 +246,25 @@ export function createGraphEngine(
     <P extends Phase['phase']>(
       handler: PhaseHandler<Input, Extract<Phase, { phase: P }>, Phase, string, object>,
     ): typeof handler =>
-    async (task, runtime, ctx) => {
-      try {
-        await handler(task, runtime, ctx);
-      } catch (error) {
-        if (runtime.signal.aborted) throw error;
-        await runtime.commit(async (tx) => {
-          const run = await tx.doc(runDoc, runtime.conversationId);
-          run.status = 'failed';
-          run.pending = null;
-          run.finishedAt = runtime.now();
-          run.error = error instanceof Error ? error.message : 'Ошибка исполнения графа.';
-          for (const step of run.steps)
-            if (step.status === 'running' || step.status === 'waiting')
-              Object.assign(step, { status: 'failed', error: run.error, finishedAt: runtime.now() });
-          return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
-        }, ctx);
-      }
-    };
+    async (task, runtime, ctx) =>
+      runWithLocale(task.input.locale, async () => {
+        try {
+          await handler(task, runtime, ctx);
+        } catch (error) {
+          if (runtime.signal.aborted) throw error;
+          await runtime.commit(async (tx) => {
+            const run = await tx.doc(runDoc, runtime.conversationId);
+            run.status = 'failed';
+            run.pending = null;
+            run.finishedAt = runtime.now();
+            run.error = tr(error instanceof Error ? error.message : 'Ошибка исполнения графа.');
+            for (const step of run.steps)
+              if (step.status === 'running' || step.status === 'waiting')
+                Object.assign(step, { status: 'failed', error: run.error, finishedAt: runtime.now() });
+            return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
+          }, ctx);
+        }
+      });
   const collectFinalOutput = (run: RunState, fallbackNonOutput = false): string => {
     const fromOutputs = run.steps
       .filter((step) => step.type === 'output' && step.status === 'completed')
@@ -439,7 +443,7 @@ export function createGraphEngine(
                 policy,
                 {
                   kind: 'max_duration',
-                  message: `Достигнут лимит времени работы агента (${policy.maxDurationSeconds} с).`,
+                  message: tr(`Достигнут лимит времени работы агента (${policy.maxDurationSeconds} с).`),
                 },
                 runtime.now(),
               );
@@ -456,7 +460,7 @@ export function createGraphEngine(
             });
             if (!ready.length) {
               run.status = 'failed';
-              run.error = 'Невозможно разрешить зависимости графа.';
+              run.error = tr('Невозможно разрешить зависимости графа.');
               run.finishedAt = runtime.now();
               return { status: 'terminal', outcome: { status: 'failed', error: { message: run.error } } };
             }
@@ -485,7 +489,7 @@ export function createGraphEngine(
                 ledger = route(graph, ledger, nextFast.id, '', null).ledger;
                 continue;
               }
-              if (ledger.count >= 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
+              if (ledger.count >= 200) throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
               const stepId = crypto.randomUUID();
               run.steps.push(
                 stepFor(nextFast, stepId, values, inputs, runtime.now(), nextIteration(nextFast.id)),
@@ -510,7 +514,7 @@ export function createGraphEngine(
                 output = inputs.map((item) => '### ' + item.sourceLabel + '\n' + item.text).join('\n\n');
               if (output.length > 100000 || context.length > 100000) {
                 run.status = 'failed';
-                run.error = 'Превышен лимит текста шага (100 000 символов).';
+                run.error = tr('Превышен лимит текста шага (100 000 символов).');
                 run.finishedAt = runtime.now();
                 Object.assign(run.steps.at(-1)!, {
                   status: 'failed',
@@ -531,7 +535,7 @@ export function createGraphEngine(
                   run,
                   graph,
                   policy,
-                  { kind: 'goal_reached', message: 'Достигнуто стоп-условие агента по ответу.' },
+                  { kind: 'goal_reached', message: tr('Достигнуто стоп-условие агента по ответу.') },
                   runtime.now(),
                   'completed',
                 );
@@ -572,7 +576,8 @@ export function createGraphEngine(
                   node.type === 'compact',
               );
               const batch = sessionMutating ? [sessionMutating] : asyncNodes;
-              if (ledger.count + batch.length > 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
+              if (ledger.count + batch.length > 200)
+                throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
               const children: ChildWait[] = [];
               for (const node of batch) {
                 const inputs = inputsFor(node.id);
@@ -603,6 +608,7 @@ export function createGraphEngine(
                     node,
                     values,
                     workflowId: graph.id,
+                    ...(task.input.locale ? { locale: task.input.locale } : {}),
                     ...(memoryBindings.length ? { memoryBindings } : {}),
                     ...(compactionNode ? { compactionNode } : {}),
                     ...(task.input.sessionId ? { sessionId: task.input.sessionId } : {}),
@@ -627,7 +633,7 @@ export function createGraphEngine(
                 policy: 'failFast',
               };
             }
-            if (ledger.count >= 200) throw new Error('Превышен лимит: 200 шагов за запуск.');
+            if (ledger.count >= 200) throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
             const humanNode = ready.find((candidate) => candidate.type === 'approval')!;
             const inputs = inputsFor(humanNode.id);
             const values = valuesFor(task.input.input, inputs);
@@ -699,10 +705,10 @@ export function createGraphEngine(
             if (outcome.status !== 'completed') {
               const message =
                 outcome.status === 'aborted'
-                  ? 'Шаг остановлен.'
+                  ? tr('Шаг остановлен.')
                   : 'error' in outcome
-                    ? (outcome.error?.message ?? 'Ошибка шага.')
-                    : 'Шаг остановлен.';
+                    ? tr(outcome.error?.message ?? 'Ошибка шага.')
+                    : tr('Шаг остановлен.');
               if (step && step.status !== 'completed')
                 Object.assign(step, {
                   status: outcome.status === 'aborted' ? 'aborted' : 'failed',
@@ -715,7 +721,7 @@ export function createGraphEngine(
             }
             const node = task.input.graph.nodes.find((entry) => entry.id === item.nodeId)!;
             if (outcome.result.output.length > 100000 || outcome.result.context.length > 100000) {
-              const message = 'Превышен лимит текста шага (100 000 символов).';
+              const message = tr('Превышен лимит текста шага (100 000 символов).');
               if (step)
                 Object.assign(step, {
                   status: 'failed',
@@ -773,7 +779,7 @@ export function createGraphEngine(
               run,
               task.input.graph,
               policy,
-              { kind: 'goal_reached', message: 'Достигнуто стоп-условие агента по ответу.' },
+              { kind: 'goal_reached', message: tr('Достигнуто стоп-условие агента по ответу.') },
               runtime.now(),
               'completed',
             );
@@ -790,7 +796,7 @@ export function createGraphEngine(
                 policy,
                 {
                   kind: 'max_duration',
-                  message: `Достигнут лимит времени работы агента (${policy.maxDurationSeconds} с).`,
+                  message: tr(`Достигнут лимит времени работы агента (${policy.maxDurationSeconds} с).`),
                 },
                 runtime.now(),
               );
@@ -802,7 +808,9 @@ export function createGraphEngine(
                 policy,
                 {
                   kind: 'max_tokens',
-                  message: `Достигнут бюджет токенов агента (${usage?.totalTokens ?? 0} / ${policy.maxTokens}).`,
+                  message: tr(
+                    `Достигнут бюджет токенов агента (${usage?.totalTokens ?? 0} / ${policy.maxTokens}).`,
+                  ),
                 },
                 runtime.now(),
               );
@@ -819,7 +827,9 @@ export function createGraphEngine(
                   policy,
                   {
                     kind: 'max_tool_errors',
-                    message: `Превышен лимит ошибок инструментов (${toolErrors} / ${policy.maxToolErrors}).`,
+                    message: tr(
+                      `Превышен лимит ошибок инструментов (${toolErrors} / ${policy.maxToolErrors}).`,
+                    ),
                   },
                   runtime.now(),
                 );
@@ -832,7 +842,7 @@ export function createGraphEngine(
       human: guarded<'human'>(async (task, runtime, ctx) => {
         const state = task.state.checkpoint;
         const watch = await runtime.watchDoc(runDoc, runtime.conversationId, ctx);
-        if (!watch?.value?.pending) throw new Error('Потерян сохранённый запрос подтверждения.');
+        if (!watch?.value?.pending) throw new Error(tr('Потерян сохранённый запрос подтверждения.'));
         let stopTimer: (() => void) | undefined;
         let abort: (() => void) | undefined;
         try {
@@ -840,14 +850,19 @@ export function createGraphEngine(
             const inspect = (value: Readonly<RunState> | null) => {
               const pending = value?.pending;
               if (!pending || pending.stepId !== state.stepId) {
-                reject(new Error('Запрос подтверждения уже закрыт.'));
+                reject(new Error(tr('Запрос подтверждения уже закрыт.')));
                 return;
               }
               if (pending.answer) resolve(structuredClone(pending));
               else if (pending.expiresAt && runtime.now() >= pending.expiresAt)
-                resolve({ ...pending, answer: 'false', note: 'Срок ответа истёк.', editedOutput: undefined });
+                resolve({
+                  ...pending,
+                  answer: 'false',
+                  note: tr('Срок ответа истёк.'),
+                  editedOutput: undefined,
+                });
             };
-            abort = () => reject(runtime.signal.reason ?? new Error('Ожидание остановлено.'));
+            abort = () => reject(runtime.signal.reason ?? new Error(tr('Ожидание остановлено.')));
             runtime.signal.addEventListener('abort', abort, { once: true });
             if (runtime.signal.aborted) {
               abort();
@@ -861,14 +876,14 @@ export function createGraphEngine(
             });
             inspect(watch.value);
             void watch.closed.then(() => {
-              if (!runtime.signal.aborted) reject(new Error('Наблюдение за подтверждением закрыто.'));
+              if (!runtime.signal.aborted) reject(new Error(tr('Наблюдение за подтверждением закрыто.')));
             });
           });
           await runtime.commit(async (tx) => {
             const run = await tx.doc(runDoc, runtime.conversationId);
             const node = task.input.graph.nodes.find((item) => item.id === state.nodeId)!;
             if (!run.pending || run.pending.id !== request.id)
-              throw new Error('Запрос подтверждения изменился.');
+              throw new Error(tr('Запрос подтверждения изменился.'));
             const answer = request.answer || 'false';
             const edited =
               request.editedOutput !== undefined &&
@@ -884,7 +899,7 @@ export function createGraphEngine(
               });
             const baseText =
               request.editedOutput !== undefined ? request.editedOutput : state.values.previous;
-            const output = baseText + (request.note ? '\n\nКомментарий: ' + request.note : '');
+            const output = baseText + (request.note ? `\n\n${tr('Комментарий')}: ` + request.note : '');
             const artifact = artifactFor(node, output, state.values.context, state.inputs);
             complete(run, state.stepId, artifact, answer, runtime.now());
             if (edited) run.steps.find((item) => item.id === state.stepId)!.editedByHuman = true;
@@ -964,7 +979,7 @@ export function reusableSteps(graph: Diagram, source: RunState, restartNodeId: s
     !source.graph.nodes.some((node) => node.id === restartNodeId) ||
     !graph.nodes.some((node) => node.id === restartNodeId)
   )
-    throw new Error('Выбранный шаг отсутствует в снимке запуска или текущем графе.');
+    throw new Error(tr('Выбранный шаг отсутствует в снимке запуска или текущем графе.'));
   const previous = source.graph;
   const loopDirty = new Set([...allLoopBodyNodes(graph), ...allLoopBodyNodes(previous)]);
   const signature = (node: CanvasNode, diagram: Diagram) =>

@@ -30,11 +30,13 @@ import type {
   CanvasLink,
   CanvasNode,
   Diagram,
+  Locale,
   MemorySlot,
   NodeType,
   RuntimeHealth,
 } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { currentLocale, tr } from './locale.js';
 
 const context = BACKGROUND_CONTEXT;
 
@@ -78,6 +80,47 @@ const SYSTEM_PROMPT = `Ты — Агент-Архитектор исполняе
   5. Experiential Memory (memory_experiential): onBeforeStep + stepTools + onCycleComplete (Hindsight/опыт).
 - Матрица выбора по архетипу: Личность = Canon+State+Experiential; Код-воркер = Canon+State+Living Wiki(+RAG); Гибрид = Canon+State+Experiential(user_profile)+Wiki/RAG(repo_docs); Исследователь = Canon+State+RAG+Living Wiki.
 - 4 жёстких правила: не смешивай авто-запись Wiki и Experiential в одном scope; при подключении Experiential обязательно подключай State & Ledger (onAfterStep); внутри loop-цикла Experiential пишет только в onCycleComplete; сумма memoryPushTokens в onBeforeStep на одном agent <= 2500.`;
+
+const SYSTEM_PROMPT_EN = `You are the Architect Agent for executable Weltsicht v3 thinking graphs.
+Return ONLY valid JSON with no commentary or markdown fences in the exact shape:
+{
+  "title": "Short graph title",
+  "nodes": [
+    {
+      "id": "short_id",
+      "type": "input | context | agent | condition | output | wait | collect | transform | approval | memory_canon | memory_state | memory_wiki | memory_rag | memory_experiential | compaction_sliding | compaction_structured | compaction_llm",
+      "label": "Step title",
+      "instructions": "for agent only",
+      "prompt": "for agent only, may use {{input}}, {{previous}}, {{context}}",
+      "text": "for context, transform, output, approval, memory_canon, memory_wiki",
+      "source": "previous or input (for condition)",
+      "operator": "contains or equals (for condition)",
+      "value": "condition value (for condition)",
+      "seconds": 0,
+      "memoryBackend": "optional for memory nodes (markdown_inline, sqlite_local, markdown_wiki, local_bm25, hindsight, qdrant, postgres)",
+      "memorySourcePath": "optional SOUL.md / AGENTS.md / wiki / bankId",
+      "memoryPushTokens": 500,
+      "memoryStreamScope": "dialogue | repo_docs | user_profile"
+    }
+  ],
+  "links": [
+    { "from": "source_id", "to": "target_id", "output": "default | true | false", "targetPort": "input | memory", "loop": false, "memorySlots": ["onCycleBoot", "onBeforeStep", "stepTools", "onAfterStep", "onCycleComplete"], "label": "" }
+  ]
+}
+
+Graph & Memory Architecture Rules (5 orthogonal modules + 4 slots):
+- Exactly one type="input" node at the start and at least one type="output" node at the end. All flow nodes must be reachable from "input". Cycles are only permitted via loop=true from "condition"/"approval".
+- Whenever two or more branches converge into one step, place a type="collect" node in front of it.
+- For condition and approval nodes, connect both outputs: output="true" (Yes) and output="false" (No).
+- For long sessions, attach at most one compaction module (compaction_sliding, compaction_structured, or compaction_llm) to an AI Node via targetPort="compaction".
+- Memory modules (memory_*) attach to AI Nodes (type="agent") via targetPort="memory" and memorySlots:
+  1. Canon/Rules (memory_canon): onCycleBoot (SOUL.md/AGENTS.md — no external connection).
+  2. State & Ledger (memory_state): onBeforeStep + stepTools + onAfterStep (SQLite/raw_events).
+  3. Living Wiki (memory_wiki): stepTools or onCycleComplete (repo/ADRs, scope="repo_docs").
+  4. Reference RAG (memory_rag): stepTools (Pull search over docs/code).
+  5. Experiential Memory (memory_experiential): onBeforeStep + stepTools + onCycleComplete (Hindsight/experience).
+- Archetype matrix: Companion = Canon+State+Experiential; Code Worker = Canon+State+Living Wiki(+RAG); Hybrid Mentor = Canon+State+Experiential(user_profile)+Wiki/RAG(repo_docs); Researcher = Canon+State+RAG+Living Wiki.
+- 4 strict rules: never auto-write both Wiki and Experiential in the same scope; whenever Experiential is attached, include State & Ledger (onAfterStep); inside loops, Experiential may only write on onCycleComplete; total memoryPushTokens on onBeforeStep per agent <= 2500.`;
 
 type RawDraft = {
   title?: unknown;
@@ -259,7 +302,7 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
       (link) => link.to === node.id && !link.loop && !isAttachmentPort(link.targetPort),
     );
     if (incoming.length <= 1) continue;
-    const collector = makeNode('collect', 0, 0, 'Сбор результатов');
+    const collector = makeNode('collect', 0, 0, tr('Сбор результатов'));
     nodes.push(collector);
     const incomingIds = new Set(incoming.map((link) => link.id));
     links = links.map((link) =>
@@ -286,7 +329,7 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
         l.memorySlots?.includes('onAfterStep'),
     );
     if (!hasRawLedger) {
-      const stateNode = makeNode('memory_state', 0, 0, 'State & Ledger (страховка)');
+      const stateNode = makeNode('memory_state', 0, 0, tr('State & Ledger (страховка)'));
       nodes.push(stateNode);
       const firstAgentId = [...expAgents][0];
       links.push(
@@ -360,18 +403,25 @@ export async function generateWorkflowDraft(
   models: Models,
   health: () => Promise<RuntimeHealth>,
   injectedModels: boolean,
-  input: { prompt: string; provider?: string; model?: string; excludeExtensions?: Extension[] },
+  input: {
+    prompt: string;
+    provider?: string;
+    model?: string;
+    excludeExtensions?: Extension[];
+    locale?: Locale;
+  },
 ): Promise<Diagram> {
+  const locale = input.locale ?? currentLocale();
   const prompt = input.prompt.trim();
   if (!prompt || prompt.length > 10000)
-    throw new ApiError(400, 'Опишите задачу текстом от 1 до 10 000 символов.');
+    throw new ApiError(400, tr('Опишите задачу текстом от 1 до 10 000 символов.', locale));
 
   const model = await resolveModel(models, health, injectedModels, input.provider, input.model);
   const conversation = await harness.createConversation({ ownership: { kind: 'ownerless' } }, context);
   await conversation.configure(
     {
       model,
-      instructions: SYSTEM_PROMPT,
+      instructions: locale === 'en' ? SYSTEM_PROMPT_EN : SYSTEM_PROMPT,
       tools: [],
       ...(input.excludeExtensions?.length ? { extensions: { remove: input.excludeExtensions } } : {}),
     },
@@ -383,7 +433,9 @@ export async function generateWorkflowDraft(
     const settled = await submission.wait(context);
     if (settled.status !== 'done' || settled.type !== 'input') {
       const reason =
-        settled.status === 'unanswered' ? settled.detail || settled.reason : 'Модель не ответила.';
+        settled.status === 'unanswered'
+          ? settled.detail || settled.reason
+          : tr('Модель не ответила.', locale);
       throw new ApiError(502, String(reason));
     }
     const page = await conversation.entries({ order: 'descending' }, 5, undefined, context);
@@ -396,24 +448,33 @@ export async function generateWorkflowDraft(
             .map((part) => part.text)
             .join('\n')
         : '';
-    if (!text) throw new ApiError(502, 'Модель вернула пустой ответ.');
+    if (!text) throw new ApiError(502, tr('Модель вернула пустой ответ.', locale));
     return text;
   };
 
   let lastIssues: string[] = [];
-  let candidateMessage = `Спроектируй граф мышления для задачи:\n${prompt}`;
+  let candidateMessage =
+    locale === 'en'
+      ? `Design a Weltsicht v3 thinking graph for the task:\n${prompt}`
+      : `Спроектируй граф мышления для задачи:\n${prompt}`;
   for (let attempt = 0; attempt < 2; attempt++) {
     const rawText = await ask(candidateMessage);
     try {
       const diagram = normalizeDraft(extractJson(rawText), model);
-      const issues = validateWorkflow(diagram);
+      const issues = validateWorkflow(diagram, locale);
       if (!issues.length) return diagram;
       lastIssues = issues.map((item) => item.message);
-      candidateMessage = `В графе есть ошибки валидации:\n${lastIssues.join('\n')}\nИсправь их и верни только исправленный JSON целиком.`;
+      candidateMessage =
+        locale === 'en'
+          ? `The graph has validation errors:\n${lastIssues.join('\n')}\nFix all errors and return ONLY the complete corrected JSON.`
+          : `В графе есть ошибки валидации:\n${lastIssues.join('\n')}\nИсправь их и верни только исправленный JSON целиком.`;
     } catch (error) {
-      lastIssues = [error instanceof Error ? error.message : 'Некорректный JSON графа.'];
-      candidateMessage = `Ответ не удалось разобрать как граф Weltsicht (${lastIssues[0]}). Верни только корректный JSON целиком.`;
+      lastIssues = [error instanceof Error ? error.message : tr('Некорректный JSON графа.', locale)];
+      candidateMessage =
+        locale === 'en'
+          ? `Could not parse the response as a Weltsicht graph (${lastIssues[0]}). Return ONLY valid complete JSON.`
+          : `Ответ не удалось разобрать как граф Weltsicht (${lastIssues[0]}). Верни только корректный JSON целиком.`;
     }
   }
-  throw new ApiError(422, `Не удалось собрать корректный граф: ${lastIssues.join('; ')}`);
+  throw new ApiError(422, tr(`Не удалось собрать корректный граф: ${lastIssues.join('; ')}`, locale));
 }

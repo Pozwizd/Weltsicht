@@ -46,7 +46,7 @@ export function isEnCatalogLoaded(): boolean {
   return enLoaded;
 }
 
-export function tr(ruText: string, locale: Locale = activeLocale): string {
+export function tr(ruText: string, locale: Locale = getActiveLocale()): string {
   if (locale === 'ru' || !ruText) return ruText;
   const exact = enExact.get(ruText);
   if (exact !== undefined) return exact;

@@ -1,3 +1,4 @@
+import type { Locale } from './i18n';
 import type { NodeConfig, StepUsage, ToolExecutionModeChoice } from './workflow';
 
 export type JsonScalar = string | number | boolean | null;
@@ -62,6 +63,7 @@ export type SessionState = {
   forkedAtEntryId?: number;
   runIds: string[];
   pendingTool: PendingToolApproval | null;
+  locale?: Locale;
   createdAt: number;
   updatedAt: number;
 };
