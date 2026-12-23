@@ -92,6 +92,7 @@ import type {
   WorkflowSchedule,
 } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
+import { createWorldviewStore } from './worldviews.js';
 import { OpenAIAuth } from './openai-auth.js';
 import { ProviderAuthManager } from './provider-auth.js';
 import { ApiError } from './errors.js';
@@ -1361,6 +1362,7 @@ export async function openRuntime(
     lookupImpl: options?.lookupImpl,
   });
   await memoryConnections.reload();
+  const worldviews = createWorldviewStore(`${database}.worldviews.sqlite`, options);
   const builtinTools = createBuiltinTools(knowledge, options);
   const harnessRef: { current?: Harness } = {};
   const compactionRunnerRef: { current?: CompactionWorkflowRunner } = {};
@@ -2276,6 +2278,7 @@ export async function openRuntime(
       });
     },
     sessions,
+    worldviews,
     startSessionTurn,
     health,
     getRunRef,
@@ -3644,6 +3647,7 @@ export async function openRuntime(
       if (scheduleTimer) clearInterval(scheduleTimer);
       await providerAuth.close();
       await harness.close(context);
+      worldviews.close();
       await codemodeSandbox.close().catch(() => undefined);
     },
   };

@@ -21,6 +21,7 @@ import {
 import { templateDiagram } from '../shared/templates.js';
 import { runWithLocale, tr } from './locale.js';
 import { openRuntime } from './runtime.js';
+import { runWorldviewCli } from './worldview-cli.js';
 
 export type CliCommand = 'run' | 'validate' | 'export' | 'help';
 
@@ -61,6 +62,7 @@ const USAGE = `Weltsicht Headless CLI
   npm run cli -- run <target> --input "<текст>" [опции]
   npm run cli -- validate <target> [--json]
   npm run cli -- export <target> [--out <file.pi-extension.ts>]
+  npm run cli -- worldview <inspect|validate|compile|check-memory|chat|agent> <file.weltsicht.json>
 
 Где <target>:
   <path>               Путь к .harness.json (пакет харнеса) или JSON графа v2/v3
@@ -86,6 +88,7 @@ Usage:
   npm run cli -- run <target> --input "<text>" [options]
   npm run cli -- validate <target> [--json]
   npm run cli -- export <target> [--out <file.pi-extension.ts>]
+  npm run cli -- worldview <inspect|validate|compile|check-memory|chat|agent> <file.weltsicht.json>
 
 Where <target> is:
   <path>               Path to .harness.json (harness bundle) or graph JSON v2/v3
@@ -291,6 +294,24 @@ export async function runCli(argv: string[], options?: RunCliOptions): Promise<n
   const baseCwd = resolve(options?.cwd ?? process.cwd());
 
   loadDotEnvSafe();
+
+  // A saved worldview file has its own runtime: "worldview ...", or "run"/"validate" pointed at the file.
+  const worldviewTarget = argv.some((item) => item.toLowerCase().endsWith('.weltsicht.json'));
+  if (argv[0] === 'worldview' || (worldviewTarget && (argv[0] === 'run' || argv[0] === 'validate'))) {
+    let rest = argv.slice(1);
+    if (argv[0] === 'run') {
+      const at = rest.indexOf('--mode');
+      const mode = at >= 0 && rest[at + 1] === 'chat' ? 'chat' : 'agent';
+      if (at >= 0) rest = rest.filter((_, index) => index !== at && index !== at + 1);
+      rest = [mode, ...rest];
+    } else if (argv[0] === 'validate') rest = ['validate', ...rest];
+    return runWorldviewCli(
+      rest,
+      { ...(options?.models ? { models: options.models } : {}), stdout, stderr, cwd: baseCwd },
+      (args, io) => runCli(args, io),
+    );
+  }
+
   const envLocale = parseLocale(process.env['WELTSICHT_LANG']);
 
   let parsed: ParsedCliArgs;
