@@ -144,6 +144,20 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
 - **Localized Agent Instructions & Runtime:** System prompts, all 13 template instructions, Draft Architect system prompts, AI task wrappers, memory slot headers (`onCycleBoot` / `onBeforeStep` / `onCycleComplete`), structured compaction summaries, `onYield` self-repair prompts, and preflight messages localize cleanly via `X-Weltsicht-Locale` / `Accept-Language`.
 - **Headless CLI:** Supports `--lang <ru|en>` and `WELTSICHT_LANG` across `run`, `validate`, `export`, and `--help`.
 
+## Channels: Telegram and web chat
+
+The **Channels** button in the sidebar connects a saved graph to a live conversation. Every chat gets its own Pi session; agents with `sessionMode = shared` remember the dialogue themselves, other graphs receive a bounded transcript (0–30 turns).
+
+- **Telegram:** create a bot with [@BotFather](https://t.me/BotFather), paste the token and press "Test connection". It uses long polling, so no public address is needed. Commands: `/start`, `/reset`, `/status`. Restrict access with the chat ID allowlist: an empty list lets anyone talk to the bot. To learn your ID, temporarily allow only `1` and message the bot: the refusal includes the chat ID.
+- **Web chat:** the `/chat/<id>` page, an `<iframe>` snippet or a `<script>` button. Under `npm start` the `/chat` path is proxied to the server.
+- **Outbound messages:** from the panel or `POST /api/channels/<id>/send` with `{ "chatId", "text" }`.
+
+Limits: the server still listens on `127.0.0.1` only and has no administrator authentication, so the web chat is reachable from this machine only. Do not expose `/api`. Graph memory is shared by everyone in a channel. A reply to a turn interrupted by a server restart is not delivered. The bot token is stored locally in `<database>.hub`.
+
+## Archetype and fragment packs
+
+The **Packs** button opens the gallery (three built-in sets), export and import of `.weltsicht-pack.json` files (`schemaVersion: 1`): graphs, fragments and custom memory and compaction types. Export strips recognised keys and tokens (still review the texts: an arbitrary password in free text cannot be detected). Import shows a preview first; conflicts are resolved with `skip`, `rename` or `overwrite`.
+
 ## Verification & Repository Structure
 
 ```powershell
