@@ -98,6 +98,7 @@ import { createChannelManager } from './channels/manager.js';
 import { createRuntimeChannelRunner } from './channels/runtime-runner.js';
 import { createHubStore } from './channels/store.js';
 import { ApiError } from './errors.js';
+import { createPackService } from './packs.js';
 import { currentLocale, runWithLocale, tr } from './locale.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
@@ -2481,6 +2482,19 @@ export async function openRuntime(
       }, context);
       return fragment;
     },
+    /** Adds or replaces a fragment by id (pack import). */
+    importFragment: async (fragment: WorkflowFragment) => {
+      await harness.commit(async (tx) => {
+        const state = await tx.doc(WorkspaceDoc);
+        state.fragments ??= [];
+        const index = state.fragments.findIndex((item) => item.id === fragment.id);
+        if (index >= 0) state.fragments[index] = fragment;
+        else if (state.fragments.length >= 200)
+          throw new ApiError(422, 'Сохранено 200 приёмов. Удалите ненужные.');
+        else state.fragments.push(fragment);
+      }, context);
+      return fragment;
+    },
     deleteFragment: async (id: string) => {
       await harness.commit(async (tx) => {
         const state = await tx.doc(WorkspaceDoc);
@@ -3682,5 +3696,6 @@ export async function openRuntime(
   };
   return Object.assign(api, {
     channels,
+    packs: createPackService({ ...api, listWorkflows: api.list, saveWorkflow: api.save }, hubStore),
   });
 }

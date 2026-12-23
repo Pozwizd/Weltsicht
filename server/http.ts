@@ -202,6 +202,7 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
             url,
             parts,
             channels: runtime.channels,
+            packs: runtime.packs,
             body: () => body(request),
             drain: () => readBody(request),
             send: (status, value) => send(response, status, value),

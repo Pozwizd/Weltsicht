@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ChannelInput } from '../shared/channel.js';
+import type { ConflictStrategy } from '../shared/pack.js';
 import type { ChannelManager } from './channels/manager.js';
 import { CHAT_WIDGET, chatPage } from './chat-page.js';
 import { ApiError } from './errors.js';
+import type { createPackService } from './packs.js';
 
 type HubContext = {
   request: IncomingMessage;
@@ -10,6 +12,7 @@ type HubContext = {
   url: URL;
   parts: string[];
   channels: ChannelManager;
+  packs: ReturnType<typeof createPackService>;
   body: () => Promise<Record<string, unknown>>;
   drain: () => Promise<unknown>;
   send: (status: number, value: unknown) => void;
@@ -42,9 +45,9 @@ function chatRoutes({ request, response, parts, url, channels }: HubContext): bo
   return true;
 }
 
-/** Routes of live channels and the public web chat. Returns false when the path is not ours. */
+/** Routes of live channels, the public web chat and packs. Returns false when the path is not ours. */
 export async function handleHubRoutes(context: HubContext): Promise<boolean> {
-  const { request, url, parts, channels, body, drain, send } = context;
+  const { request, url, parts, channels, packs, body, drain, send } = context;
   if (chatRoutes(context)) return true;
   if (parts[0] !== 'api') return false;
   const method = request.method;
@@ -96,5 +99,31 @@ export async function handleHubRoutes(context: HubContext): Promise<boolean> {
     }
   }
 
+  if (parts[1] === 'packs') {
+    if (parts.length === 2 && method === 'GET') return done(200, packs.list());
+    if (parts.length === 2 && method === 'POST') return done(201, packs.save((await body())['pack']));
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'export')
+      return done(200, await packs.exportPack(await body()));
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'preview')
+      return done(200, await packs.preview((await body())['pack']));
+    if (parts.length === 3 && method === 'POST' && parts[2] === 'import') {
+      const data = await body();
+      const result = await packs.importPack(data['pack'], (data['conflict'] ?? 'skip') as ConflictStrategy);
+      if (data['saveToLibrary'] === true) {
+        try {
+          packs.save(data['pack'], 'imported');
+        } catch {
+          // The import already happened; a full library must not turn it into a failure.
+        }
+      }
+      return done(200, result);
+    }
+    if (parts.length === 3 && method === 'GET') return done(200, packs.get(parts[2]));
+    if (parts.length === 3 && method === 'DELETE') {
+      await drain();
+      packs.remove(parts[2]);
+      return done(200, { ok: true });
+    }
+  }
   return false;
 }
