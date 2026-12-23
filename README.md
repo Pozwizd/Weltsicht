@@ -146,6 +146,44 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
 - **Локализация инструкций агентов и runtime:** системные промпты узлов, 13 готовых шаблонов (`shared/templates.ts`), промпты Draft-архитектора, обёртки задач, заголовки памяти (`onCycleBoot` / `onBeforeStep` / `onCycleComplete`), сводки сжатия контекста, проверки `onYield` и отчёты preflight переключаются на активную локаль (`X-Weltsicht-Locale` / `Accept-Language` в HTTP API).
 - **Headless CLI:** поддерживает `--lang <ru|en>` и переменную окружения `WELTSICHT_LANG` (`run`, `validate`, `export`, `--help`).
 
+## «Взгляд на мир»: переносимый файл `.weltsicht.json`
+
+Кнопка **«Взгляд на мир»** в шапке открывает редактор архитектуры мышления, которая живёт отдельно от графов и сессий: канон (`SOUL.md`), первое сообщение от ИИ, модули памяти, компакция в процентах от контекстного окна (по умолчанию 70%), фазы «диалог → рефлексия → консолидация → проактивность» и, при желании, когнитивный граф. Создать можно из шаблона или из текущего графа.
+
+Вкладка **«Экспорт и запуск»** скачивает файл без секретов (в нём только имена переменных `WELTSICHT_MEMORY_…`) и показывает, что получит чат или агент.
+
+```bash
+npm run cli -- worldview validate me.weltsicht.json
+npm run cli -- worldview chat me.weltsicht.json                      # диалог в терминале, /exit — завершить
+npm run cli -- worldview chat me.weltsicht.json --input "Привет"
+npm run cli -- worldview agent me.weltsicht.json --input "Задача"    # с графом из файла; --approve-all разрешает инструменты
+npm run cli -- worldview check-memory me.weltsicht.json
+npm run cli -- worldview compile me.weltsicht.json --mode chat --json  # для окружений не на TypeScript
+```
+
+Модель берётся из файла или из `--provider`/`--model`; ключи и подписки — из переменных окружения или из подключённых в UI провайдеров.
+
+В коде:
+
+```ts
+import { createPiCompletion, loadWorldviewFromFile } from './server/worldview-loader.js';
+
+const bundle = await loadWorldviewFromFile('./me.weltsicht.json', { mode: 'chat' }); // или 'agent'
+const chat = bundle.createChatSession(await createPiCompletion({ model: bundle.modelHint }));
+console.log((await chat.start()).openingMessage);
+console.log((await chat.send('Привет')).reply);
+await chat.end();
+bundle.close();
+```
+
+`shared/worldview.ts` и `shared/worldview-runtime.ts` не зависят от Angular и npm-пакетов: папку `shared/` можно перенести в свой проект и передать в `createChatSession` собственную функцию `complete`.
+
+Что важно знать:
+
+- Внешняя память вызывается по HTTP(S) (`POST /recall`, `POST /retain`); ошибки возвращаются в `diagnostics`, прямые DSN не поддерживаются.
+- Расписание фаз запускает ваше окружение вызовом `session.tick()` в живой сессии.
+- Вне Weltsicht CLI граф не исполняется сам: `bundle.cognitiveGraph` отдаётся вашему циклу. Стратегия компакции «граф» в переносимом рантайме берёт инструкции AI-узлов графа как инструкцию сводки.
+
 ## Проверки и структура репозитория
 
 ```powershell
