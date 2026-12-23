@@ -82,6 +82,8 @@ import { MemoryConnectionsComponent } from './memory-connections.component';
 import { CustomTypeBuilderComponent } from './custom-type-builder.component';
 import { RunnerPanelComponent } from './runner-panel.component';
 import { WorkflowOpsPanelComponent } from './workflow-ops-panel.component';
+import { ChannelsPanelComponent } from './channels-panel.component';
+import { PackGalleryComponent } from './pack-gallery.component';
 import { extractFragment, instantiateFragment } from '../../shared/fragments';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
@@ -109,6 +111,8 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
     CustomTypeBuilderComponent,
     RunnerPanelComponent,
     WorkflowOpsPanelComponent,
+    ChannelsPanelComponent,
+    PackGalleryComponent,
   ],
   templateUrl: './app.component.html',
 })
@@ -127,6 +131,8 @@ export class AppComponent {
   readonly connectedProvidersCount = computed(
     () => this.providers().filter((item) => item.configured).length
   );
+  readonly channelsOpen = signal(false);
+  readonly packsOpen = signal(false);
   readonly mcpManagerOpen = signal(false);
   readonly mcpManagerInitialName = signal<string | undefined>(undefined);
   readonly mcpBusy = signal(false);
