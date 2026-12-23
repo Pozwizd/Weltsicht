@@ -94,6 +94,9 @@ import type {
 import { FileCredentialStore } from './credentials.js';
 import { OpenAIAuth } from './openai-auth.js';
 import { ProviderAuthManager } from './provider-auth.js';
+import { createChannelManager } from './channels/manager.js';
+import { createRuntimeChannelRunner } from './channels/runtime-runner.js';
+import { createHubStore } from './channels/store.js';
 import { ApiError } from './errors.js';
 import { currentLocale, runWithLocale, tr } from './locale.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
@@ -2234,7 +2237,35 @@ export async function openRuntime(
         }, tickMs)
       : undefined;
   scheduleTimer?.unref();
-  return {
+  const hubStore = createHubStore(`${database}.hub`);
+  const channels = createChannelManager({
+    store: hubStore,
+    ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    runner: createRuntimeChannelRunner({
+      workflow: async (workflowId) => {
+        if (!(await workspace()).workflowIndex?.some((item) => item.id === workflowId)) return undefined;
+        const saved = await harness.snapshot(WorkflowDoc, workflowId, context);
+        return saved ? (JSON.parse(JSON.stringify(saved.workflow)) as Diagram) : undefined;
+      },
+      createSession: async (input) => (await sessions.create(input)).id,
+      hasSession: async (sessionId) => Boolean((await workspace()).sessionIndex?.includes(sessionId)),
+      startTurn: async (sessionId, workflowId, input) =>
+        (await startSessionTurn(sessionId, { workflowId, input })).id,
+      waitRun: async (runId) => {
+        const ref = await getRunRef(runId);
+        const before = await harness.snapshot(RunDoc, ref.conversationId, context);
+        if (before?.status === 'running' || before?.status === 'waiting')
+          await harness.waitForTask(ref.taskId, context);
+        const run = (await harness.snapshot(RunDoc, ref.conversationId, context))!;
+        return { status: run.status, output: run.output, error: run.error };
+      },
+      stopRun: async (runId) => {
+        await harness.abortTask((await getRunRef(runId)).taskId, context);
+      },
+    }),
+  });
+
+  const api = {
     harness,
     auth,
     providerAuth,
@@ -3642,9 +3673,14 @@ export async function openRuntime(
     close: async () => {
       closed = true;
       if (scheduleTimer) clearInterval(scheduleTimer);
+      await channels.stop();
+      hubStore.close();
       await providerAuth.close();
       await harness.close(context);
       await codemodeSandbox.close().catch(() => undefined);
     },
   };
+  return Object.assign(api, {
+    channels,
+  });
 }
