@@ -7,6 +7,7 @@ import {
 } from './workflow';
 import type { AgentRequirements, Diagram, NodeConfig, ToolExecutionModeChoice } from './workflow';
 import type { CompactionStrategy, SessionState, ToolPolicy, ToolPolicyRule, ToolRuleEffect } from './session';
+import { getDefaultModel } from './defaults';
 
 export type HarnessSessionSpec = {
   title: string;
@@ -116,10 +117,12 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
       throw new Error(tr('Некорректный блок session в пакете харнеса.'));
     }
     const s = data['session'] as Record<string, unknown>;
-    const provider = typeof s['provider'] === 'string' ? s['provider'].trim() : 'openai';
+    const provider = typeof s['provider'] === 'string' ? s['provider'].trim() : getDefaultModel().provider;
     if (!isValidProviderId(provider)) throw new Error(tr('Некорректный провайдер в пакете харнеса.'));
     const model =
-      typeof s['model'] === 'string' && s['model'].trim() ? s['model'].trim().slice(0, 150) : 'gpt-6-sol';
+      typeof s['model'] === 'string' && s['model'].trim()
+        ? s['model'].trim().slice(0, 150)
+        : getDefaultModel().model;
     const thinkingLevel =
       s['thinkingLevel'] === 'low' || s['thinkingLevel'] === 'medium' || s['thinkingLevel'] === 'high'
         ? s['thinkingLevel']

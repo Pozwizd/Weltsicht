@@ -1,5 +1,6 @@
 import { NODE_DEFINITIONS, nodeDefinition, defaultInputPort, isBranchNode } from './node-registry';
 import { getActiveLocale, tr, type Locale } from './i18n';
+import { getDefaultModel } from './defaults';
 export * from './node-registry';
 export * from './i18n';
 export { layoutDiagram } from './layout';
@@ -545,6 +546,8 @@ export type RuntimeHealth = {
   version: string;
   storage: 'sqlite';
   providers: { id: string; configured: boolean; method: ProviderAuthMethod }[];
+  /** Active default model (environment override applied by the server). */
+  defaultModel?: { provider: string; model: string };
 };
 export type ValidationIssue = { nodeId: string | null; message: string };
 
@@ -639,8 +642,8 @@ export function defaultConfig(locale: Locale = getActiveLocale()): NodeConfig {
       locale,
     ),
     prompt: '{{previous}}',
-    provider: 'openai',
-    model: 'gpt-6-sol',
+    provider: getDefaultModel().provider,
+    model: getDefaultModel().model,
     thinkingLevel: 'off',
     sessionMode: 'isolated',
     toolExecutionMode: 'direct',

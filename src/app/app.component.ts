@@ -89,6 +89,7 @@ import type { WorkflowFragment } from '../../shared/fragments';
 import { CanvasViewportStore } from './canvas-viewport.store';
 import { GraphDocumentStore } from './graph-document.store';
 import { I18nService } from './i18n.service';
+import { DEFAULT_MODEL } from '../../shared/defaults';
 import { RunExecutionStore } from './run-execution.store';
 import { SessionStore } from './session.store';
 import { runtimeApi } from './runtime-client';
@@ -198,6 +199,7 @@ export class AppComponent {
   readonly sceneTransform = this.viewport.sceneTransform;
 
   readonly health = this.runStore.health;
+  readonly defaultModel = computed(() => this.health()?.defaultModel ?? DEFAULT_MODEL);
   readonly openaiMethod = this.runStore.openaiMethod;
   readonly providers = this.runStore.providers;
   readonly modelsByProvider = this.runStore.modelsByProvider;
@@ -2036,7 +2038,7 @@ export class AppComponent {
     const prevCatalog = this.modelsByProvider()[prevProvider] ?? [];
     const shouldReplaceModel =
       !currentModel.trim() ||
-      (prevProvider === 'openai' && currentModel === 'gpt-6-sol') ||
+      (prevProvider === this.defaultModel().provider && currentModel === this.defaultModel().model) ||
       prevCatalog.some((item) => item.id === currentModel);
     this.updateNode({ config: { ...node.config, provider: nextProvider } });
     void this.runStore.loadProviderModels(nextProvider).then((models) => {

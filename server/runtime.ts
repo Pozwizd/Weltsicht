@@ -101,6 +101,8 @@ import { createHubStore } from './channels/store.js';
 import { ApiError } from './errors.js';
 import { createPackService } from './packs.js';
 import { currentLocale, runWithLocale, tr } from './locale.js';
+import { applyDefaultModelFromEnv } from './default-model.js';
+import { getDefaultModel } from '../shared/defaults.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
 import { createBuiltinTools, createKnowledgeStore, type LookupFn } from './tools.js';
@@ -1356,6 +1358,7 @@ export async function openRuntime(
     scheduleTickMs?: number;
   },
 ) {
+  applyDefaultModelFromEnv();
   const credentials = await FileCredentialStore.open(`${database}.auth`);
   const deviceId = await credentials.deviceId();
   const models = injectedModels ?? builtinModels({ credentials });
@@ -1545,6 +1548,7 @@ export async function openRuntime(
       version: '1.8.0',
       storage: 'sqlite',
       providers: summary,
+      defaultModel: getDefaultModel(),
     };
   };
   const startRun = async (
@@ -3435,7 +3439,7 @@ export async function openRuntime(
           (options?.modelOverride?.model ? options.modelOverride.model.trim() : '') ||
           firstAgent?.config.model ||
           models.getModels(provider)[0]?.id ||
-          'gpt-6-sol';
+          getDefaultModel().model;
         if (!injectedModels) {
           const provList = await providers();
           if (!provList.find((item) => item.id === provider)?.configured) {

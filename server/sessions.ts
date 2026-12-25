@@ -81,6 +81,7 @@ import type {
 } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
 import { currentLocale, runWithLocale, tr } from './locale.js';
+import { getDefaultModel } from '../shared/defaults.js';
 import { type MemoryBinding, MemoryBindingsDoc } from './memory-engine.js';
 
 const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
@@ -215,8 +216,8 @@ export const SessionDoc = defineDocFamily<SessionState, string>({
     title: tr('Новая сессия'),
     workflowId: '',
     cwd: '',
-    provider: 'openai',
-    model: 'gpt-6-sol',
+    provider: getDefaultModel().provider,
+    model: getDefaultModel().model,
     thinkingLevel: 'off',
     instructions: '',
     tools: [],
@@ -1222,12 +1223,14 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         : '';
     const cwd = await validateCwd(input['cwd']);
     const provider =
-      typeof input['provider'] === 'string' && input['provider'].trim() ? input['provider'].trim() : 'openai';
+      typeof input['provider'] === 'string' && input['provider'].trim()
+        ? input['provider'].trim()
+        : getDefaultModel().provider;
     if (!isValidProviderId(provider)) throw new ApiError(400, 'Некорректный провайдер.');
     const model =
       typeof input['model'] === 'string' && input['model'].trim()
         ? input['model'].trim().slice(0, 150)
-        : 'gpt-6-sol';
+        : getDefaultModel().model;
     const thinkingLevel = validateThinking(input['thinkingLevel'], 'off');
     const instructions =
       typeof input['instructions'] === 'string' ? input['instructions'].slice(0, 20000) : '';

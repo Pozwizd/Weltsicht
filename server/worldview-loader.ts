@@ -20,6 +20,8 @@ import {
   type WorldviewMode,
 } from '../shared/worldview.js';
 import { FileCredentialStore } from './credentials.js';
+import { applyDefaultModelFromEnv } from './default-model.js';
+import { getDefaultModel } from '../shared/defaults.js';
 
 export function createSqliteMemoryStore(path: string): MemoryStore & { close(): void } {
   const db = new DatabaseSync(path);
@@ -108,7 +110,8 @@ export async function createPiCompletion(options: PiCompletionOptions = {}) {
     available = builtinModels({ credentials: await FileCredentialStore.open(`${database}.auth`) });
   }
   const models: Models = available;
-  const fallback = options.model ?? { provider: 'openai', model: 'gpt-6-sol' };
+  applyDefaultModelFromEnv();
+  const fallback = options.model ?? getDefaultModel();
   const find = (wanted: ModelHint) => {
     const model = models.getModel(wanted.provider, wanted.model);
     if (!model) throw new Error(`Unknown model: ${wanted.provider}/${wanted.model}`);

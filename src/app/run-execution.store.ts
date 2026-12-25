@@ -19,6 +19,7 @@ import type {
   WorkspaceExtensionStatus,
   WorkflowEvalSuite,
 } from './diagram.model';
+import { configureDefaultModel } from '../../shared/defaults';
 import type { WorkflowFragment } from '../../shared/fragments';
 import { api, runtimeApi } from './runtime-client';
 import { GraphDocumentStore } from './graph-document.store';
@@ -123,7 +124,9 @@ export class RunExecutionStore {
 
   async refreshRuntime(): Promise<void> {
     try {
-      this.health.set(await runtimeApi.health());
+      const health = await runtimeApi.health();
+      this.health.set(health);
+      configureDefaultModel(health.defaultModel);
       this.library.set(await runtimeApi.list());
       this.fragments.set(await api<WorkflowFragment[]>('/fragments'));
       const [providers, tools, knowledge, mcp, memConns, extensions, customTypes] = await Promise.all([

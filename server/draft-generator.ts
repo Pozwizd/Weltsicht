@@ -36,6 +36,7 @@ import type {
   RuntimeHealth,
 } from '../shared/workflow.js';
 import { ApiError } from './errors.js';
+import { getDefaultModel } from '../shared/defaults.js';
 import { currentLocale, tr } from './locale.js';
 
 const context = BACKGROUND_CONTEXT;
@@ -375,9 +376,10 @@ async function resolveModel(
     const available = models.getModels();
     const match =
       available.find((item) => !requestedProvider || item.provider === requestedProvider) ?? available[0];
-    return match
-      ? { provider: match.provider, modelId: match.id }
-      : { provider: requestedProvider ?? 'openai', modelId: 'gpt-6-sol' };
+    if (match) return { provider: match.provider, modelId: match.id };
+    if (requestedModel?.trim())
+      return { provider: requestedProvider ?? getDefaultModel().provider, modelId: requestedModel.trim() };
+    throw new ApiError(422, tr('Выберите модель'));
   }
 
   const status = await health();
@@ -390,11 +392,8 @@ async function resolveModel(
       'Подключите провайдера (например, ChatGPT или API-ключ в .env), чтобы собрать граф по описанию.',
     );
   const available = await models.getAvailable(provider);
-  const fallback =
-    requestedModel?.trim() ||
-    available[0]?.id ||
-    models.getModels(provider)[0]?.id ||
-    (provider === 'openai' ? 'gpt-6-sol' : 'claude-sonnet-4-5');
+  const fallback = requestedModel?.trim() || available[0]?.id || models.getModels(provider)[0]?.id;
+  if (!fallback) throw new ApiError(422, tr('Выберите модель'));
   return { provider, modelId: fallback };
 }
 
