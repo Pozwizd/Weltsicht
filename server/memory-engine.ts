@@ -17,8 +17,15 @@ import {
 } from '../shared/workflow.js';
 import type { StoredMemoryConnection } from './memory-connections.js';
 import { tr } from './locale.js';
+import { createMemoryClient } from '../shared/memory-client.js';
+import {
+  buildRecallRequest,
+  buildRetainRequest,
+  buildSearchRequest,
+  MEMORY_ENDPOINTS,
+  type MemoryEndpoint,
+} from '../shared/memory-protocol.js';
 import type { KnowledgeStore } from './tools.js';
-import { MEMORY_QUERY_CHARS, MEMORY_TIMEOUT_MS } from '../shared/limits.js';
 
 export type MemoryBinding = {
   node: CanvasNode;
@@ -176,31 +183,16 @@ export function createMemoryEngine(deps: {
 
   const httpMemoryCall = async (
     conn: StoredMemoryConnection,
-    pathSuffix: string,
+    pathSuffix: MemoryEndpoint,
     payload: Record<string, unknown>,
   ): Promise<HttpMemoryResult> => {
-    if (!conn.url.startsWith('http://') && !conn.url.startsWith('https://')) {
-      return { ok: false, error: tr('Адрес подключения памяти не является HTTP(S)-шлюзом.') };
-    }
-    const targetUrl = `${conn.url}${pathSuffix}`;
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (conn.secret) headers['authorization'] = `Bearer ${conn.secret}`;
-    try {
-      const res = await fetchImpl(targetUrl, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(MEMORY_TIMEOUT_MS),
-        headers,
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-      const json: unknown = await res.json().catch(() => null);
-      return json && typeof json === 'object' && !Array.isArray(json)
-        ? { ok: true, data: json as Record<string, unknown> }
-        : { ok: false, error: tr('Ответ внешней памяти не является JSON-объектом.') };
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
-    }
+    const client = createMemoryClient({
+      baseUrl: conn.url,
+      ...(conn.secret ? { token: conn.secret } : {}),
+      fetchImpl,
+    });
+    const result = await client.call(pathSuffix, payload);
+    return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.error };
   };
 
   const stateScopeId = (node: CanvasNode, fallbackScope: string): string =>
@@ -229,12 +221,16 @@ export function createMemoryEngine(deps: {
   const recallWebhook = async (node: CanvasNode, scopeFallback: string, query: string): Promise<string> => {
     const conn = deps.getConnection(resolveMemoryConnectionId(node));
     if (!conn) return '';
-    const remote = await httpMemoryCall(conn, '/recall', {
-      namespace: node.config.memorySourcePath || conn.namespace || scopeFallback,
-      query: query.slice(0, MEMORY_QUERY_CHARS),
-      customTypeId: node.config.customTypeId || '',
-      streamScope: node.config.memoryStreamScope,
-    });
+    const remote = await httpMemoryCall(
+      conn,
+      MEMORY_ENDPOINTS.recall,
+      buildRecallRequest({
+        scope: node.config.memorySourcePath || conn.namespace || scopeFallback,
+        query,
+        customTypeId: node.config.customTypeId || '',
+        streamScope: node.config.memoryStreamScope,
+      }),
+    );
     if (!remote.ok) return '';
     const data = remote.data;
     if (typeof data['summary'] === 'string' && data['summary'].trim()) return data['summary'].trim();
@@ -261,13 +257,17 @@ export function createMemoryEngine(deps: {
     if (!conn) {
       return { ok: false, message: tr(`Подключение «${resolveMemoryConnectionId(node)}» не настроено.`) };
     }
-    const remote = await httpMemoryCall(conn, '/retain', {
-      namespace: node.config.memorySourcePath || conn.namespace || scopeFallback,
-      fact: fact.slice(0, 8000),
-      category,
-      customTypeId: node.config.customTypeId || '',
-      streamScope: node.config.memoryStreamScope,
-    });
+    const remote = await httpMemoryCall(
+      conn,
+      MEMORY_ENDPOINTS.retain,
+      buildRetainRequest({
+        scope: node.config.memorySourcePath || conn.namespace || scopeFallback,
+        text: fact,
+        category,
+        customTypeId: node.config.customTypeId || '',
+        streamScope: node.config.memoryStreamScope,
+      }),
+    );
     return remote.ok
       ? { ok: true, message: tr(`Сохранено в Webhook (${conn.id}).`) }
       : {
@@ -390,11 +390,15 @@ export function createMemoryEngine(deps: {
     if (requiresMemoryConnection(node.config.memoryBackend)) {
       const conn = deps.getConnection(resolveMemoryConnectionId(node));
       if (!conn) return tr(`Подключение RAG «${resolveMemoryConnectionId(node)}» не настроено.`);
-      const remote = await httpMemoryCall(conn, '/search', {
-        query: cleanQuery,
-        collection: node.config.memorySourcePath || conn.namespace || 'default',
-        limit,
-      });
+      const remote = await httpMemoryCall(
+        conn,
+        MEMORY_ENDPOINTS.search,
+        buildSearchRequest({
+          query: cleanQuery,
+          collection: node.config.memorySourcePath || conn.namespace || 'default',
+          limit,
+        }),
+      );
       if (remote.ok && Array.isArray(remote.data['results'])) {
         return (remote.data['results'] as unknown[])
           .slice(0, limit)
@@ -445,10 +449,11 @@ export function createMemoryEngine(deps: {
     if (requiresMemoryConnection(node.config.memoryBackend)) {
       const conn = deps.getConnection(resolveMemoryConnectionId(node));
       if (!conn) return '';
-      const remote = await httpMemoryCall(conn, '/recall', {
-        bankId: node.config.memorySourcePath || conn.namespace || bankId,
-        query: query.slice(0, MEMORY_QUERY_CHARS),
-      });
+      const remote = await httpMemoryCall(
+        conn,
+        MEMORY_ENDPOINTS.recall,
+        buildRecallRequest({ scope: node.config.memorySourcePath || conn.namespace || bankId, query }),
+      );
       if (!remote.ok) return '';
       const data = remote.data;
       if (typeof data['summary'] === 'string' && data['summary'].trim()) return data['summary'].trim();
@@ -486,12 +491,17 @@ export function createMemoryEngine(deps: {
       if (!conn) {
         return { ok: false, message: tr(`Подключение «${resolveMemoryConnectionId(node)}» не настроено.`) };
       }
-      const remote = await httpMemoryCall(conn, '/retain', {
-        bankId: node.config.memorySourcePath || conn.namespace || bankId,
-        scope: node.config.memoryStreamScope,
-        category,
-        content: fact.slice(0, 8000),
-      });
+      const remote = await httpMemoryCall(
+        conn,
+        MEMORY_ENDPOINTS.retain,
+        buildRetainRequest({
+          scope: node.config.memorySourcePath || conn.namespace || bankId,
+          text: fact,
+          category,
+          streamScope: node.config.memoryStreamScope,
+          includeScope: true,
+        }),
+      );
       if (!remote.ok) {
         return {
           ok: false,
@@ -836,8 +846,9 @@ export function createMemoryEngine(deps: {
         if (requiresMemoryConnection(node.config.memoryBackend)) {
           const conn = deps.getConnection(resolveMemoryConnectionId(node));
           if (conn) {
-            const remote = await httpMemoryCall(conn, '/events', {
+            const remote = await httpMemoryCall(conn, MEMORY_ENDPOINTS.events, {
               namespace: scope,
+              bankId: scope,
               ...event,
             });
             if (!remote.ok) {
