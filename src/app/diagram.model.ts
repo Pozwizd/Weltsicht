@@ -3,6 +3,7 @@ import type { CanvasLink, CanvasNode, Diagram } from '../../shared/workflow';
 export {
   COLORS,
   EXTERNAL_MEMORY_BACKENDS,
+  MEMORY_BACKENDS,
   MAX_MEMORY_PUSH_TOKENS,
   MEMORY_SLOTS,
   NODE_H,

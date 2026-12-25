@@ -64,27 +64,20 @@ export const MEMORY_SLOTS = [
   'onCycleComplete',
 ] as const;
 export type MemorySlot = (typeof MEMORY_SLOTS)[number];
-export const EXTERNAL_MEMORY_BACKENDS = [
-  'postgres',
-  'qdrant',
-  'pgvector',
-  'hindsight',
-  'graphiti',
-  'http_webhook',
-] as const;
-export type ExternalMemoryBackend = (typeof EXTERNAL_MEMORY_BACKENDS)[number];
-export const LOCAL_MEMORY_BACKENDS = [
-  'markdown_inline',
-  'markdown_file',
-  'sqlite_local',
-  'markdown_wiki',
-  'local_bm25',
-  'local_experiential',
-] as const;
-export type MemoryBackend = ExternalMemoryBackend | (typeof LOCAL_MEMORY_BACKENDS)[number];
-export function requiresMemoryConnection(backend: MemoryBackend): backend is ExternalMemoryBackend {
-  return (EXTERNAL_MEMORY_BACKENDS as readonly string[]).includes(backend);
-}
+import {
+  EXTERNAL_MEMORY_BACKENDS,
+  MEMORY_BACKENDS,
+  requiresMemoryConnection,
+  type ExternalMemoryBackend,
+  type MemoryBackend,
+} from './memory-backends';
+export {
+  EXTERNAL_MEMORY_BACKENDS,
+  LOCAL_MEMORY_BACKENDS,
+  MEMORY_BACKENDS,
+  requiresMemoryConnection,
+} from './memory-backends';
+export type { ExternalMemoryBackend, LocalMemoryBackend, MemoryBackend } from './memory-backends';
 export const MAX_MEMORY_PUSH_TOKENS = 2500;
 export const WARN_MEMORY_PUSH_TOKENS = 1500;
 export type MemoryConnectionStatus = {
@@ -822,7 +815,7 @@ export function makeCompactionLink(
   };
 }
 
-const ALL_MEMORY_BACKENDS: readonly MemoryBackend[] = [...LOCAL_MEMORY_BACKENDS, ...EXTERNAL_MEMORY_BACKENDS];
+const ALL_MEMORY_BACKENDS: readonly MemoryBackend[] = MEMORY_BACKENDS;
 const ALL_COMPACTION_STRATEGIES = [
   'default',
   'prune_tools',

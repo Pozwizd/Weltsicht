@@ -24,16 +24,9 @@ export { REDACTED } from './secrets.js';
 
 export const WORLDVIEW_MODULE_TYPES = ['canon', 'state', 'wiki', 'rag', 'experiential', 'custom'] as const;
 export type WorldviewModuleType = (typeof WORLDVIEW_MODULE_TYPES)[number];
-export const WORLDVIEW_BACKENDS = [
-  'local_sqlite',
-  'hindsight',
-  'graphiti',
-  'qdrant',
-  'pgvector',
-  'postgres',
-  'http_webhook',
-] as const;
-export type WorldviewMemoryBackend = (typeof WORLDVIEW_BACKENDS)[number];
+import { WORLDVIEW_BACKENDS, type WorldviewMemoryBackend } from './memory-backends';
+export { WORLDVIEW_BACKENDS } from './memory-backends';
+export type { WorldviewMemoryBackend } from './memory-backends';
 export const WORLDVIEW_STRATEGIES = ['sliding', 'structured', 'llm', 'graph'] as const;
 export type WorldviewCompactionStrategy = (typeof WORLDVIEW_STRATEGIES)[number];
 export const WORLDVIEW_PHASES = ['dialogue', 'reflection', 'consolidation', 'proactive'] as const;

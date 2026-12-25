@@ -1,5 +1,21 @@
 import { getActiveLocale, tr, type Locale } from './i18n';
+import { MEMORY_BACKENDS, type MemoryBackend } from './memory-backends';
 import type { NodeColor, NodeConfig, NodeType, ShapeKind } from './workflow';
+/** Labels of the custom memory node backend selector, keyed by the shared backend list. */
+export const CUSTOM_MEMORY_BACKEND_LABELS: Record<MemoryBackend, string> = {
+  markdown_inline: 'Markdown / Inline (локально)',
+  markdown_file: 'Markdown файл (локально)',
+  sqlite_local: 'State & Ledger SQLite (локально)',
+  markdown_wiki: 'Living Wiki .md (локально)',
+  local_bm25: 'BM25 RAG (локально)',
+  local_experiential: 'Локальный банк опыта SQLite',
+  postgres: 'Postgres (через HTTP-шлюз)',
+  qdrant: 'Qdrant (через HTTP-шлюз)',
+  pgvector: 'pgvector (через HTTP-шлюз)',
+  hindsight: 'Hindsight (подключение)',
+  graphiti: 'Graphiti (подключение)',
+  http_webhook: 'HTTP Webhook / Custom API (подключение)',
+};
 
 export type DataType = 'text' | 'bundle' | 'memory' | 'compaction';
 export type PortDefinition = { id: string; name: string; accepts: DataType[]; multiple: boolean };
@@ -729,20 +745,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         name: 'Бэкенд памяти',
         label: 'Бэкенд памяти',
         editor: 'select',
-        options: [
-          { value: 'markdown_inline', label: 'Markdown / Inline (локально)' },
-          { value: 'markdown_file', label: 'Markdown файл (локально)' },
-          { value: 'sqlite_local', label: 'State & Ledger SQLite (локально)' },
-          { value: 'markdown_wiki', label: 'Living Wiki .md (локально)' },
-          { value: 'local_bm25', label: 'BM25 RAG (локально)' },
-          { value: 'local_experiential', label: 'Локальный банк опыта SQLite' },
-          { value: 'http_webhook', label: 'HTTP Webhook / Custom API (подключение)' },
-          { value: 'postgres', label: 'Postgres (через HTTP-шлюз)' },
-          { value: 'qdrant', label: 'Qdrant (через HTTP-шлюз)' },
-          { value: 'pgvector', label: 'pgvector (через HTTP-шлюз)' },
-          { value: 'hindsight', label: 'Hindsight (подключение)' },
-          { value: 'graphiti', label: 'Graphiti (подключение)' },
-        ],
+        options: MEMORY_BACKENDS.map((value) => ({ value, label: CUSTOM_MEMORY_BACKEND_LABELS[value] })),
       },
       {
         key: 'memoryConnectionId',

@@ -19,6 +19,7 @@ import {
   requiresMemoryConnection,
   type CustomCompactionTypeSpec,
   type CustomMemoryTypeSpec,
+  MEMORY_BACKENDS,
   type MemoryBackend,
   type MemoryConnectionStatus,
   type MemorySlot,
@@ -27,20 +28,25 @@ import {
 } from './diagram.model';
 import { I18nService } from './i18n.service';
 
+const BACKEND_LABELS: Record<MemoryBackend, string> = {
+  http_webhook: 'HTTP Webhook / Custom API (подключение)',
+  markdown_inline: 'Markdown / Inline (без подключения)',
+  markdown_file: 'Markdown файл (SOUL.md / AGENTS.md)',
+  sqlite_local: 'State & Ledger SQLite (без подключения)',
+  markdown_wiki: 'Living Wiki (.md граф)',
+  local_bm25: 'BM25 RAG (локальный поиск)',
+  local_experiential: 'Локальный банк опыта SQLite',
+  postgres: 'PostgreSQL (через HTTP-шлюз)',
+  qdrant: 'Qdrant RAG (через HTTP-шлюз)',
+  pgvector: 'pgvector RAG (через HTTP-шлюз)',
+  hindsight: 'Hindsight (подключение)',
+  graphiti: 'Graphiti (подключение)',
+};
+
 const BACKEND_OPTIONS: { value: MemoryBackend; label: string }[] = [
-  { value: 'http_webhook', label: 'HTTP Webhook / Custom API (подключение)' },
-  { value: 'markdown_inline', label: 'Markdown / Inline (без подключения)' },
-  { value: 'markdown_file', label: 'Markdown файл (SOUL.md / AGENTS.md)' },
-  { value: 'sqlite_local', label: 'State & Ledger SQLite (без подключения)' },
-  { value: 'markdown_wiki', label: 'Living Wiki (.md граф)' },
-  { value: 'local_bm25', label: 'BM25 RAG (локальный поиск)' },
-  { value: 'local_experiential', label: 'Локальный банк опыта SQLite' },
-  { value: 'postgres', label: 'PostgreSQL (через HTTP-шлюз)' },
-  { value: 'qdrant', label: 'Qdrant RAG (через HTTP-шлюз)' },
-  { value: 'pgvector', label: 'pgvector RAG (через HTTP-шлюз)' },
-  { value: 'hindsight', label: 'Hindsight (подключение)' },
-  { value: 'graphiti', label: 'Graphiti (подключение)' },
-];
+  'http_webhook' as const,
+  ...MEMORY_BACKENDS.filter((value) => value !== 'http_webhook'),
+].map((value) => ({ value, label: BACKEND_LABELS[value] }));
 
 const STRATEGY_OPTIONS: { value: CustomCompactionTypeSpec['strategy']; label: string }[] = [
   { value: 'custom_prompt', label: 'Свой промпт суммаризации' },
