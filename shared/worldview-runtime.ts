@@ -16,7 +16,16 @@ import {
   type WorldviewPhaseType,
   type WorldviewToolPolicy,
 } from './worldview';
-import { MEMORY_QUERY_CHARS, MEMORY_TIMEOUT_MS } from './limits';
+import { MEMORY_TIMEOUT_MS } from './limits';
+import { createMemoryClient } from './memory-client';
+import {
+  buildRecallRequest,
+  buildRetainRequest,
+  buildSearchRequest,
+  memorySearchResults,
+  MEMORY_ENDPOINTS,
+  type MemoryEndpoint,
+} from './memory-protocol';
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string };
 export type CompletionPurpose = WorldviewPhaseType | 'compaction';
@@ -90,7 +99,7 @@ export function createWorldviewMemory(worldview: Worldview, options: MemoryOptio
 
   const remoteCall = async (
     module: WorldviewMemoryModule,
-    path: '/recall' | '/retain',
+    path: MemoryEndpoint,
     payload: Record<string, unknown>,
   ): Promise<Record<string, unknown>> => {
     const name = module.endpointEnvVar;
@@ -108,23 +117,19 @@ export function createWorldviewMemory(worldview: Worldview, options: MemoryOptio
           `${name}: an HTTP(S) gateway is required; direct DSN connections are not supported.`,
         ),
       );
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (module.apiKeyEnvVar) {
-      const key = env[module.apiKeyEnvVar];
-      if (key) headers['authorization'] = `Bearer ${key}`;
-    }
-    const response = await fetchImpl(`${base.replace(/\/+$/, '')}${path}`, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(options.timeoutMs ?? MEMORY_TIMEOUT_MS),
-      headers,
-      body: JSON.stringify(payload),
+    const key = module.apiKeyEnvVar ? env[module.apiKeyEnvVar] : undefined;
+    const client = createMemoryClient({
+      baseUrl: base,
+      ...(key ? { token: key } : {}),
+      fetchImpl,
+      timeoutMs: options.timeoutMs ?? MEMORY_TIMEOUT_MS,
+      messages: {
+        notJson: say(locale, 'Ответ не является JSON-объектом.', 'The response is not a JSON object.'),
+      },
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const json: unknown = await response.json().catch(() => null);
-    if (!json || typeof json !== 'object' || Array.isArray(json))
-      throw new Error(say(locale, 'Ответ не является JSON-объектом.', 'The response is not a JSON object.'));
-    return json as Record<string, unknown>;
+    const result = await client.call(path, payload);
+    if (!result.ok) throw new Error(result.error);
+    return result.data;
   };
 
   /** Runs one adapter operation and always reports how it went. */
@@ -159,10 +164,22 @@ export function createWorldviewMemory(worldview: Worldview, options: MemoryOptio
 
   const recallModule = async (module: WorldviewMemoryModule, query: string): Promise<string> => {
     if (module.backend !== 'local_sqlite') {
-      const remote = await remoteCall(module, '/recall', {
-        bankId: bankId(module),
-        query: query.slice(0, MEMORY_QUERY_CHARS),
-      });
+      if (module.type === 'rag') {
+        const found = await remoteCall(
+          module,
+          MEMORY_ENDPOINTS.search,
+          buildSearchRequest({ query, collection: bankId(module) }),
+        );
+        const lines = (memorySearchResults(found) ?? [])
+          .map((item) => '- ' + (typeof item === 'string' ? item : JSON.stringify(item)))
+          .join('\n');
+        return [module.content, lines].filter(Boolean).join('\n');
+      }
+      const remote = await remoteCall(
+        module,
+        MEMORY_ENDPOINTS.recall,
+        buildRecallRequest({ scope: bankId(module), query }),
+      );
       const summary = typeof remote['summary'] === 'string' ? remote['summary'].trim() : '';
       const memories = Array.isArray(remote['memories'])
         ? remote['memories']
@@ -177,12 +194,17 @@ export function createWorldviewMemory(worldview: Worldview, options: MemoryOptio
 
   const retainModule = async (module: WorldviewMemoryModule, text: string, category: string) => {
     if (module.backend !== 'local_sqlite') {
-      await remoteCall(module, '/retain', {
-        bankId: bankId(module),
-        scope: 'dialogue',
-        category,
-        content: text.slice(0, 8000),
-      });
+      await remoteCall(
+        module,
+        MEMORY_ENDPOINTS.retain,
+        buildRetainRequest({
+          scope: bankId(module),
+          text,
+          category,
+          streamScope: 'dialogue',
+          includeScope: true,
+        }),
+      );
       return;
     }
     await store.add(scopeId, { at: Date.now(), moduleId: module.id, category, text: text.slice(0, 4000) });
@@ -231,7 +253,18 @@ export function createWorldviewMemory(worldview: Worldview, options: MemoryOptio
           (
             await diagnose(module, 'health', async () => {
               if (module.backend === 'local_sqlite') await store.list(scopeId, module.id, 1);
-              else await remoteCall(module, '/recall', { bankId: bankId(module), query: 'healthcheck' });
+              else if (module.type === 'rag')
+                await remoteCall(
+                  module,
+                  MEMORY_ENDPOINTS.search,
+                  buildSearchRequest({ query: 'healthcheck', collection: bankId(module), limit: 1 }),
+                );
+              else
+                await remoteCall(
+                  module,
+                  MEMORY_ENDPOINTS.recall,
+                  buildRecallRequest({ scope: bankId(module), query: 'healthcheck' }),
+                );
             })
           ).diagnostic,
         );
