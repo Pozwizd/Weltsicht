@@ -93,6 +93,11 @@ import type {
 } from '../shared/workflow.js';
 import { FileCredentialStore } from './credentials.js';
 import { createWorldviewStore } from './worldviews.js';
+import {
+  createWorldviewSessionExtension,
+  createWorldviewSessionRuntime,
+  type WorldviewSessionRuntime,
+} from './session-worldview-runtime.js';
 import { OpenAIAuth } from './openai-auth.js';
 import { ProviderAuthManager } from './provider-auth.js';
 import { createChannelManager } from './channels/manager.js';
@@ -1432,6 +1437,8 @@ export async function openRuntime(
   registry.install(codemodeExtension);
   registry.install(toolSearchExtension);
   registry.install(createHarnessHooksExtension(harnessRef, compactionRunnerRef, preCompactFlushRef));
+  const worldviewSessionsRef: { current?: WorldviewSessionRuntime } = {};
+  registry.install(createWorldviewSessionExtension(worldviewSessionsRef));
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
     {
@@ -1957,6 +1964,12 @@ export async function openRuntime(
     context,
     loadWorldview: (id) => worldviews.get(id).worldview,
     listMemoryConnections: () => memoryConnections.status(),
+  });
+  worldviewSessionsRef.current = createWorldviewSessionRuntime({
+    harness,
+    models,
+    memory: memoryEngine,
+    conversationIds: async () => (await sessions.list()).map((item) => item.conversationId),
   });
   harness.resume();
   const startSessionTurn = async (
@@ -2879,7 +2892,21 @@ export async function openRuntime(
       if (!res) throw new ApiError(503, 'Сервер исполнения завершает работу.');
       return res;
     },
-    tickSchedules,
+    tickSchedules: async (now = Date.now()) => {
+      const executed = await tickSchedules(now);
+      await worldviewSessionsRef.current?.tickSchedules().catch(() => undefined);
+      return executed;
+    },
+    endWorldviewSession: async (id: string) =>
+      (await worldviewSessionsRef.current?.endSession(id)) ?? { phases: [] },
+    advanceWorldviewClock: (ms: number) => worldviewSessionsRef.current?.advanceClock(ms),
+    worldviewSessionState: async (id: string) => {
+      const session = await sessions.get(id);
+      const state = await worldviewSessionsRef.current?.load(session.conversationId);
+      if (!state) return null;
+      const { snapshot, ...rest } = state;
+      return { ...rest, compactionStrategy: snapshot?.compaction.strategy ?? null };
+    },
     listPublished: listPublishedEndpoints,
     publishWorkflow: async (input: {
       slug: string;

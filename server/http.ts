@@ -656,6 +656,24 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
           if (request.method === 'POST')
             return send(response, 201, await runtime.sessions.create(await body(request)));
         }
+        if (
+          parts[1] === 'sessions' &&
+          parts.length === 4 &&
+          parts[3] === 'worldview' &&
+          request.method === 'GET'
+        ) {
+          return send(response, 200, await runtime.worldviewSessionState(parts[2]));
+        }
+        if (
+          parts[1] === 'sessions' &&
+          parts.length === 5 &&
+          parts[3] === 'worldview' &&
+          parts[4] === 'end' &&
+          request.method === 'POST'
+        ) {
+          await readBody(request);
+          return send(response, 200, await runtime.endWorldviewSession(parts[2]));
+        }
         if (parts[1] === 'sessions' && parts.length === 3) {
           if (request.method === 'GET') return send(response, 200, await runtime.sessions.get(parts[2]));
           if (request.method === 'PATCH')
@@ -748,7 +766,9 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
         ) {
           const data = await optionalBody(request);
           const handoff = typeof data['handoff'] === 'string' ? data['handoff'] : undefined;
-          return send(response, 200, await runtime.sessions.reset(parts[2], handoff));
+          await runtime.endWorldviewSession(parts[2]).catch(() => undefined);
+          const resetSession = await runtime.sessions.reset(parts[2], handoff);
+          return send(response, 200, resetSession);
         }
         if (
           parts[1] === 'sessions' &&
