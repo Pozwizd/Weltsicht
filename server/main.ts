@@ -4,6 +4,7 @@ import { parseEnv } from 'node:util';
 import { resolve, dirname } from 'node:path';
 import { createApi } from './http.js';
 import { openRuntime } from './runtime.js';
+import { PI_DURABLE_VERSION } from './pi-version.js';
 
 try {
   for (const [key, value] of Object.entries(parseEnv(readFileSync('.env', 'utf8')))) {
@@ -31,7 +32,7 @@ server.listen(port, '127.0.0.1', () => {
   // Long polling starts only in the server process, never in the CLI.
   runtime.channels.start();
   console.log(
-    `Weltsicht · Pi Durable 1.8.0 · http://127.0.0.1:${port}${staticDir ? ' (UI + API)' : ' (API)'}`,
+    `Weltsicht · Pi Durable ${PI_DURABLE_VERSION} · http://127.0.0.1:${port}${staticDir ? ' (UI + API)' : ' (API)'}`,
   );
 });
 let closing = false;

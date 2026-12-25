@@ -102,6 +102,7 @@ import { ApiError } from './errors.js';
 import { createPackService } from './packs.js';
 import { currentLocale, runWithLocale, tr } from './locale.js';
 import { applyDefaultModelFromEnv } from './default-model.js';
+import { PI_DURABLE_VERSION } from './pi-version.js';
 import { getDefaultModel } from '../shared/defaults.js';
 import { createGraphEngine, reusableSteps } from './graph-engine.js';
 import { generateWorkflowDraft } from './draft-generator.js';
@@ -1546,7 +1547,7 @@ export async function openRuntime(
     }
     return {
       runtime: 'pi-durable',
-      version: '1.8.0',
+      version: PI_DURABLE_VERSION,
       storage: 'sqlite',
       providers: summary,
       defaultModel: getDefaultModel(),
