@@ -105,6 +105,11 @@ test(
     await new Promise<void>((r) => mcpServer.listen(0, '127.0.0.1', r));
     const mcpAddr = mcpServer.address();
     if (!mcpAddr || typeof mcpAddr === 'string') throw new Error('No MCP address');
+    // Close the MCP server even if openRuntime fails below; otherwise the open handle keeps the test process alive.
+    t.after(() => {
+      mcpServer.close();
+      mcpServer.closeAllConnections();
+    });
 
     await writeFile(
       `${dbPath}.mcp.json`,
@@ -181,8 +186,6 @@ test(
     } finally {
       apiServer.close();
       apiServer.closeAllConnections();
-      mcpServer.close();
-      mcpServer.closeAllConnections();
       await runtime.close();
     }
   },
