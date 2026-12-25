@@ -1436,9 +1436,10 @@ export async function openRuntime(
   registry.install(memoryEngine.extension);
   registry.install(codemodeExtension);
   registry.install(toolSearchExtension);
-  registry.install(createHarnessHooksExtension(harnessRef, compactionRunnerRef, preCompactFlushRef));
   const worldviewSessionsRef: { current?: WorldviewSessionRuntime } = {};
+  // Registered first: its sliding decision must win over the default session summary.
   registry.install(createWorldviewSessionExtension(worldviewSessionsRef));
+  registry.install(createHarnessHooksExtension(harnessRef, compactionRunnerRef, preCompactFlushRef));
   const harness = await Harness.open(
     await openNodeSqliteStorage(database),
     {

@@ -148,6 +148,27 @@ test(
       })) as SessionState;
       const state = await runtime.worldviewSessionState(session.id);
       assert.equal(state?.compactionStrategy, 'sliding');
+      faux.setResponses(
+        Array.from({ length: 12 }, () => fauxAssistantMessage('Ответ модели. ' + 'подробности '.repeat(40))),
+      );
+      for (let i = 0; i < 6; i++) {
+        await runtime.sessions.submitMessage(session.id, {
+          content: 'Сообщение ' + i + ' ' + 'текст '.repeat(60),
+        });
+        await waitFor(
+          async () =>
+            (await runtime.sessions.context(session.id)).entries.filter((e) => e.role === 'assistant').length,
+          (count) => count >= i + 2,
+        );
+      }
+      const compacted = await runtime.sessions.compact(session.id, {});
+      const compactionEntries = compacted.context.entries.filter((entry) => entry.role === 'compaction');
+      assert.ok(compactionEntries.length >= 1, 'compaction happened');
+      assert.ok(
+        compactionEntries.some((entry) => entry.text.includes('без сводки')),
+        'sliding leaves the marker',
+      );
+      assert.ok(!compactionEntries.some((entry) => entry.text.includes('Ответ модели')), 'no model summary');
     } finally {
       await runtime.close();
     }

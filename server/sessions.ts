@@ -84,7 +84,7 @@ import { currentLocale, runWithLocale, tr } from './locale.js';
 import { getDefaultModel } from '../shared/defaults.js';
 import { type MemoryBinding, MemoryBindingsDoc } from './memory-engine.js';
 import { INSTRUCTIONS_CHARS, MODEL_ID_CHARS, TITLE_CHARS } from '../shared/limits.js';
-import { SessionWorldviewDoc, worldviewSessionSettings } from './session-worldview.js';
+import { SessionWorldviewDoc, SLIDING_MARKER, worldviewSessionSettings } from './session-worldview.js';
 import { worldviewMemoryBindings } from '../shared/worldview-bindings.js';
 import type { Worldview, WorldviewMode } from '../shared/worldview.js';
 
@@ -1845,8 +1845,13 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     if (!compacted) {
       const active = await conversation.context(ctx);
       if (active.entries.length >= 2) {
-        const summary =
-          strategy === 'workflow'
+        const wvState = session.worldviewId
+          ? await deps.harness.snapshot(SessionWorldviewDoc, session.conversationId as ConversationId, ctx)
+          : undefined;
+        const sliding = wvState?.snapshot?.compaction.strategy === 'sliding';
+        const summary = sliding
+          ? SLIDING_MARKER
+          : strategy === 'workflow'
             ? await deps.runCompactionWorkflow(compactionWorkflowId, active.messages, input.instructions, ctx)
             : buildCompactionSummary(strategy, active.messages, input.instructions);
         const lastKept = [...active.entries]
