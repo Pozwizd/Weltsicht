@@ -1,5 +1,6 @@
 import { defaultInputPort, nodeDefinition, parseDiagram, tr } from './workflow';
 import type { CanvasNode, CanvasLink, Diagram } from './workflow';
+import { TITLE_CHARS } from './limits';
 
 export type FragmentPort = { nodeId: string; portId: string; name: string };
 export type WorkflowFragment = {
@@ -14,7 +15,7 @@ export type WorkflowFragment = {
 };
 
 export function extractFragment(graph: Diagram, nodeIds: string[], title: string): WorkflowFragment {
-  if (!title.trim() || title.length > 120)
+  if (!title.trim() || title.length > TITLE_CHARS)
     throw new Error(tr('Название приёма должно содержать от 1 до 120 символов.'));
   const ids = new Set(nodeIds);
   if (

@@ -8,6 +8,7 @@ import {
 import type { AgentRequirements, Diagram, NodeConfig, ToolExecutionModeChoice } from './workflow';
 import type { CompactionStrategy, SessionState, ToolPolicy, ToolPolicyRule, ToolRuleEffect } from './session';
 import { getDefaultModel } from './defaults';
+import { INSTRUCTIONS_CHARS, MODEL_ID_CHARS, TITLE_CHARS } from './limits';
 
 export type HarnessSessionSpec = {
   title: string;
@@ -121,7 +122,7 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
     if (!isValidProviderId(provider)) throw new Error(tr('Некорректный провайдер в пакете харнеса.'));
     const model =
       typeof s['model'] === 'string' && s['model'].trim()
-        ? s['model'].trim().slice(0, 150)
+        ? s['model'].trim().slice(0, MODEL_ID_CHARS)
         : getDefaultModel().model;
     const thinkingLevel =
       s['thinkingLevel'] === 'low' || s['thinkingLevel'] === 'medium' || s['thinkingLevel'] === 'high'
@@ -155,12 +156,13 @@ export function parseHarnessBundle(raw: unknown): HarnessBundle {
     session = {
       title:
         typeof s['title'] === 'string' && s['title'].trim()
-          ? s['title'].trim().slice(0, 120)
+          ? s['title'].trim().slice(0, TITLE_CHARS)
           : workflow.title,
       provider,
       model,
       thinkingLevel,
-      instructions: typeof s['instructions'] === 'string' ? s['instructions'].slice(0, 20000) : '',
+      instructions:
+        typeof s['instructions'] === 'string' ? s['instructions'].slice(0, INSTRUCTIONS_CHARS) : '',
       tools: [...new Set(tools)].slice(0, 200),
       ...(toolExecutionMode ? { toolExecutionMode } : {}),
       ...(maxTurns ? { maxTurns } : {}),

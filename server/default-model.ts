@@ -1,5 +1,6 @@
 import { DEFAULT_MODEL, configureDefaultModel, type DefaultModel } from '../shared/defaults.js';
 import { isValidProviderId } from '../shared/workflow.js';
+import { MODEL_ID_CHARS } from '../shared/limits.js';
 
 /** Resolves the server default model, honouring WELTSICHT_DEFAULT_PROVIDER / WELTSICHT_DEFAULT_MODEL. */
 export function resolveDefaultModel(env: Record<string, string | undefined> = process.env): DefaultModel {
@@ -7,7 +8,7 @@ export function resolveDefaultModel(env: Record<string, string | undefined> = pr
   const model = env['WELTSICHT_DEFAULT_MODEL']?.trim() ?? '';
   return {
     provider: provider && isValidProviderId(provider) ? provider : DEFAULT_MODEL.provider,
-    model: model && model.length <= 150 ? model : DEFAULT_MODEL.model,
+    model: model && model.length <= MODEL_ID_CHARS ? model : DEFAULT_MODEL.model,
   };
 }
 

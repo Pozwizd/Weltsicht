@@ -83,6 +83,7 @@ import { ApiError } from './errors.js';
 import { currentLocale, runWithLocale, tr } from './locale.js';
 import { getDefaultModel } from '../shared/defaults.js';
 import { type MemoryBinding, MemoryBindingsDoc } from './memory-engine.js';
+import { INSTRUCTIONS_CHARS, MODEL_ID_CHARS, TITLE_CHARS } from '../shared/limits.js';
 
 const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
 const MUTATING_TOOLS = new Set(['write', 'edit', 'bash', 'powershell']);
@@ -1215,7 +1216,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
   const create = async (input: Record<string, unknown>): Promise<SessionState> => {
     const title =
       typeof input['title'] === 'string' && input['title'].trim()
-        ? input['title'].trim().slice(0, 120)
+        ? input['title'].trim().slice(0, TITLE_CHARS)
         : tr('Новая сессия');
     const workflowId =
       typeof input['workflowId'] === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(input['workflowId'])
@@ -1229,11 +1230,11 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     if (!isValidProviderId(provider)) throw new ApiError(400, 'Некорректный провайдер.');
     const model =
       typeof input['model'] === 'string' && input['model'].trim()
-        ? input['model'].trim().slice(0, 150)
+        ? input['model'].trim().slice(0, MODEL_ID_CHARS)
         : getDefaultModel().model;
     const thinkingLevel = validateThinking(input['thinkingLevel'], 'off');
     const instructions =
-      typeof input['instructions'] === 'string' ? input['instructions'].slice(0, 20000) : '';
+      typeof input['instructions'] === 'string' ? input['instructions'].slice(0, INSTRUCTIONS_CHARS) : '';
     const tools = validateTools(input['tools']);
     const toolExecutionMode = validateExecutionMode(input['toolExecutionMode'], 'direct');
     const maxTurns = validateMaxTurns(input['maxTurns'], 0);
@@ -1308,7 +1309,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const title =
       patch['title'] !== undefined
         ? typeof patch['title'] === 'string' && patch['title'].trim()
-          ? patch['title'].trim().slice(0, 120)
+          ? patch['title'].trim().slice(0, TITLE_CHARS)
           : current.title
         : current.title;
     const workflowId =
@@ -1329,7 +1330,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const model =
       patch['model'] !== undefined
         ? typeof patch['model'] === 'string' && patch['model'].trim()
-          ? patch['model'].trim().slice(0, 150)
+          ? patch['model'].trim().slice(0, MODEL_ID_CHARS)
           : (() => {
               throw new ApiError(400, 'Укажите модель.');
             })()
@@ -1338,7 +1339,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const instructions =
       patch['instructions'] !== undefined
         ? typeof patch['instructions'] === 'string'
-          ? patch['instructions'].slice(0, 20000)
+          ? patch['instructions'].slice(0, INSTRUCTIONS_CHARS)
           : current.instructions
         : current.instructions;
     const tools = patch['tools'] !== undefined ? validateTools(patch['tools']) : current.tools;
@@ -1528,7 +1529,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const now = Date.now();
     const title =
       typeof input.title === 'string' && input.title.trim()
-        ? input.title.trim().slice(0, 120)
+        ? input.title.trim().slice(0, TITLE_CHARS)
         : `${parent.title} (${tr('форк')} #${input.at})`;
     const workflowId =
       typeof input.workflowId === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(input.workflowId)

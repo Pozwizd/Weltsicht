@@ -16,6 +16,7 @@ import {
   type WorldviewPhaseType,
   type WorldviewToolPolicy,
 } from './worldview';
+import { MEMORY_QUERY_CHARS, MEMORY_TIMEOUT_MS } from './limits';
 
 export type ChatMessage = { role: 'user' | 'assistant'; content: string };
 export type CompletionPurpose = WorldviewPhaseType | 'compaction';
@@ -115,7 +116,7 @@ export function createWorldviewMemory(worldview: Worldview, options: MemoryOptio
     const response = await fetchImpl(`${base.replace(/\/+$/, '')}${path}`, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(options.timeoutMs ?? 8000),
+      signal: AbortSignal.timeout(options.timeoutMs ?? MEMORY_TIMEOUT_MS),
       headers,
       body: JSON.stringify(payload),
     });
@@ -160,7 +161,7 @@ export function createWorldviewMemory(worldview: Worldview, options: MemoryOptio
     if (module.backend !== 'local_sqlite') {
       const remote = await remoteCall(module, '/recall', {
         bankId: bankId(module),
-        query: query.slice(0, 2000),
+        query: query.slice(0, MEMORY_QUERY_CHARS),
       });
       const summary = typeof remote['summary'] === 'string' ? remote['summary'].trim() : '';
       const memories = Array.isArray(remote['memories'])

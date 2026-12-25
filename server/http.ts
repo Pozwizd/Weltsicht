@@ -8,6 +8,7 @@ import { isValidProviderId, parseDiagram, parseLocale, type ConditionOperator } 
 import { handleHubRoutes } from './hub-http.js';
 import { runWithLocale, tr } from './locale.js';
 import { ApiError, openRuntime } from './runtime.js';
+import { RUN_INPUT_CHARS } from '../shared/limits.js';
 
 type Runtime = Awaited<ReturnType<typeof openRuntime>>;
 async function readBody(request: IncomingMessage): Promise<string> {
@@ -582,7 +583,7 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
             if (
               typeof data['input'] !== 'string' ||
               !data['input'].trim() ||
-              data['input'].length > 20000 ||
+              data['input'].length > RUN_INPUT_CHARS ||
               typeof data['requestId'] !== 'string' ||
               !/^[a-zA-Z0-9_-]{1,100}$/.test(data['requestId']) ||
               !Number.isSafeInteger(data['revision'])
@@ -672,7 +673,11 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
           request.method === 'POST'
         ) {
           const data = await body(request);
-          if (typeof data['input'] !== 'string' || !data['input'].trim() || data['input'].length > 20000)
+          if (
+            typeof data['input'] !== 'string' ||
+            !data['input'].trim() ||
+            data['input'].length > RUN_INPUT_CHARS
+          )
             throw new ApiError(400, 'Укажите входной текст хода сессии до 20 000 символов.');
           if (
             data['requestId'] !== undefined &&

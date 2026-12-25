@@ -134,6 +134,7 @@ import {
   MemoryBindingsDoc,
 } from './memory-engine.js';
 import { handlePublishedMcpRequest, type PublishedMcpDescriptor } from './published-mcp.js';
+import { MODEL_ID_CHARS, RUN_INPUT_CHARS, STEP_TEXT_CHARS, STEPS_PER_RUN } from '../shared/limits.js';
 export { ApiError } from './errors.js';
 
 const context = BACKGROUND_CONTEXT;
@@ -672,7 +673,7 @@ export function createThinkingNode(
               evaluateCondition(node.config.operator, values[node.config.source], node.config.value),
             );
           }
-          if (result.context.length > 100000 || result.output.length > 100000)
+          if (result.context.length > STEP_TEXT_CHARS || result.output.length > STEP_TEXT_CHARS)
             throw new Error(tr('Превышен лимит текста одного шага (100 000 символов).'));
           await runtime.commit((tx) => completeNode(tx, runtime.conversationId, task.id, result), ctx);
         }),
@@ -698,7 +699,7 @@ export function createThinkingNode(
               )
               .map((part) => part.text)
               .join('\n')
-              .slice(0, 100000);
+              .slice(0, STEP_TEXT_CHARS);
           };
           const extractTools = (live: Readonly<LiveState> | null | undefined): ToolCallTrace[] => {
             const traces: ToolCallTrace[] = [];
@@ -1242,7 +1243,7 @@ export const ThinkingGraph = defineTask<GraphInput, GraphPhase, string>({
             run.finishedAt = runtime.now();
             return { status: 'terminal', outcome: { status: 'completed', result: run.output } };
           }
-          if (count >= 200) {
+          if (count >= STEPS_PER_RUN) {
             run.status = 'failed';
             run.error = tr('Превышен лимит: 200 исполненных шагов за запуск.');
             run.finishedAt = runtime.now();
@@ -1568,7 +1569,7 @@ export async function openRuntime(
       if (
         !isValidProviderId(options.modelOverride.provider) ||
         !options.modelOverride.model.trim() ||
-        options.modelOverride.model.length > 150
+        options.modelOverride.model.length > MODEL_ID_CHARS
       ) {
         throw new ApiError(400, 'Некорректная модель переопределения прогона.');
       }
@@ -1745,7 +1746,7 @@ export async function openRuntime(
           outputLimits: { maxBytes: 32_000, maxLines: 800, retain: 'head' },
           execute: async (args, api, toolCtx) => {
             const taskInput = typeof args.input === 'string' ? args.input : '';
-            if (!taskInput.trim() || taskInput.length > 20000) {
+            if (!taskInput.trim() || taskInput.length > RUN_INPUT_CHARS) {
               return {
                 isError: true,
                 output: [{ type: 'text', text: tr('Укажите входной текст до 20 000 символов.') }],
@@ -2035,7 +2036,7 @@ export async function openRuntime(
     ep: StoredPublishedEndpoint,
     input: { input: string; requestId?: string },
   ): Promise<{ launched: RunState; ref: RunRef }> => {
-    if (typeof input.input !== 'string' || !input.input.trim() || input.input.length > 20000) {
+    if (typeof input.input !== 'string' || !input.input.trim() || input.input.length > RUN_INPUT_CHARS) {
       throw new ApiError(400, 'Укажите входной текст до 20 000 символов.');
     }
     const requestId = input.requestId?.trim() || crypto.randomUUID();
@@ -2696,7 +2697,7 @@ export async function openRuntime(
       if (input.id !== undefined && !/^[a-zA-Z0-9_-]{1,100}$/.test(input.id)) {
         throw new ApiError(400, 'Некорректный идентификатор расписания.');
       }
-      if (typeof input.input !== 'string' || !input.input.trim() || input.input.length > 20000) {
+      if (typeof input.input !== 'string' || !input.input.trim() || input.input.length > RUN_INPUT_CHARS) {
         throw new ApiError(400, 'Укажите входной текст до 20 000 символов.');
       }
       if (
@@ -3216,7 +3217,7 @@ export async function openRuntime(
               type: 'object',
               required: ['input'],
               properties: {
-                input: { type: 'string', maxLength: 20000 },
+                input: { type: 'string', maxLength: RUN_INPUT_CHARS },
                 requestId: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,100}$' },
                 async: { type: 'boolean', default: false },
               },
@@ -3285,7 +3286,7 @@ export async function openRuntime(
           throw new ApiError(400, 'Некорректный тестовый случай.');
         const item = raw as Record<string, unknown>;
         const input = typeof item['input'] === 'string' ? item['input'] : '';
-        if (!input.trim() || input.length > 20000)
+        if (!input.trim() || input.length > RUN_INPUT_CHARS)
           throw new ApiError(400, `Кейс ${index + 1}: укажите входной текст до 20 000 символов.`);
         const assertion = item['assertion'];
         if (typeof assertion !== 'string' || !EVAL_ASSERTION_TYPES.includes(assertion as EvalAssertionType))
@@ -3348,7 +3349,7 @@ export async function openRuntime(
         }
         let judgeModel: string | undefined;
         if (typeof item['judgeModel'] === 'string' && item['judgeModel'].trim()) {
-          if (item['judgeModel'].trim().length > 150) {
+          if (item['judgeModel'].trim().length > MODEL_ID_CHARS) {
             throw new ApiError(400, `Кейс ${index + 1}: имя модели LLM-судьи превышает 150 символов.`);
           }
           judgeModel = item['judgeModel'].trim();
@@ -3391,7 +3392,7 @@ export async function openRuntime(
         if (
           !isValidProviderId(options.modelOverride.provider) ||
           !options.modelOverride.model.trim() ||
-          options.modelOverride.model.length > 150
+          options.modelOverride.model.length > MODEL_ID_CHARS
         ) {
           throw new ApiError(400, 'Некорректное переопределение модели для прогона.');
         }
@@ -3648,7 +3649,7 @@ export async function openRuntime(
       note: string,
       editedOutput?: string,
     ) => {
-      if (editedOutput !== undefined && editedOutput.length > 100000)
+      if (editedOutput !== undefined && editedOutput.length > STEP_TEXT_CHARS)
         throw new ApiError(400, 'Текст слишком длинный.');
       const ref = await getRunRef(runId);
       await harness.commit(async (tx) => {

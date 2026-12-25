@@ -38,6 +38,7 @@ import type {
 import { ApiError } from './errors.js';
 import { getDefaultModel } from '../shared/defaults.js';
 import { currentLocale, tr } from './locale.js';
+import { INSTRUCTIONS_CHARS, MODEL_ID_CHARS, TITLE_CHARS } from '../shared/limits.js';
 
 const context = BACKGROUND_CONTEXT;
 
@@ -153,7 +154,8 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
     throw new Error('Некорректный список связей графа.');
 
   const diagram = emptyDiagram();
-  if (typeof raw.title === 'string' && raw.title.trim()) diagram.title = raw.title.trim().slice(0, 120);
+  if (typeof raw.title === 'string' && raw.title.trim())
+    diagram.title = raw.title.trim().slice(0, TITLE_CHARS);
 
   const idMap = new Map<string, string>();
   const nodes: CanvasNode[] = [];
@@ -166,7 +168,9 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
     const def = NODE_TYPES.find((entry) => entry.type === n['type']);
     if (!def) throw new Error(`Неизвестный тип узла: ${String(n['type'])}`);
     const label =
-      typeof n['label'] === 'string' && n['label'].trim() ? n['label'].trim().slice(0, 120) : def.name;
+      typeof n['label'] === 'string' && n['label'].trim()
+        ? n['label'].trim().slice(0, TITLE_CHARS)
+        : def.name;
     const node = makeNode(def.type as NodeType, 0, 0, label);
     if (node.type === 'agent') {
       node.config.provider =
@@ -175,12 +179,12 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
           : defaultModel.provider;
       node.config.model =
         typeof n['model'] === 'string' && n['model'].trim()
-          ? n['model'].trim().slice(0, 150)
+          ? n['model'].trim().slice(0, MODEL_ID_CHARS)
           : defaultModel.modelId;
       if (typeof n['instructions'] === 'string' && n['instructions'].trim())
-        node.config.instructions = n['instructions'].slice(0, 20000);
+        node.config.instructions = n['instructions'].slice(0, INSTRUCTIONS_CHARS);
       if (typeof n['prompt'] === 'string' && n['prompt'].trim())
-        node.config.prompt = n['prompt'].slice(0, 20000);
+        node.config.prompt = n['prompt'].slice(0, INSTRUCTIONS_CHARS);
       if (
         n['thinkingLevel'] === 'off' ||
         n['thinkingLevel'] === 'low' ||
@@ -291,7 +295,8 @@ function normalizeDraft(rawValue: unknown, defaultModel: { provider: string; mod
       link.loop = true;
       link.dashed = true;
     }
-    if (typeof l['label'] === 'string' && l['label'].trim()) link.label = l['label'].trim().slice(0, 120);
+    if (typeof l['label'] === 'string' && l['label'].trim())
+      link.label = l['label'].trim().slice(0, TITLE_CHARS);
     links.push(link);
   }
 

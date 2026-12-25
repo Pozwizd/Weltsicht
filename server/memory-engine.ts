@@ -18,6 +18,7 @@ import {
 import type { StoredMemoryConnection } from './memory-connections.js';
 import { tr } from './locale.js';
 import type { KnowledgeStore } from './tools.js';
+import { MEMORY_QUERY_CHARS, MEMORY_TIMEOUT_MS } from '../shared/limits.js';
 
 export type MemoryBinding = {
   node: CanvasNode;
@@ -188,7 +189,7 @@ export function createMemoryEngine(deps: {
       const res = await fetchImpl(targetUrl, {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(MEMORY_TIMEOUT_MS),
         headers,
         body: JSON.stringify(payload),
       });
@@ -230,7 +231,7 @@ export function createMemoryEngine(deps: {
     if (!conn) return '';
     const remote = await httpMemoryCall(conn, '/recall', {
       namespace: node.config.memorySourcePath || conn.namespace || scopeFallback,
-      query: query.slice(0, 2000),
+      query: query.slice(0, MEMORY_QUERY_CHARS),
       customTypeId: node.config.customTypeId || '',
       streamScope: node.config.memoryStreamScope,
     });
@@ -446,7 +447,7 @@ export function createMemoryEngine(deps: {
       if (!conn) return '';
       const remote = await httpMemoryCall(conn, '/recall', {
         bankId: node.config.memorySourcePath || conn.namespace || bankId,
-        query: query.slice(0, 2000),
+        query: query.slice(0, MEMORY_QUERY_CHARS),
       });
       if (!remote.ok) return '';
       const data = remote.data;

@@ -28,6 +28,7 @@ import { runWithLocale, tr } from './locale.js';
 import type { MemoryBinding } from './memory-engine.js';
 import type { RunDoc, ThinkingNode } from './runtime.js';
 import type { SubworkflowContextState } from './sessions.js';
+import { STEP_TEXT_CHARS, STEPS_PER_RUN } from '../shared/limits.js';
 
 type Values = { input: string; previous: string; context: string };
 type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact | null };
@@ -162,7 +163,7 @@ function route(
   };
 }
 function artifactFor(node: CanvasNode, output: string, context: string, inputs: Artifact[]): Artifact {
-  if (output.length > 100000 || context.length > 100000)
+  if (output.length > STEP_TEXT_CHARS || context.length > STEP_TEXT_CHARS)
     throw new Error(tr('Превышен лимит текста шага (100 000 символов).'));
   return {
     id: crypto.randomUUID(),
@@ -489,7 +490,7 @@ export function createGraphEngine(
                 ledger = route(graph, ledger, nextFast.id, '', null).ledger;
                 continue;
               }
-              if (ledger.count >= 200) throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
+              if (ledger.count >= STEPS_PER_RUN) throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
               const stepId = crypto.randomUUID();
               run.steps.push(
                 stepFor(nextFast, stepId, values, inputs, runtime.now(), nextIteration(nextFast.id)),
@@ -512,13 +513,13 @@ export function createGraphEngine(
                 );
               if (nextFast.type === 'collect')
                 output = inputs.map((item) => '### ' + item.sourceLabel + '\n' + item.text).join('\n\n');
-              if (output.length > 100000 || context.length > 100000) {
+              if (output.length > STEP_TEXT_CHARS || context.length > STEP_TEXT_CHARS) {
                 run.status = 'failed';
                 run.error = tr('Превышен лимит текста шага (100 000 символов).');
                 run.finishedAt = runtime.now();
                 Object.assign(run.steps.at(-1)!, {
                   status: 'failed',
-                  input: run.steps.at(-1)!.input.slice(0, 100000),
+                  input: run.steps.at(-1)!.input.slice(0, STEP_TEXT_CHARS),
                   error: run.error,
                   finishedAt: runtime.now(),
                 });
@@ -576,7 +577,7 @@ export function createGraphEngine(
                   node.type === 'compact',
               );
               const batch = sessionMutating ? [sessionMutating] : asyncNodes;
-              if (ledger.count + batch.length > 200)
+              if (ledger.count + batch.length > STEPS_PER_RUN)
                 throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
               const children: ChildWait[] = [];
               for (const node of batch) {
@@ -633,7 +634,7 @@ export function createGraphEngine(
                 policy: 'failFast',
               };
             }
-            if (ledger.count >= 200) throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
+            if (ledger.count >= STEPS_PER_RUN) throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
             const humanNode = ready.find((candidate) => candidate.type === 'approval')!;
             const inputs = inputsFor(humanNode.id);
             const values = valuesFor(task.input.input, inputs);
@@ -720,7 +721,10 @@ export function createGraphEngine(
               continue;
             }
             const node = task.input.graph.nodes.find((entry) => entry.id === item.nodeId)!;
-            if (outcome.result.output.length > 100000 || outcome.result.context.length > 100000) {
+            if (
+              outcome.result.output.length > STEP_TEXT_CHARS ||
+              outcome.result.context.length > STEP_TEXT_CHARS
+            ) {
               const message = tr('Превышен лимит текста шага (100 000 символов).');
               if (step)
                 Object.assign(step, {
