@@ -42,7 +42,7 @@ npx playwright install --with-deps chromium
 
 ## Структура репозитория
 
-- `shared/` — чистые изоморфные схемы, парсер/валидатор графа, реестр 10 узлов (`node-registry.ts`), DAG-раскладка (`layout.ts`), структурный diff (`diffWorkflows`), политики инструментов (`tool-policy.ts`) и экспорт `pi.dev` / `HarnessBundle` (`pi-export.ts`).
+- `shared/` — чистые изоморфные схемы, парсер/валидатор графа, реестр 20 узлов (`node-registry.ts`), DAG-раскладка (`layout.ts`), структурный diff (`diffWorkflows`), политики инструментов (`tool-policy.ts`) и экспорт `pi.dev` / `HarnessBundle` (`pi-export.ts`).
 - `server/` — детерминированное durable-ядро графа (`graph-engine.ts`), runtime Pi Durable (`runtime.ts`), менеджер сессий и `beforeTool`/`beforeCompact` (`sessions.ts`), OAuth/API-ключи (`provider-auth.ts`, `credentials.ts`), встроенные инструменты (`tools.ts`), MCP-мост (`mcp-bridge.ts`), загрузчик расширений (`extensions.ts`), HTTP API (`http.ts`) и Headless CLI (`cli.ts`).
 - `src/app/` — Angular 22 standalone UI, сигнальные сторы (`GraphDocumentStore`, `RunExecutionStore`, `SessionStore`, `CanvasViewportStore`) и lazy-загружаемые панели (`@defer`).
 - `examples/` — переносимые примеры пакетов харнеса (`.harness.json`) и пользовательских расширений `pi.dev`.
