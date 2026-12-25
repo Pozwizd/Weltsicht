@@ -390,6 +390,17 @@ export type RunState = {
   restartNodeId?: string;
   usage?: StepUsage;
   stopReason?: RunStopReason;
+  /** Failed external memory calls recorded during this run (no secrets). */
+  memoryDiagnostics?: MemoryRunDiagnostic[];
+};
+export type MemoryRunDiagnostic = {
+  at: number;
+  nodeId: string;
+  nodeLabel: string;
+  backend: string;
+  op: string;
+  error: string;
+  status?: number;
 };
 export type RunSummary = Pick<
   RunState,

@@ -133,6 +133,7 @@ import {
   MEMORY_TOOLS_EXTENSION,
   type MemoryBinding,
   MemoryBindingsDoc,
+  withMemoryRun,
 } from './memory-engine.js';
 import { handlePublishedMcpRequest, type PublishedMcpDescriptor } from './published-mcp.js';
 import { MODEL_ID_CHARS, RUN_INPUT_CHARS, STEP_TEXT_CHARS, STEPS_PER_RUN } from '../shared/limits.js';
@@ -303,6 +304,7 @@ type NodeInput = {
   locale?: Locale;
   workflowId?: string;
   memoryBindings?: MemoryBinding[];
+  runId?: string;
   compactionNode?: CanvasNode;
   sessionId?: string;
   sessionConversationId?: ConversationId;
@@ -425,7 +427,9 @@ export function createThinkingNode(
             }
             const scopeFallback = task.input.workflowId || `node-${node.id}`;
             const bootHeader = memoryEngine
-              ? await memoryEngine.buildBootHeader(memoryBindings, sessionCwd).catch(() => '')
+              ? await withMemoryRun(task.input.runId, () =>
+                  memoryEngine.buildBootHeader(memoryBindings, sessionCwd),
+                ).catch(() => '')
               : '';
             const pushContext = memoryEngine
               ? await memoryEngine
@@ -434,6 +438,7 @@ export function createThinkingNode(
                     scopeFallback,
                     interpolate(node.config.prompt, values),
                     ctx,
+                    task.input.runId,
                   )
                   .catch(() => '')
               : '';
@@ -520,6 +525,7 @@ export function createThinkingNode(
               const memBindingsDoc = await tx.doc(MemoryBindingsDoc, targetId);
               memBindingsDoc.bindings = JSON.parse(JSON.stringify(memoryBindings)) as MemoryBinding[];
               memBindingsDoc.scopeFallback = scopeFallback;
+              if (task.input.runId) memBindingsDoc.runId = task.input.runId;
               const compNode = task.input.compactionNode;
               const agentComp = await tx.doc(AgentCompactionDoc, targetId);
               Object.assign(
@@ -951,6 +957,7 @@ export function createThinkingNode(
                   summary: completedAgentOutput,
                 },
                 ctx,
+                task.input.runId,
               )
               .catch(() => undefined);
           }
@@ -1382,6 +1389,13 @@ export async function openRuntime(
     knowledge,
     getConnection: (id) => memoryConnections.getConfig(id),
     fetchImpl: options?.fetchImpl,
+    runDoc: RunDoc,
+    runConversationFor: async (runId) => {
+      const harness = harnessRef.current;
+      if (!harness) return undefined;
+      const state = await harness.snapshot(WorkspaceDoc, context);
+      return state?.runs.find((item) => item.id === runId)?.conversationId;
+    },
   });
   memoryEngineRef.current = {
     ...memoryEngine,

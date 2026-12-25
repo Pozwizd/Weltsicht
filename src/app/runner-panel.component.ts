@@ -329,6 +329,16 @@ import { SessionTreeComponent } from './session-tree.component';
                     run.output ||
                     t(run.status === 'running' ? 'Граф выполняется…' : 'Нет результата')
                 }}</pre>
+                @if (run.memoryDiagnostics?.length) {
+                  <div class="memory-diagnostics" role="status" data-testid="memory-diagnostics">
+                    <span class="eyebrow">{{ t('Сбои внешней памяти') }}</span>
+                    <ul>
+                      @for (item of run.memoryDiagnostics; track $index) {
+                        <li>{{ item.nodeLabel }} · {{ item.backend }} · {{ item.op }}: {{ item.error }}</li>
+                      }
+                    </ul>
+                  </div>
+                }
               </div>
             } @else {
               <p class="run-placeholder">{{ t('Запустите граф, чтобы получить результат.') }}</p>

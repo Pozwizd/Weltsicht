@@ -1,6 +1,7 @@
 import type { EnPatternRule } from './i18n';
 
 export const EN_EXACT: Record<string, string> = {
+  'Сбои внешней памяти': 'External memory failures',
   // === shared/node-registry.ts: ports, common fields, compaction ===
   Вход: 'Input',
   Память: 'Memory',

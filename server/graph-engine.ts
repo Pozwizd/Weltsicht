@@ -609,6 +609,7 @@ export function createGraphEngine(
                     node,
                     values,
                     workflowId: graph.id,
+                    runId: run.id,
                     ...(task.input.locale ? { locale: task.input.locale } : {}),
                     ...(memoryBindings.length ? { memoryBindings } : {}),
                     ...(compactionNode ? { compactionNode } : {}),

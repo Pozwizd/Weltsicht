@@ -3,7 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import type { Context } from '@earendil-works/chord/context';
 import { BACKGROUND_CONTEXT, withoutAbortSignal } from '@earendil-works/chord/context';
 import { defineDoc, defineDocFamily, defineExtension, defineTool } from '@earendil-works/pi-durable';
-import type { Harness, ToolRegistration } from '@earendil-works/pi-durable';
+import type { ConversationId, Harness, ToolRegistration } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import {
   isMemoryNode,
@@ -13,11 +13,13 @@ import {
   type CanvasNode,
   type Diagram,
   type MemorySlot,
+  type MemoryRunDiagnostic,
   type RunState,
 } from '../shared/workflow.js';
 import type { StoredMemoryConnection } from './memory-connections.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { tr } from './locale.js';
-import { createMemoryClient } from '../shared/memory-client.js';
+import { createMemoryClient, scrubMemoryError } from '../shared/memory-client.js';
 import {
   buildRecallRequest,
   buildRetainRequest,
@@ -55,6 +57,7 @@ export type ExperientialBankState = {
 export type MemoryBindingsDocState = {
   bindings: MemoryBinding[];
   scopeFallback: string;
+  runId?: string;
 };
 
 export const MEMORY_TOOLS_EXTENSION = 'weltsicht-memory';
@@ -135,6 +138,24 @@ function scoreBm25Chunk(queryTerms: string[], text: string): number {
   return score;
 }
 
+export type MemoryDiagnosticsState = { items: MemoryRunDiagnostic[] };
+
+export const MemoryDiagnosticsDoc = defineDocFamily<MemoryDiagnosticsState, string>({
+  kind: 'weltsicht.memory-diagnostics',
+  version: 1,
+  scope: 'session',
+  family: true,
+  initial: () => ({ items: [] }),
+  checkpointWhen: (_v, _ops, info) => info.deltasSinceBase >= 16,
+});
+
+const memoryRunScope = new AsyncLocalStorage<string>();
+
+/** Runs memory work attributed to one graph run so failures land in that run. */
+export function withMemoryRun<T>(runId: string | undefined, fn: () => Promise<T>): Promise<T> {
+  return runId ? memoryRunScope.run(runId, fn) : fn();
+}
+
 export type HttpMemoryResult = { ok: true; data: Record<string, unknown> } | { ok: false; error: string };
 
 export type MemoryRetainResult = { ok: boolean; message: string };
@@ -145,6 +166,9 @@ export function createMemoryEngine(deps: {
   knowledge: KnowledgeStore;
   getConnection: (id: string) => StoredMemoryConnection | undefined;
   fetchImpl?: typeof fetch;
+  /** Resolves the conversation that stores a run, so failures can be written into RunState. */
+  runConversationFor?: (runId: string) => Promise<ConversationId | undefined>;
+  runDoc?: typeof import('./runtime.js').RunDoc;
 }) {
   const fetchImpl = deps.fetchImpl ?? fetch;
 
@@ -181,10 +205,47 @@ export function createMemoryEngine(deps: {
     return tr(`Файл ${fileName} обновлён (${content.length} символов).`);
   };
 
+  const recordMemoryFailure = async (
+    node: CanvasNode,
+    backend: string,
+    op: string,
+    error: string,
+    status?: number,
+  ): Promise<void> => {
+    const runId = memoryRunScope.getStore();
+    const harness = deps.harnessRef.current;
+    if (!runId || !harness) return;
+    const item: MemoryRunDiagnostic = {
+      at: Date.now(),
+      nodeId: node.id,
+      nodeLabel: node.label,
+      backend,
+      op,
+      error: scrubMemoryError(error, undefined).slice(0, 500),
+      ...(status === undefined ? {} : { status }),
+    };
+    try {
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(MemoryDiagnosticsDoc, runId, runId);
+        doc.items ??= [];
+        doc.items.push(item);
+        if (doc.items.length > 50) doc.items = doc.items.slice(-50);
+        const conversationId = await deps.runConversationFor?.(runId);
+        if (conversationId !== undefined && deps.runDoc) {
+          const run = await tx.doc(deps.runDoc, conversationId);
+          run.memoryDiagnostics = [...doc.items];
+        }
+      }, BACKGROUND_CONTEXT);
+    } catch {
+      // Diagnostics must never break the run.
+    }
+  };
+
   const httpMemoryCall = async (
     conn: StoredMemoryConnection,
     pathSuffix: MemoryEndpoint,
     payload: Record<string, unknown>,
+    node?: CanvasNode,
   ): Promise<HttpMemoryResult> => {
     const client = createMemoryClient({
       baseUrl: conn.url,
@@ -192,6 +253,9 @@ export function createMemoryEngine(deps: {
       fetchImpl,
     });
     const result = await client.call(pathSuffix, payload);
+    if (!result.ok && node) {
+      await recordMemoryFailure(node, conn.backend, pathSuffix.slice(1), result.error, result.status);
+    }
     return result.ok ? { ok: true, data: result.data } : { ok: false, error: result.error };
   };
 
@@ -230,6 +294,7 @@ export function createMemoryEngine(deps: {
         customTypeId: node.config.customTypeId || '',
         streamScope: node.config.memoryStreamScope,
       }),
+      node,
     );
     if (!remote.ok) return '';
     const data = remote.data;
@@ -267,6 +332,7 @@ export function createMemoryEngine(deps: {
         customTypeId: node.config.customTypeId || '',
         streamScope: node.config.memoryStreamScope,
       }),
+      node,
     );
     return remote.ok
       ? { ok: true, message: tr(`Сохранено в Webhook (${conn.id}).`) }
@@ -328,7 +394,9 @@ export function createMemoryEngine(deps: {
     scopeFallback: string,
     queryText: string,
     ctx: Context = BACKGROUND_CONTEXT,
+    runId?: string,
   ): Promise<string> => {
+    if (runId) memoryRunScope.enterWith(runId);
     const harness = deps.harnessRef.current;
     const chunks: string[] = [];
     let usedTokens = 0;
@@ -398,6 +466,7 @@ export function createMemoryEngine(deps: {
           collection: node.config.memorySourcePath || conn.namespace || 'default',
           limit,
         }),
+        node,
       );
       if (remote.ok && Array.isArray(remote.data['results'])) {
         return (remote.data['results'] as unknown[])
@@ -453,6 +522,7 @@ export function createMemoryEngine(deps: {
         conn,
         MEMORY_ENDPOINTS.recall,
         buildRecallRequest({ scope: node.config.memorySourcePath || conn.namespace || bankId, query }),
+        node,
       );
       if (!remote.ok) return '';
       const data = remote.data;
@@ -501,6 +571,7 @@ export function createMemoryEngine(deps: {
           streamScope: node.config.memoryStreamScope,
           includeScope: true,
         }),
+        node,
       );
       if (!remote.ok) {
         return {
@@ -526,12 +597,13 @@ export function createMemoryEngine(deps: {
   const loadPullBindings = async (
     api: Pick<import('@earendil-works/pi-durable').ToolExecutionApi, 'conversationId' | 'snapshot'>,
     toolCtx: Context,
-  ): Promise<{ pullBindings: MemoryBinding[]; scopeFallback: string }> => {
+  ): Promise<{ pullBindings: MemoryBinding[]; scopeFallback: string; runId?: string }> => {
     const doc = await api.snapshot(MemoryBindingsDoc, api.conversationId, toolCtx);
     const bindings = doc?.bindings ?? [];
     return {
       pullBindings: bindings.filter(({ slots }) => slots.includes('stepTools')),
       scopeFallback: doc?.scopeFallback || '',
+      ...(doc?.runId ? { runId: doc.runId } : {}),
     };
   };
 
@@ -542,7 +614,8 @@ export function createMemoryEngine(deps: {
       parameters: obj({ key: str({ description: 'Имя переменной стейта.' }) }),
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, scopeFallback, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const stateNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'state')?.node;
         if (!stateNode)
           return { isError: true, output: [{ type: 'text', text: tr('State & Ledger не подключён.') }] };
@@ -567,7 +640,8 @@ export function createMemoryEngine(deps: {
       }),
       replay: 'unsafe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, scopeFallback, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const stateNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'state')?.node;
         const harness = deps.harnessRef.current;
         if (!stateNode || !harness)
@@ -587,7 +661,8 @@ export function createMemoryEngine(deps: {
       parameters: obj({ limit: opt(num({ description: 'Сколько последних событий вернуть (1..30).' })) }),
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, scopeFallback, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const stateNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'state')?.node;
         if (!stateNode)
           return { isError: true, output: [{ type: 'text', text: tr('State & Ledger не подключён.') }] };
@@ -606,7 +681,8 @@ export function createMemoryEngine(deps: {
       parameters: obj({}),
       replay: 'safe',
       execute: async (_args, api, toolCtx) => {
-        const { pullBindings } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const wikiNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'wiki')?.node;
         if (!wikiNode)
           return { isError: true, output: [{ type: 'text', text: tr('Living Wiki не подключена.') }] };
@@ -622,7 +698,8 @@ export function createMemoryEngine(deps: {
       parameters: obj({ path: str({ description: 'Имя .md файла внутри каталога Wiki.' }) }),
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const wikiNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'wiki')?.node;
         if (!wikiNode)
           return { isError: true, output: [{ type: 'text', text: tr('Living Wiki не подключена.') }] };
@@ -645,7 +722,8 @@ export function createMemoryEngine(deps: {
       }),
       replay: 'unsafe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const wikiNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'wiki')?.node;
         if (!wikiNode)
           return { isError: true, output: [{ type: 'text', text: tr('Living Wiki не подключена.') }] };
@@ -671,7 +749,8 @@ export function createMemoryEngine(deps: {
       }),
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const ragNodes = pullBindings
           .filter((b) => resolveEffectiveMemoryKind(b.node) === 'rag')
           .map((b) => b.node);
@@ -689,7 +768,8 @@ export function createMemoryEngine(deps: {
       parameters: obj({ query: str({ description: 'Запрос по прошлому опыту или предпочтениям.' }) }),
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, scopeFallback, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const expNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'experiential')?.node;
         if (!expNode) {
           return {
@@ -710,7 +790,8 @@ export function createMemoryEngine(deps: {
       }),
       replay: 'unsafe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, scopeFallback, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const expNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'experiential')?.node;
         if (!expNode) {
           return {
@@ -738,7 +819,8 @@ export function createMemoryEngine(deps: {
       parameters: obj({ query: str({ description: 'Поисковый запрос или ключ для внешней памяти.' }) }),
       replay: 'safe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, scopeFallback, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const nodes = pullBindings
           .filter((b) => resolveEffectiveMemoryKind(b.node) === 'webhook')
           .map((b) => b.node);
@@ -764,7 +846,8 @@ export function createMemoryEngine(deps: {
       }),
       replay: 'unsafe',
       execute: async (args, api, toolCtx) => {
-        const { pullBindings, scopeFallback } = await loadPullBindings(api, toolCtx);
+        const { pullBindings, scopeFallback, runId } = await loadPullBindings(api, toolCtx);
+        if (runId) memoryRunScope.enterWith(runId);
         const hookNode = pullBindings.find((b) => resolveEffectiveMemoryKind(b.node) === 'webhook')?.node;
         if (!hookNode) {
           return {
@@ -817,7 +900,9 @@ export function createMemoryEngine(deps: {
     bindings: readonly MemoryBinding[],
     event: MemoryRawEvent,
     ctx: Context = BACKGROUND_CONTEXT,
+    runId?: string,
   ): Promise<void> => {
+    if (runId) memoryRunScope.enterWith(runId);
     const harness = deps.harnessRef.current;
     if (!harness) return;
     for (const { node, slots } of bindings) {
@@ -846,11 +931,16 @@ export function createMemoryEngine(deps: {
         if (requiresMemoryConnection(node.config.memoryBackend)) {
           const conn = deps.getConnection(resolveMemoryConnectionId(node));
           if (conn) {
-            const remote = await httpMemoryCall(conn, MEMORY_ENDPOINTS.events, {
-              namespace: scope,
-              bankId: scope,
-              ...event,
-            });
+            const remote = await httpMemoryCall(
+              conn,
+              MEMORY_ENDPOINTS.events,
+              {
+                namespace: scope,
+                bankId: scope,
+                ...event,
+              },
+              node,
+            );
             if (!remote.ok) {
               console.error(
                 `[weltsicht] memory onAfterStep: не удалось отправить событие в ${conn.backend} (${conn.id}): ${remote.error}`,
@@ -924,6 +1014,7 @@ export function createMemoryEngine(deps: {
     run: Readonly<RunState>,
     ctx: Context = BACKGROUND_CONTEXT,
   ): Promise<void> => {
+    memoryRunScope.enterWith(run.id);
     const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
     const handled = new Set<string>();
     for (const link of graph.links) {
