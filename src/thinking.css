@@ -3023,3 +3023,17 @@ app-run-comparison {
 .agent-compaction-quick button:hover {
   border-color: #9d75d8;
 }
+
+.worldview-open {
+  white-space: nowrap;
+}
+@media (max-width: 1500px) {
+  .worldview-open span {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .thinking-shell .header-actions .worldview-open {
+    padding: 6px 4px;
+  }
+}

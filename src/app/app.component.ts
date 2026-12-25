@@ -92,6 +92,7 @@ import { I18nService } from './i18n.service';
 import { RunExecutionStore } from './run-execution.store';
 import { SessionStore } from './session.store';
 import { runtimeApi } from './runtime-client';
+import { WorldviewPanelComponent } from './worldview-panel.component';
 
 type Tool = 'select' | 'create' | 'link' | 'hand';
 type Selection = { type: 'node' | 'link'; id: string } | null;
@@ -113,6 +114,7 @@ type Selection = { type: 'node' | 'link'; id: string } | null;
     WorkflowOpsPanelComponent,
     ChannelsPanelComponent,
     PackGalleryComponent,
+    WorldviewPanelComponent,
   ],
   templateUrl: './app.component.html',
 })
@@ -126,6 +128,7 @@ export class AppComponent {
   private readonly sessionStore = inject(SessionStore);
   private readonly canvas = viewChild.required<ElementRef<HTMLElement>>('canvas');
   private readonly openaiAuth = viewChild.required(OpenAIAuthComponent);
+  readonly worldviewOpen = signal(false);
   readonly providersAuthOpen = signal(false);
   readonly providersAuthInitial = signal<string | undefined>(undefined);
   readonly connectedProvidersCount = computed(

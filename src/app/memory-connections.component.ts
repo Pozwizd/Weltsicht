@@ -291,7 +291,7 @@ const BACKEND_LABELS: Record<ExternalMemoryBackend, string> = {
                 <input
                   [attr.aria-label]="t('URL или DSN памяти')"
                   maxlength="500"
-                  [placeholder]="t('https://api.hindsight.local или postgres://host:5432/db')"
+                  [placeholder]="t('https://memory-gateway.example или http://127.0.0.1:8080')"
                   [disabled]="busy()"
                   [value]="url()"
                   (input)="url.set(textValue($event))"

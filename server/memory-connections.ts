@@ -39,11 +39,8 @@ export async function validateMemoryConnectionUrl(
   } catch {
     throw new Error('Некорректный URL подключения памяти.');
   }
-  if (url.protocol === 'postgres:' || url.protocol === 'postgresql:') {
-    if (backend !== 'postgres' && backend !== 'pgvector') {
-      throw new Error(`Протокол ${url.protocol} поддерживается только для PostgreSQL / pgvector.`);
-    }
-    return trimmed;
+  if (isPostgresDsn(trimmed)) {
+    throw new Error('Прямое подключение к PostgreSQL не поддерживается. Укажите адрес HTTP-шлюза.');
   }
   if (url.username || url.password) {
     throw new Error('HTTP(S) URL подключения памяти не должен содержать учётные данные.');
@@ -60,7 +57,12 @@ export async function validateMemoryConnectionUrl(
     }
     return url.toString().replace(/\/$/, '');
   }
-  throw new Error('Поддерживаются только HTTPS, локальный HTTP (127.0.0.1/localhost) или postgres:// DSN.');
+  throw new Error('Поддерживаются только HTTPS или локальный HTTP (127.0.0.1/localhost) HTTP-шлюза памяти.');
+}
+
+/** Direct PostgreSQL DSNs were accepted by earlier versions but never worked: memory is reached over HTTP(S). */
+export function isPostgresDsn(rawUrl: string): boolean {
+  return /^postgres(?:ql)?:\/\//i.test(rawUrl.trim());
 }
 
 function parseConfigFile(rawText: string): Record<string, StoredMemoryConnection> {
@@ -101,7 +103,7 @@ export function createMemoryConnectionStore(configPath: string, options?: { look
     url: item.url,
     namespace: item.namespace,
     hasSecret: Boolean(item.secret),
-    configured: Boolean(item.url),
+    configured: Boolean(item.url) && !isPostgresDsn(item.url),
   });
 
   const writeConfigFile = async (next: Record<string, StoredMemoryConnection>): Promise<void> => {

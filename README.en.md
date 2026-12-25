@@ -128,7 +128,7 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
 
 ### Visual Memory Architecture: 5 Modules, 4 Lifecycle Slots & Connections (v0.10)
 
-- **5 orthogonal memory modules:** `Canon / Rules` (`memory_canon`), `State & Ledger` (`memory_state` SQLite/Postgres), `Living Wiki` (`memory_wiki`), `Reference RAG` (`memory_rag` local BM25 or Qdrant/`pgvector`), and `Experiential Memory` (`memory_experiential` SQLite bank or Hindsight/Graphiti).
+- **5 orthogonal memory modules:** `Canon / Rules` (`memory_canon`), `State & Ledger` (`memory_state`, stored locally in SQLite; an external PostgreSQL address is an HTTP gateway that receives only a copy of events, and direct `postgres://` DSNs are rejected), `Living Wiki` (`memory_wiki`), `Reference RAG` (`memory_rag` local BM25 or Qdrant/`pgvector`), and `Experiential Memory` (`memory_experiential` SQLite bank or Hindsight/Graphiti).
 - **4 lifecycle slots on links (`CanvasLink.memorySlots`):** `onCycleBoot`, `onBeforeStep [Push]` (token-budgeted <= 2500), `stepTools [Pull]` (`state_get/set`, `ledger_query`, `wiki_*`, `rag_search`, `hindsight_*`), `onAfterStep`, and `onCycleComplete`.
 - **4 Archetypes & 4 validation rules:** Single dialogue extractor rule, automatic `State & Ledger` backup when attaching `Experiential Memory`, cycle `onAfterStep` guard, and push budget enforcement.
 - **External Memory Connections (`GET/PUT/DELETE /api/memory-connections`):** Stores secrets server-side only in `${database}.memory-connections.json`.
@@ -157,6 +157,44 @@ Limits: the server still listens on `127.0.0.1` only and has no administrator au
 ## Archetype and fragment packs
 
 The **Packs** button opens the gallery (three built-in sets), export and import of `.weltsicht-pack.json` files (`schemaVersion: 1`): graphs, fragments and custom memory and compaction types. Export strips recognised keys and tokens (still review the texts: an arbitrary password in free text cannot be detected). Import shows a preview first; conflicts are resolved with `skip`, `rename` or `overwrite`.
+
+## Worldview: the portable `.weltsicht.json` file
+
+The **Worldview** button in the header opens an editor for a cognitive architecture that lives above graphs and sessions: canon (`SOUL.md`), a first message from the AI, memory modules, compaction as a percentage of the context window (70% by default), the Dialogue → Reflection → Consolidation → Proactive phases and, optionally, a cognitive graph. Create one from a template or from the current graph.
+
+**Export and use elsewhere** downloads a secret-free file (it holds only `WELTSICHT_MEMORY_…` variable names) and previews what a chat or an agent receives.
+
+```bash
+npm run cli -- worldview validate me.weltsicht.json
+npm run cli -- worldview chat me.weltsicht.json                      # terminal dialogue, /exit to finish
+npm run cli -- worldview chat me.weltsicht.json --input "Hello"
+npm run cli -- worldview agent me.weltsicht.json --input "Task"      # runs the file's graph; --approve-all allows tools
+npm run cli -- worldview check-memory me.weltsicht.json
+npm run cli -- worldview compile me.weltsicht.json --mode chat --json  # for non-TypeScript environments
+```
+
+The model comes from the file or from `--provider`/`--model`; keys and subscriptions from environment variables or the providers connected in the UI.
+
+In code:
+
+```ts
+import { createPiCompletion, loadWorldviewFromFile } from './server/worldview-loader.js';
+
+const bundle = await loadWorldviewFromFile('./me.weltsicht.json', { mode: 'chat' }); // or 'agent'
+const chat = bundle.createChatSession(await createPiCompletion({ model: bundle.modelHint }));
+console.log((await chat.start()).openingMessage);
+console.log((await chat.send('Hello')).reply);
+await chat.end();
+bundle.close();
+```
+
+`shared/worldview.ts` and `shared/worldview-runtime.ts` depend on neither Angular nor npm packages: copy the `shared/` folder into your project and pass your own `complete` function to `createChatSession`.
+
+Good to know:
+
+- External memory is called over HTTP(S) (`POST /recall`, `POST /retain`); failures are returned in `diagnostics`, direct DSNs are not supported.
+- Scheduled phases are triggered by your environment calling `session.tick()` on a live session.
+- Outside the Weltsicht CLI the graph does not run by itself: `bundle.cognitiveGraph` is handed to your loop. The "graph" compaction strategy in the portable runtime uses the graph's AI node instructions as the summary instruction.
 
 ## Verification & Repository Structure
 

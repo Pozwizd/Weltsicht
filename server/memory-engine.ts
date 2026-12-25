@@ -127,6 +127,10 @@ function scoreBm25Chunk(queryTerms: string[], text: string): number {
   return score;
 }
 
+export type HttpMemoryResult = { ok: true; data: Record<string, unknown> } | { ok: false; error: string };
+
+export type MemoryRetainResult = { ok: boolean; message: string };
+
 export function createMemoryEngine(deps: {
   wikiRoot: string;
   harnessRef: { current?: Harness };
@@ -173,8 +177,10 @@ export function createMemoryEngine(deps: {
     conn: StoredMemoryConnection,
     pathSuffix: string,
     payload: Record<string, unknown>,
-  ): Promise<Record<string, unknown> | null> => {
-    if (!conn.url.startsWith('http://') && !conn.url.startsWith('https://')) return null;
+  ): Promise<HttpMemoryResult> => {
+    if (!conn.url.startsWith('http://') && !conn.url.startsWith('https://')) {
+      return { ok: false, error: tr('Адрес подключения памяти не является HTTP(S)-шлюзом.') };
+    }
     const targetUrl = `${conn.url}${pathSuffix}`;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (conn.secret) headers['authorization'] = `Bearer ${conn.secret}`;
@@ -186,13 +192,13 @@ export function createMemoryEngine(deps: {
         headers,
         body: JSON.stringify(payload),
       });
-      if (!res.ok) return null;
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
       const json: unknown = await res.json().catch(() => null);
       return json && typeof json === 'object' && !Array.isArray(json)
-        ? (json as Record<string, unknown>)
-        : null;
-    } catch {
-      return null;
+        ? { ok: true, data: json as Record<string, unknown> }
+        : { ok: false, error: tr('Ответ внешней памяти не является JSON-объектом.') };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   };
 
@@ -228,19 +234,20 @@ export function createMemoryEngine(deps: {
       customTypeId: node.config.customTypeId || '',
       streamScope: node.config.memoryStreamScope,
     });
-    if (!remote) return '';
-    if (typeof remote['summary'] === 'string' && remote['summary'].trim()) return remote['summary'].trim();
-    if (Array.isArray(remote['memories'])) {
-      return (remote['memories'] as unknown[])
+    if (!remote.ok) return '';
+    const data = remote.data;
+    if (typeof data['summary'] === 'string' && data['summary'].trim()) return data['summary'].trim();
+    if (Array.isArray(data['memories'])) {
+      return (data['memories'] as unknown[])
         .map((m) => (typeof m === 'string' ? `- ${m}` : `- ${JSON.stringify(m)}`))
         .join('\n');
     }
-    if (Array.isArray(remote['results'])) {
-      return (remote['results'] as unknown[])
+    if (Array.isArray(data['results'])) {
+      return (data['results'] as unknown[])
         .map((m) => (typeof m === 'string' ? `- ${m}` : `- ${JSON.stringify(m)}`))
         .join('\n');
     }
-    return JSON.stringify(remote).slice(0, 4000);
+    return JSON.stringify(data).slice(0, 4000);
   };
 
   const retainWebhook = async (
@@ -248,9 +255,11 @@ export function createMemoryEngine(deps: {
     scopeFallback: string,
     fact: string,
     category = 'experience',
-  ): Promise<string> => {
+  ): Promise<MemoryRetainResult> => {
     const conn = deps.getConnection(resolveMemoryConnectionId(node));
-    if (!conn) return tr(`Подключение «${resolveMemoryConnectionId(node)}» не настроено.`);
+    if (!conn) {
+      return { ok: false, message: tr(`Подключение «${resolveMemoryConnectionId(node)}» не настроено.`) };
+    }
     const remote = await httpMemoryCall(conn, '/retain', {
       namespace: node.config.memorySourcePath || conn.namespace || scopeFallback,
       fact: fact.slice(0, 8000),
@@ -258,9 +267,12 @@ export function createMemoryEngine(deps: {
       customTypeId: node.config.customTypeId || '',
       streamScope: node.config.memoryStreamScope,
     });
-    return remote
-      ? tr(`Сохранено в Webhook (${conn.id}).`)
-      : tr(`Не удалось отправить запись в Webhook (${conn.id}).`);
+    return remote.ok
+      ? { ok: true, message: tr(`Сохранено в Webhook (${conn.id}).`) }
+      : {
+          ok: false,
+          message: `${tr(`Не удалось отправить запись в Webhook (${conn.id}).`)} ${remote.error}`.trim(),
+        };
   };
 
   const buildBootHeader = async (
@@ -382,8 +394,8 @@ export function createMemoryEngine(deps: {
         collection: node.config.memorySourcePath || conn.namespace || 'default',
         limit,
       });
-      if (remote && Array.isArray(remote['results'])) {
-        return (remote['results'] as unknown[])
+      if (remote.ok && Array.isArray(remote.data['results'])) {
+        return (remote.data['results'] as unknown[])
           .slice(0, limit)
           .map((item, idx) =>
             typeof item === 'string' ? `[${idx + 1}] ${item}` : `[${idx + 1}] ${JSON.stringify(item)}`,
@@ -436,14 +448,15 @@ export function createMemoryEngine(deps: {
         bankId: node.config.memorySourcePath || conn.namespace || bankId,
         query: query.slice(0, 2000),
       });
-      if (!remote) return '';
-      if (typeof remote['summary'] === 'string' && remote['summary'].trim()) return remote['summary'].trim();
-      if (Array.isArray(remote['memories'])) {
-        return (remote['memories'] as unknown[])
+      if (!remote.ok) return '';
+      const data = remote.data;
+      if (typeof data['summary'] === 'string' && data['summary'].trim()) return data['summary'].trim();
+      if (Array.isArray(data['memories'])) {
+        return (data['memories'] as unknown[])
           .map((m) => (typeof m === 'string' ? `- ${m}` : `- ${JSON.stringify(m)}`))
           .join('\n');
       }
-      return JSON.stringify(remote).slice(0, 4000);
+      return JSON.stringify(data).slice(0, 4000);
     }
     const harness = deps.harnessRef.current;
     if (!harness) return '';
@@ -465,21 +478,29 @@ export function createMemoryEngine(deps: {
     fact: string,
     category = 'experience',
     ctx: Context = BACKGROUND_CONTEXT,
-  ): Promise<string> => {
+  ): Promise<MemoryRetainResult> => {
     const bankId = bankScopeId(node, scopeFallback);
     if (requiresMemoryConnection(node.config.memoryBackend)) {
       const conn = deps.getConnection(resolveMemoryConnectionId(node));
-      if (!conn) return tr(`Подключение «${resolveMemoryConnectionId(node)}» не настроено.`);
-      await httpMemoryCall(conn, '/retain', {
+      if (!conn) {
+        return { ok: false, message: tr(`Подключение «${resolveMemoryConnectionId(node)}» не настроено.`) };
+      }
+      const remote = await httpMemoryCall(conn, '/retain', {
         bankId: node.config.memorySourcePath || conn.namespace || bankId,
         scope: node.config.memoryStreamScope,
         category,
         content: fact.slice(0, 8000),
       });
-      return tr(`Факт сохранён в ${conn.backend} (${conn.id}).`);
+      if (!remote.ok) {
+        return {
+          ok: false,
+          message: `${tr(`Не удалось записать факт в ${conn.backend} (${conn.id}).`)} ${remote.error}`.trim(),
+        };
+      }
+      return { ok: true, message: tr(`Факт сохранён в ${conn.backend} (${conn.id}).`) };
     }
     const harness = deps.harnessRef.current;
-    if (!harness) return tr('Хранилище опыта недоступно.');
+    if (!harness) return { ok: false, message: tr('Хранилище опыта недоступно.') };
     await harness.commit(async (tx) => {
       const doc = await tx.doc(ExperientialBankDoc, bankId, bankId);
       doc.experiences ??= [];
@@ -488,7 +509,7 @@ export function createMemoryEngine(deps: {
       doc.mentalModels ??= {};
       doc.mentalModels[category] = fact.slice(0, 1000);
     }, withoutAbortSignal(ctx));
-    return tr(`Факт сохранён в локальный банк опыта «${bankId}».`);
+    return { ok: true, message: tr(`Факт сохранён в локальный банк опыта «${bankId}».`) };
   };
 
   const loadPullBindings = async (
@@ -686,14 +707,17 @@ export function createMemoryEngine(deps: {
             output: [{ type: 'text', text: tr('Experiential Memory не подключена.') }],
           };
         }
-        const msg = await retainExperiential(
+        const result = await retainExperiential(
           expNode,
           scopeFallback,
           args.fact,
           args.category || 'experience',
           toolCtx,
         );
-        return { output: [{ type: 'text', text: msg }] };
+        return {
+          ...(result.ok ? {} : { isError: true }),
+          output: [{ type: 'text', text: result.message }],
+        };
       },
     }),
     defineTool({
@@ -737,8 +761,11 @@ export function createMemoryEngine(deps: {
             output: [{ type: 'text', text: tr('Пользовательский Webhook памяти не подключён.') }],
           };
         }
-        const msg = await retainWebhook(hookNode, scopeFallback, args.fact, args.category || 'custom');
-        return { output: [{ type: 'text', text: msg }] };
+        const result = await retainWebhook(hookNode, scopeFallback, args.fact, args.category || 'custom');
+        return {
+          ...(result.ok ? {} : { isError: true }),
+          output: [{ type: 'text', text: result.message }],
+        };
       },
     }),
   ];
@@ -808,16 +835,34 @@ export function createMemoryEngine(deps: {
         if (requiresMemoryConnection(node.config.memoryBackend)) {
           const conn = deps.getConnection(resolveMemoryConnectionId(node));
           if (conn) {
-            await httpMemoryCall(conn, '/events', {
+            const remote = await httpMemoryCall(conn, '/events', {
               namespace: scope,
               ...event,
             });
+            if (!remote.ok) {
+              console.error(
+                `[weltsicht] memory onAfterStep: не удалось отправить событие в ${conn.backend} (${conn.id}): ${remote.error}`,
+              );
+            }
           }
         }
       } else if (kind === 'experiential') {
-        await retainExperiential(node, event.workflowId, `${event.nodeLabel}: ${event.summary}`, 'step', ctx);
+        const result = await retainExperiential(
+          node,
+          event.workflowId,
+          `${event.nodeLabel}: ${event.summary}`,
+          'step',
+          ctx,
+        );
+        if (!result.ok) console.error(`[weltsicht] memory onAfterStep: ${result.message}`);
       } else if (kind === 'webhook') {
-        await retainWebhook(node, event.workflowId, `${event.nodeLabel}: ${event.summary}`, 'step');
+        const result = await retainWebhook(
+          node,
+          event.workflowId,
+          `${event.nodeLabel}: ${event.summary}`,
+          'step',
+        );
+        if (!result.ok) console.error(`[weltsicht] memory onAfterStep: ${result.message}`);
       } else if (kind === 'wiki') {
         const prev = (await readWikiFile(node, 'hot.md')) ?? '';
         const next = `${prev ? prev + '\n' : ''}- [${event.nodeLabel}] ${event.summary.slice(0, 400)}`;
@@ -836,9 +881,11 @@ export function createMemoryEngine(deps: {
       const kind = resolveEffectiveMemoryKind(node);
       if (kind === 'canon' || kind === 'rag') continue;
       if (kind === 'webhook') {
-        await retainWebhook(node, scopeFallback, summaryText, 'pre_compaction');
+        const result = await retainWebhook(node, scopeFallback, summaryText, 'pre_compaction');
+        if (!result.ok) console.error(`[weltsicht] memory pre-compaction: ${result.message}`);
       } else if (kind === 'experiential') {
-        await retainExperiential(node, scopeFallback, summaryText, 'pre_compaction', ctx);
+        const result = await retainExperiential(node, scopeFallback, summaryText, 'pre_compaction', ctx);
+        if (!result.ok) console.error(`[weltsicht] memory pre-compaction: ${result.message}`);
       } else if (kind === 'wiki') {
         const prev = (await readWikiFile(node, 'hot.md')) ?? '';
         const next = `${prev ? prev + '\n' : ''}- [Pre-Compaction Flush] ${summaryText.slice(0, 600)}`;
@@ -881,9 +928,11 @@ export function createMemoryEngine(deps: {
 
       const kind = resolveEffectiveMemoryKind(memNode);
       if (kind === 'experiential') {
-        await retainExperiential(memNode, graph.id, summary, 'cycle_complete', ctx);
+        const result = await retainExperiential(memNode, graph.id, summary, 'cycle_complete', ctx);
+        if (!result.ok) console.error(`[weltsicht] memory onCycleComplete: ${result.message}`);
       } else if (kind === 'webhook') {
-        await retainWebhook(memNode, graph.id, summary, 'cycle_complete');
+        const result = await retainWebhook(memNode, graph.id, summary, 'cycle_complete');
+        if (!result.ok) console.error(`[weltsicht] memory onCycleComplete: ${result.message}`);
       } else if (kind === 'wiki') {
         const prev = (await readWikiFile(memNode, 'hot.md')) ?? '';
         const entry = `\n## ${tr('Цикл')} (${new Date(run.finishedAt || Date.now()).toISOString()})\n${summary}\n`;

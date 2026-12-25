@@ -11,7 +11,7 @@
     "serve": "node --import tsx server/main.ts",
     "cli": "node --import tsx server/cli.ts",
     "check": "ngc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.test.json && prettier --check .",
-    "test:runtime": "node --import tsx --test server/*.test.ts",
+    "test:runtime": "node --import tsx --test --test-timeout=60000 server/*.test.ts",
     "format": "prettier --write .",
     "test:e2e": "playwright test"
   },

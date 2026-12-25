@@ -216,6 +216,38 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
           }
           throw new ApiError(404, 'API-маршрут не найден.');
         }
+        if (parts[1] === 'worldviews') {
+          const store = runtime.worldviews;
+          const id = parts[2] ? decodeURIComponent(parts[2]) : '';
+          if (parts.length === 2 && request.method === 'GET')
+            return send(response, 200, { items: store.list(), templates: store.templates() });
+          if (parts.length === 2 && request.method === 'POST')
+            return send(response, 201, store.create(await body(request)));
+          if (parts.length === 3 && request.method === 'POST' && id === 'import-preview')
+            return send(response, 200, store.preview((await body(request))['content']));
+          if (parts.length === 3 && request.method === 'POST' && id === 'import') {
+            const data = await body(request);
+            return send(response, 201, store.import(data['content'], data['strategy']));
+          }
+          if (parts.length === 3 && request.method === 'GET') return send(response, 200, store.get(id));
+          if (parts.length === 3 && request.method === 'PUT')
+            return send(response, 200, store.update(id, (await body(request))['worldview']));
+          if (parts.length === 3 && request.method === 'DELETE') {
+            await readBody(request);
+            return send(response, 200, store.remove(id));
+          }
+          if (parts.length === 4 && parts[3] === 'export' && request.method === 'GET')
+            return send(response, 200, store.exportFile(id));
+          if (parts.length === 4 && request.method === 'POST') {
+            const data = await optionalBody(request);
+            const worldview = store.resolveDraft(id, data['worldview']);
+            if (parts[3] === 'compile')
+              return send(response, 200, store.compile(worldview, data['mode'], data['contextWindowTokens']));
+            if (parts[3] === 'check-memory') return send(response, 200, await store.checkMemory(worldview));
+            if (parts[3] === 'simulate') return send(response, 200, store.simulate(worldview, data));
+          }
+          throw new ApiError(404, 'API-маршрут не найден.');
+        }
         if (request.method === 'GET' && url.pathname === '/api/health')
           return send(response, 200, await runtime.health());
         if (request.method === 'GET' && url.pathname === '/api/providers')
