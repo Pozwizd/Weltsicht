@@ -39,7 +39,12 @@ import { I18nService } from './i18n.service';
           @for (item of sessions(); track item.id) {
             <option [value]="item.id">
               {{ item.title
-              }}{{ item.forkedAtEntryId ? ' (' + t('форк') + ' #' + item.forkedAtEntryId + ')' : '' }}
+              }}{{ item.forkedAtEntryId ? ' (' + t('форк') + ' #' + item.forkedAtEntryId + ')' : ''
+              }}{{
+                item.worldviewName && item.worldviewName !== item.title
+                  ? ' · ' + t('Взгляд на мир') + ': ' + item.worldviewName
+                  : ''
+              }}
             </option>
           }
         </select>
@@ -158,6 +163,11 @@ import { I18nService } from './i18n.service';
           <div class="session-summary-header">
             <div>
               <strong>{{ session.title }}</strong>
+              @if (session.worldviewName) {
+                <small class="session-worldview-badge" data-testid="session-worldview-name"
+                  >{{ t('Взгляд на мир') }}: {{ session.worldviewName }}</small
+                >
+              }
               <small class="session-cwd" [title]="session.cwd">{{ session.cwd }}</small>
             </div>
             <span class="session-status-badge" [attr.data-state]="liveState(session)">

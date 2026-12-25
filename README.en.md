@@ -162,6 +162,8 @@ The **Packs** button opens the gallery (three built-in sets), export and import 
 
 The **Worldview** button in the header opens an editor for a cognitive architecture that lives above graphs and sessions: canon (`SOUL.md`), a first message from the AI, memory modules, compaction as a percentage of the context window (70% by default), the Dialogue → Reflection → Consolidation → Proactive phases and, optionally, a cognitive graph. Create one from a template or from the current graph.
 
+A conversation can be started straight from the editor with **Start conversation**: it creates a session holding a snapshot of the worldview (later edits do not change it), the whole canon becomes the instructions (up to 200,000 characters), the opening message is shown as an assistant reply, memory modules are bound to the session, and compaction thresholds are derived from the window percentages. `every_turns` phases run after a turn, `session_end` phases on reset or `POST /api/sessions/:id/worldview/end`, and `schedule` phases from the server scheduler; the turn counter and phase times are stored in the session and survive a restart. In a worldview, `sliding` means what it means in the portable runtime: the earlier history is dropped without a summary and a short marker stays in its place. The canvas node `compaction_sliding` still uses the standard Pi summary.
+
 **Export and use elsewhere** downloads a secret-free file (it holds only `WELTSICHT_MEMORY_…` variable names) and previews what a chat or an agent receives.
 
 ```bash

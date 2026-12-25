@@ -2088,6 +2088,7 @@ export const EN_EXACT: Record<string, string> = {
   Отправить: 'Send',
   // === Worldview ===
   'Взгляд на мир': 'Worldview',
+  'Начать разговор': 'Start conversation',
   'Взгляд на мир: переносимая архитектура мышления': 'Worldview: a portable cognitive architecture',
   'Архитектура мышления в одном переносимом файле .weltsicht.json':
     'A cognitive architecture in one portable .weltsicht.json file',

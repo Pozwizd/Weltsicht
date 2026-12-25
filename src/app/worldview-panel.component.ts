@@ -26,6 +26,9 @@ import {
 import type { MemoryDiagnostic } from '../../shared/worldview-runtime';
 import { MEMORY_SLOTS, type Diagram, type MemorySlot } from './diagram.model';
 import { I18nService } from './i18n.service';
+import { SessionStore } from './session.store';
+import { RunExecutionStore } from './run-execution.store';
+import type { SessionState } from './diagram.model';
 import { api } from './runtime-client';
 
 type Summary = { id: string; name: string; description: string };
@@ -292,6 +295,17 @@ const STRATEGY_NAMES = {
                 {{ t(dirty() ? 'Сохранить' : 'Сохранено') }}
               </button>
               <button type="button" [disabled]="busy()" (click)="remove()">{{ t('Удалить') }}</button>
+            }
+            @if (draft()) {
+              <button
+                type="button"
+                class="primary"
+                data-testid="wv-start-conversation"
+                [disabled]="busy()"
+                (click)="startConversation()"
+              >
+                {{ t('Начать разговор') }}
+              </button>
             }
             <button type="button" data-testid="wv-close" (click)="close()">{{ t('Закрыть') }}</button>
           </div>
@@ -819,6 +833,8 @@ export class WorldviewPanelComponent {
   readonly graph = input.required<Diagram>();
   readonly closed = output<void>();
   private readonly i18n = inject(I18nService);
+  private readonly sessionStore = inject(SessionStore);
+  private readonly runStore = inject(RunExecutionStore);
   readonly t = (text: string) => this.i18n.t(text);
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>('dialog');
 
@@ -941,6 +957,23 @@ export class WorldviewPanelComponent {
     this.notice.set(this.redactedNotice(saved.redacted, 'Сохранено.'));
     await this.refresh();
     return saved.worldview;
+  }
+
+  startConversation(): void {
+    const view = this.draft();
+    if (!view) return;
+    void this.run(async () => {
+      const saved = await this.persist();
+      const created = await api<SessionState>('/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ worldviewId: saved.metadata.id, worldviewMode: this.mode() }),
+      });
+      await this.sessionStore.refreshSessions();
+      await this.sessionStore.selectSession(created.id);
+      this.runStore.runTab.set('session');
+      this.runStore.runnerOpen.set(true);
+      this.closed.emit();
+    });
   }
 
   save(): void {
