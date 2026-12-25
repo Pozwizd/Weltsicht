@@ -13,16 +13,27 @@ let windowsSid: Promise<string> | undefined;
 async function protectDirectory(path: string) {
   await mkdir(path, { recursive: true, mode: 0o700 });
   if (process.platform === 'win32') {
-    windowsSid ??= run('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true }).then(
-      ({ stdout }) => {
+    // Resolve System32 explicitly: Git Bash puts GNU coreutils whoami earlier in PATH, and it rejects /user.
+    const system32 = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32');
+    if (!windowsSid) {
+      const lookup = run(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+        windowsHide: true,
+      }).then(({ stdout }) => {
         const sid = stdout.match(/S-1-\d+(?:-\d+)+/)?.[0];
         if (!sid) throw new Error('Не удалось определить владельца хранилища авторизации.');
         return sid;
-      },
+      });
+      // Do not cache a failed lookup: the next open retries instead of failing until restart.
+      lookup.catch(() => {
+        if (windowsSid === lookup) windowsSid = undefined;
+      });
+      windowsSid = lookup;
+    }
+    await run(
+      join(system32, 'icacls.exe'),
+      [path, '/inheritance:r', '/grant:r', `*${await windowsSid}:(OI)(CI)F`],
+      { windowsHide: true },
     );
-    await run('icacls.exe', [path, '/inheritance:r', '/grant:r', `*${await windowsSid}:(OI)(CI)F`], {
-      windowsHide: true,
-    });
   } else {
     const { chmod } = await import('node:fs/promises');
     await chmod(path, 0o700);

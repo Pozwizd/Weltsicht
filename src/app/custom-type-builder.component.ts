@@ -35,9 +35,9 @@ const BACKEND_OPTIONS: { value: MemoryBackend; label: string }[] = [
   { value: 'markdown_wiki', label: 'Living Wiki (.md граф)' },
   { value: 'local_bm25', label: 'BM25 RAG (локальный поиск)' },
   { value: 'local_experiential', label: 'Локальный банк опыта SQLite' },
-  { value: 'postgres', label: 'PostgreSQL (подключение)' },
-  { value: 'qdrant', label: 'Qdrant RAG (подключение)' },
-  { value: 'pgvector', label: 'pgvector RAG (подключение)' },
+  { value: 'postgres', label: 'PostgreSQL (через HTTP-шлюз)' },
+  { value: 'qdrant', label: 'Qdrant RAG (через HTTP-шлюз)' },
+  { value: 'pgvector', label: 'pgvector RAG (через HTTP-шлюз)' },
   { value: 'hindsight', label: 'Hindsight (подключение)' },
   { value: 'graphiti', label: 'Graphiti (подключение)' },
 ];
