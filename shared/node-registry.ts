@@ -510,7 +510,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         editor: 'select',
         options: [
           { value: 'sqlite_local', label: 'Локальный SQLite (без подключения)' },
-          { value: 'postgres', label: 'PostgreSQL (требует подключение)' },
+          { value: 'postgres', label: 'PostgreSQL (через HTTP-шлюз)' },
         ],
       },
       {
@@ -623,8 +623,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         editor: 'select',
         options: [
           { value: 'local_bm25', label: 'Локальный BM25 по .md / базе знаний (без подключения)' },
-          { value: 'qdrant', label: 'Qdrant Vector + Rerank (требует подключение)' },
-          { value: 'pgvector', label: 'PostgreSQL pgvector (требует подключение)' },
+          { value: 'qdrant', label: 'Qdrant Vector + Rerank (через HTTP-шлюз)' },
+          { value: 'pgvector', label: 'PostgreSQL pgvector (через HTTP-шлюз)' },
         ],
       },
       {
@@ -737,9 +737,9 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { value: 'local_bm25', label: 'BM25 RAG (локально)' },
           { value: 'local_experiential', label: 'Локальный банк опыта SQLite' },
           { value: 'http_webhook', label: 'HTTP Webhook / Custom API (подключение)' },
-          { value: 'postgres', label: 'Postgres (подключение)' },
-          { value: 'qdrant', label: 'Qdrant (подключение)' },
-          { value: 'pgvector', label: 'pgvector (подключение)' },
+          { value: 'postgres', label: 'Postgres (через HTTP-шлюз)' },
+          { value: 'qdrant', label: 'Qdrant (через HTTP-шлюз)' },
+          { value: 'pgvector', label: 'pgvector (через HTTP-шлюз)' },
           { value: 'hindsight', label: 'Hindsight (подключение)' },
           { value: 'graphiti', label: 'Graphiti (подключение)' },
         ],

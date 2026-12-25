@@ -128,7 +128,7 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
 
 ### Visual Memory Architecture: 5 Modules, 4 Lifecycle Slots & Connections (v0.10)
 
-- **5 orthogonal memory modules:** `Canon / Rules` (`memory_canon`), `State & Ledger` (`memory_state` SQLite/Postgres), `Living Wiki` (`memory_wiki`), `Reference RAG` (`memory_rag` local BM25 or Qdrant/`pgvector`), and `Experiential Memory` (`memory_experiential` SQLite bank or Hindsight/Graphiti).
+- **5 orthogonal memory modules:** `Canon / Rules` (`memory_canon`), `State & Ledger` (`memory_state`, stored locally in SQLite; an external PostgreSQL address is an HTTP gateway that receives only a copy of events, and direct `postgres://` DSNs are rejected), `Living Wiki` (`memory_wiki`), `Reference RAG` (`memory_rag` local BM25 or Qdrant/`pgvector`), and `Experiential Memory` (`memory_experiential` SQLite bank or Hindsight/Graphiti).
 - **4 lifecycle slots on links (`CanvasLink.memorySlots`):** `onCycleBoot`, `onBeforeStep [Push]` (token-budgeted <= 2500), `stepTools [Pull]` (`state_get/set`, `ledger_query`, `wiki_*`, `rag_search`, `hindsight_*`), `onAfterStep`, and `onCycleComplete`.
 - **4 Archetypes & 4 validation rules:** Single dialogue extractor rule, automatic `State & Ledger` backup when attaching `Experiential Memory`, cycle `onAfterStep` guard, and push budget enforcement.
 - **External Memory Connections (`GET/PUT/DELETE /api/memory-connections`):** Stores secrets server-side only in `${database}.memory-connections.json`.

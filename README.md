@@ -127,7 +127,7 @@ curl -X POST http://127.0.0.1:3001/api/published/starter-v1/run \
 
 - **5 ортогональных модулей памяти на холсте (`shared/node-registry.ts`):** отдельные узлы в библиотеке **«МОДУЛИ ПАМЯТИ»**, которые связываются визуальными линиями с портом **«Память»** нужных AI-узлов:
   - `Canon / Rules` (`memory_canon`) — статичный Markdown (`SOUL.md`, `AGENTS.md`, `SKILL.md`) без подключения.
-  - `State & Ledger` (`memory_state`) — точные переменные цикла и сырой журнал `raw_events`; работает локально в SQLite (без подключения) или через внешний PostgreSQL.
+  - `State & Ledger` (`memory_state`) — точные переменные цикла и сырой журнал `raw_events`; хранится локально в SQLite; внешний адрес PostgreSQL — это HTTP-шлюз, который получает только копию событий (`/events`), прямые `postgres://` DSN отклоняются.
   - `Living Wiki` (`memory_wiki`) — файловая Markdown-Wiki (`index.md`, `hot.md`, `*.md` в `${database}.wiki`) без внешнего подключения.
   - `Reference RAG` (`memory_rag`) — локальный BM25 по базе знаний и Wiki (без подключения) или внешние Qdrant / `pgvector`.
   - `Experiential Memory` (`memory_experiential`) — долгая биографическая память и ментальные модели (внешние `Hindsight` / `Graphiti` или локальный банк SQLite `ExperientialBankDoc`).
