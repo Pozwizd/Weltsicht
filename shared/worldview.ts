@@ -13,13 +13,14 @@ import {
   type Diagram,
   type MemorySlot,
 } from './workflow';
+import { sanitizeSecretTree } from './secrets.js';
 
 export const WORLDVIEW_KIND = 'weltsicht-worldview';
 export const WORLDVIEW_SCHEMA_VERSION = 1;
 export const WORLDVIEW_FILE_SUFFIX = '.weltsicht.json';
 /** Env variable names a worldview file may refer to. Keeps an imported file away from unrelated secrets. */
 export const WORLDVIEW_ENV_PATTERN = /^WELTSICHT_MEMORY_[A-Z0-9_]{1,80}$/;
-export const REDACTED = '[REDACTED]';
+export { REDACTED } from './secrets.js';
 
 export const WORLDVIEW_MODULE_TYPES = ['canon', 'state', 'wiki', 'rag', 'experiential', 'custom'] as const;
 export type WorldviewModuleType = (typeof WORLDVIEW_MODULE_TYPES)[number];
@@ -398,55 +399,12 @@ export function parseWorldview(raw: unknown, uiLocale: Locale = getActiveLocale(
   };
 }
 
-const SECRET_KEY = /(api[-_]?key|secret|passw(or)?d|authorization|credential|cookie|private[-_]?key|token)$/i;
-const SECRET_VALUES: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
-  /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{30,}/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g,
-  /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
-  /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/:@"']+:[^\s/@"']+(?=@)/gi,
-];
-
-function redact(value: unknown, key: string, count: { n: number }): unknown {
-  if (typeof value === 'string') {
-    if (!value) return value;
-    if (/EnvVar$/.test(key)) {
-      if (WORLDVIEW_ENV_PATTERN.test(value)) return value;
-      count.n++;
-      return undefined;
-    }
-    if (SECRET_KEY.test(key) && value !== REDACTED) {
-      count.n++;
-      return REDACTED;
-    }
-    let text = value;
-    for (const pattern of SECRET_VALUES)
-      text = text.replace(pattern, () => {
-        count.n++;
-        return REDACTED;
-      });
-    return text;
-  }
-  if (Array.isArray(value)) return value.map((item) => redact(item, key, count));
-  if (value && typeof value === 'object')
-    return Object.fromEntries(
-      Object.entries(value)
-        .map(([name, item]) => [name, redact(item, name, count)] as const)
-        .filter(([, item]) => item !== undefined),
-    );
-  return value;
-}
-
 /** How many secret-looking values the raw input holds (including fields the parser drops). */
 export function countSecrets(raw: unknown): number {
-  const count = { n: 0 };
-  redact(typeof raw === 'string' ? safeJson(raw) : raw, '', count);
-  return count.n;
+  return sanitizeSecretTree(typeof raw === 'string' ? safeJson(raw) : raw, {
+    secretFields: 'redact',
+    keepEnvName: (name) => WORLDVIEW_ENV_PATTERN.test(name),
+  }).redactions;
 }
 function safeJson(raw: string): unknown {
   try {
@@ -458,9 +416,11 @@ function safeJson(raw: string): unknown {
 
 /** Strips keys, tokens and credentials. Returns a clean copy and the number of redacted values. */
 export function sanitizeWorldviewForExport(worldview: Worldview): { worldview: Worldview; redacted: number } {
-  const count = { n: 0 };
-  const clean = redact(worldview, '', count) as Worldview;
-  return { worldview: parseWorldview(clean), redacted: count.n };
+  const clean = sanitizeSecretTree(worldview, {
+    secretFields: 'redact',
+    keepEnvName: (name) => WORLDVIEW_ENV_PATTERN.test(name),
+  });
+  return { worldview: parseWorldview(clean.value), redacted: clean.redactions };
 }
 
 export function validateWorldview(

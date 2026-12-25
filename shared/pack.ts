@@ -1,6 +1,7 @@
 import { parseDiagram, parseCustomCompactionType, parseCustomMemoryType, tr } from './workflow';
 import type { CustomCompactionTypeSpec, CustomMemoryTypeSpec, Diagram } from './workflow';
 import type { WorkflowFragment } from './fragments';
+import { sanitizeSecretTree } from './secrets.js';
 
 export const PACK_KIND = 'weltsicht-pack';
 export const PACK_SCHEMA_VERSION = 1;
@@ -59,58 +60,11 @@ export type PackImportResult = {
   }[];
 };
 
-const SECRET_KEY =
-  /^(api[-_]?key|secret|token|password|passwd|authorization|headers|credentials|cookie|bot[-_]?token|access[-_]?token|refresh[-_]?token|client[-_]?secret|webhook[-_]?secret)$/i;
-
-export const REDACTED = '[REDACTED]';
-
-const SECRET_PATTERNS: [RegExp, string][] = [
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, REDACTED],
-  [/\bsk-[A-Za-z0-9_-]{16,}/g, REDACTED],
-  [/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, REDACTED],
-  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, REDACTED],
-  [/\bAIza[A-Za-z0-9_-]{30,}/g, REDACTED],
-  [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, REDACTED],
-  [/\b(?:wl|hf|gsk)_[A-Za-z0-9_-]{20,}/g, REDACTED],
-  [/(?<![A-Za-z0-9])\d{6,12}:[A-Za-z0-9_-]{30,}/g, REDACTED],
-  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED],
-  [/\b(Bearer\s+)(?!\{\{)[A-Za-z0-9._~+/=-]{12,}/gi, `$1${REDACTED}`],
-  [/(\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@"']+:)[^/\s@"']+@/gi, `$1${REDACTED}@`],
-  [
-    /((?:api[-_]?key|token|secret|password|passwd|authorization)["']?\s*[:=]\s*["']?)(?!\{\{|Bearer\b|\[REDACTED\]|\d+\b)[A-Za-z0-9._~+/=-]{8,}/gi,
-    `$1${REDACTED}`,
-  ],
-];
+export { REDACTED } from './secrets.js';
 
 /** Removes credential fields and redacts credential-looking substrings anywhere in a value. */
 export function sanitizeSecrets<T>(value: T): { value: T; redactions: number } {
-  let redactions = 0;
-  const walk = (input: unknown): unknown => {
-    if (typeof input === 'string') {
-      let out = input;
-      for (const [pattern, replacement] of SECRET_PATTERNS) {
-        out = out.replace(pattern, (...args: unknown[]) => {
-          redactions += 1;
-          return replacement.replace('$1', typeof args[1] === 'string' ? args[1] : '');
-        });
-      }
-      return out;
-    }
-    if (Array.isArray(input)) return input.map(walk);
-    if (input && typeof input === 'object') {
-      const result: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(input)) {
-        if (SECRET_KEY.test(key)) {
-          redactions += 1;
-          continue;
-        }
-        result[key] = walk(item);
-      }
-      return result;
-    }
-    return input;
-  };
-  return { value: walk(value) as T, redactions };
+  return sanitizeSecretTree(value, { secretFields: 'remove' });
 }
 
 function record(value: unknown): Record<string, unknown> {
