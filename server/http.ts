@@ -5,6 +5,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import type { CompactionStrategy, SessionJson } from '../shared/session.js';
 import { isValidProviderId, parseDiagram, parseLocale, type ConditionOperator } from '../shared/workflow.js';
+import { handleHubRoutes } from './hub-http.js';
 import { runWithLocale, tr } from './locale.js';
 import { ApiError, openRuntime } from './runtime.js';
 
@@ -194,6 +195,20 @@ export function createApi(runtime: Runtime, options?: { staticDir?: string }) {
           throw new ApiError(403, 'Недопустимый источник запроса.');
         const url = new URL(request.url ?? '/', 'http://localhost');
         const parts = url.pathname.split('/').filter(Boolean);
+        if (
+          await handleHubRoutes({
+            request,
+            response,
+            url,
+            parts,
+            channels: runtime.channels,
+            packs: runtime.packs,
+            body: () => body(request),
+            drain: () => readBody(request),
+            send: (status, value) => send(response, status, value),
+          })
+        )
+          return;
         if (parts[0] !== 'api') {
           if (options?.staticDir) {
             await serveStatic(request, response, options.staticDir, url.pathname);

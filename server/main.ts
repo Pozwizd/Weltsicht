@@ -27,11 +27,13 @@ const staticDir =
         : undefined;
 const server = createApi(runtime, staticDir ? { staticDir } : undefined);
 const port = Number(process.env['WELTSICHT_PORT'] ?? 3001);
-server.listen(port, '127.0.0.1', () =>
+server.listen(port, '127.0.0.1', () => {
+  // Long polling starts only in the server process, never in the CLI.
+  runtime.channels.start();
   console.log(
     `Weltsicht · Pi Durable 1.8.0 · http://127.0.0.1:${port}${staticDir ? ' (UI + API)' : ' (API)'}`,
-  ),
-);
+  );
+});
 let closing = false;
 const close = async () => {
   if (closing) return;

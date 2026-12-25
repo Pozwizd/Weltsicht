@@ -195,6 +195,12 @@
           <svg class="icon"><use href="#i-flow" /></svg>{{ t('На холсте')
           }}<span class="count">{{ nodes().length }}</span>
         </button>
+        <button data-testid="open-channels" (click)="channelsOpen.set(true); sidebarOpen.set(false)">
+          <svg class="icon"><use href="#i-channels" /></svg>{{ t('Каналы') }}
+        </button>
+        <button data-testid="open-packs" (click)="packsOpen.set(true); sidebarOpen.set(false)">
+          <svg class="icon"><use href="#i-packs" /></svg>{{ t('Паки') }}
+        </button>
       </nav>
       <div class="sidebar-content">
         @if (tab() === 'shapes' || tab() === 'layers') {
@@ -2007,6 +2013,28 @@
       (saveMemory)="saveCustomMemory($event)"
       (saveCompaction)="saveCustomCompaction($event)"
       (closed)="closeCustomBuilder()"
+    />
+  }
+}
+@defer (when channelsOpen()) {
+  @if (channelsOpen()) {
+    <app-channels-panel
+      [workflows]="library()"
+      [currentWorkflowId]="diagram().id"
+      (closed)="channelsOpen.set(false)"
+    />
+  }
+}
+@defer (when packsOpen()) {
+  @if (packsOpen()) {
+    <app-pack-gallery
+      [diagram]="diagram()"
+      [workflows]="library()"
+      [fragments]="fragments()"
+      [memoryTypes]="customMemoryTypes()"
+      [compactionTypes]="customCompactionTypes()"
+      (imported)="refreshRuntime()"
+      (closed)="packsOpen.set(false)"
     />
   }
 }
