@@ -59,6 +59,9 @@ export type SessionState = {
   toolRules?: ToolPolicyRule[];
   compactionStrategy: CompactionStrategy;
   compactionWorkflowId?: string;
+  /** Set when the session was started from a worldview (snapshot name at creation). */
+  worldviewId?: string;
+  worldviewName?: string;
   parentSessionId?: string;
   forkedAtEntryId?: number;
   runIds: string[];

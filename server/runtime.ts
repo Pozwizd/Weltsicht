@@ -1955,6 +1955,8 @@ export async function openRuntime(
     toolSearchExtension,
     ...(options?.compaction ? { compactionSettings: options.compaction } : {}),
     context,
+    loadWorldview: (id) => worldviews.get(id).worldview,
+    listMemoryConnections: () => memoryConnections.status(),
   });
   harness.resume();
   const startSessionTurn = async (

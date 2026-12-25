@@ -84,6 +84,9 @@ import { currentLocale, runWithLocale, tr } from './locale.js';
 import { getDefaultModel } from '../shared/defaults.js';
 import { type MemoryBinding, MemoryBindingsDoc } from './memory-engine.js';
 import { INSTRUCTIONS_CHARS, MODEL_ID_CHARS, TITLE_CHARS } from '../shared/limits.js';
+import { SessionWorldviewDoc, worldviewSessionSettings } from './session-worldview.js';
+import { worldviewMemoryBindings } from '../shared/worldview-bindings.js';
+import type { Worldview, WorldviewMode } from '../shared/worldview.js';
 
 const CODING_TOOLS = new Set(['read', 'write', 'edit', 'bash', 'powershell']);
 const MUTATING_TOOLS = new Set(['write', 'edit', 'bash', 'powershell']);
@@ -1071,6 +1074,10 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
   codemodeExtension?: Extension;
   toolSearchExtension?: Extension;
   context?: Context;
+  /** Loads a saved worldview for sessions created with worldviewId. */
+  loadWorldview?: (id: string) => Worldview;
+  /** Stored memory connections, so worldview modules can resolve env variable names. */
+  listMemoryConnections?: () => { id: string }[];
 }) {
   const ctx = deps.context ?? BACKGROUND_CONTEXT;
 
@@ -1214,10 +1221,23 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
   };
 
   const create = async (input: Record<string, unknown>): Promise<SessionState> => {
+    const worldviewId = typeof input['worldviewId'] === 'string' ? input['worldviewId'].trim() : '';
+    let worldview: Worldview | undefined;
+    let worldviewMode: WorldviewMode = 'chat';
+    if (worldviewId) {
+      if (!deps.loadWorldview) throw new ApiError(400, 'Взгляды на мир недоступны.');
+      worldview = deps.loadWorldview(worldviewId);
+      const rawMode = input['worldviewMode'] ?? input['mode'];
+      if (rawMode !== undefined && rawMode !== 'chat' && rawMode !== 'agent')
+        throw new ApiError(400, 'Режим взгляда на мир должен быть chat или agent.');
+      worldviewMode = rawMode === 'agent' ? 'agent' : 'chat';
+    }
     const title =
       typeof input['title'] === 'string' && input['title'].trim()
         ? input['title'].trim().slice(0, TITLE_CHARS)
-        : tr('Новая сессия');
+        : worldview
+          ? worldview.metadata.name.slice(0, TITLE_CHARS)
+          : tr('Новая сессия');
     const workflowId =
       typeof input['workflowId'] === 'string' && /^[a-zA-Z0-9_-]{0,100}$/.test(input['workflowId'])
         ? input['workflowId']
@@ -1226,21 +1246,45 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const provider =
       typeof input['provider'] === 'string' && input['provider'].trim()
         ? input['provider'].trim()
-        : getDefaultModel().provider;
+        : (worldview &&
+            (
+              worldview.targets[worldviewMode].model ??
+              worldview.targets[worldviewMode === 'chat' ? 'agent' : 'chat'].model
+            )?.provider) ||
+          getDefaultModel().provider;
     if (!isValidProviderId(provider)) throw new ApiError(400, 'Некорректный провайдер.');
     const model =
       typeof input['model'] === 'string' && input['model'].trim()
         ? input['model'].trim().slice(0, MODEL_ID_CHARS)
-        : getDefaultModel().model;
+        : (worldview &&
+            (
+              worldview.targets[worldviewMode].model ??
+              worldview.targets[worldviewMode === 'chat' ? 'agent' : 'chat'].model
+            )?.model) ||
+          getDefaultModel().model;
+    const wvSettings = worldview
+      ? worldviewSessionSettings(
+          worldview,
+          worldviewMode,
+          deps.models.getModel(provider, model)?.contextWindow ?? 128_000,
+        )
+      : undefined;
     const thinkingLevel = validateThinking(input['thinkingLevel'], 'off');
-    const instructions =
-      typeof input['instructions'] === 'string' ? input['instructions'].slice(0, INSTRUCTIONS_CHARS) : '';
+    // Worldview canon may be up to 200 000 chars: it bypasses the 20 000 char limit of ordinary sessions.
+    const instructions = wvSettings
+      ? wvSettings.instructions
+      : typeof input['instructions'] === 'string'
+        ? input['instructions'].slice(0, INSTRUCTIONS_CHARS)
+        : '';
     const tools = validateTools(input['tools']);
     const toolExecutionMode = validateExecutionMode(input['toolExecutionMode'], 'direct');
-    const maxTurns = validateMaxTurns(input['maxTurns'], 0);
-    const toolPolicy = validatePolicy(input['toolPolicy'], 'confirm');
-    const toolRules = validateToolRules(input['toolRules'], []);
-    const compactionStrategy = validateStrategy(input['compactionStrategy'], 'default');
+    const maxTurns = validateMaxTurns(input['maxTurns'], wvSettings?.maxTurns ?? 0);
+    const toolPolicy = validatePolicy(input['toolPolicy'], wvSettings?.toolPolicy ?? 'confirm');
+    const toolRules = validateToolRules(input['toolRules'], wvSettings?.toolRules ?? []);
+    const compactionStrategy = validateStrategy(
+      input['compactionStrategy'],
+      wvSettings?.compactionStrategy ?? 'default',
+    );
     const compactionWorkflowId = validateOptionalWorkflowId(input['compactionWorkflowId'], '');
 
     const id = crypto.randomUUID();
@@ -1263,6 +1307,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         extensions: tooling.extensions,
         maxTurns: maxTurns > 0 ? maxTurns : null,
         ...(cwd ? { cwd } : {}),
+        ...(wvSettings ? { compaction: wvSettings.compaction } : {}),
       });
       const ctxDoc = await tx.doc(SessionCtxDoc, conversation.id);
       ctxDoc.sessionId = id;
@@ -1296,6 +1341,51 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         createdAt: now,
         updatedAt: now,
       });
+      if (worldview && wvSettings) {
+        Object.assign(doc, { worldviewId: worldview.metadata.id, worldviewName: worldview.metadata.name });
+        const wvDoc = await tx.doc(SessionWorldviewDoc, conversation.id);
+        Object.assign(wvDoc, {
+          worldviewId: worldview.metadata.id,
+          name: worldview.metadata.name,
+          mode: worldviewMode,
+          snapshot: JSON.parse(JSON.stringify(worldview)),
+          turnCount: 0,
+          startedAt: now,
+          lastRunAt: {},
+          reflections: [],
+          ended: false,
+          phaseRuns: [],
+        });
+        const memDoc = await tx.doc(MemoryBindingsDoc, conversation.id);
+        memDoc.bindings = JSON.parse(
+          JSON.stringify(worldviewMemoryBindings(worldview, deps.listMemoryConnections?.() ?? [])),
+        );
+        memDoc.scopeFallback = worldview.memory.scopeId;
+        if (wvSettings.openingMessage) {
+          await tx.appendEntry(conversation.id, {
+            kind: AssistantEntry.kind,
+            model: [
+              {
+                role: 'assistant',
+                content: [{ type: 'text', text: wvSettings.openingMessage }],
+                api: 'weltsicht-worldview',
+                provider,
+                model,
+                usage: {
+                  input: 0,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  totalTokens: 0,
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                },
+                stopReason: 'stop',
+                timestamp: now,
+              },
+            ],
+          });
+        }
+      }
       const workspace = await tx.doc(deps.workspaceDoc);
       workspace.sessionIndex ??= [];
       workspace.sessionIndex.push(id);
@@ -1339,7 +1429,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
     const instructions =
       patch['instructions'] !== undefined
         ? typeof patch['instructions'] === 'string'
-          ? patch['instructions'].slice(0, INSTRUCTIONS_CHARS)
+          ? patch['instructions'].slice(0, current.worldviewId ? 200_000 + 20_000 : INSTRUCTIONS_CHARS)
           : current.instructions
         : current.instructions;
     const tools = patch['tools'] !== undefined ? validateTools(patch['tools']) : current.tools;
@@ -1563,6 +1653,13 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
         createdAt: now,
         updatedAt: now,
       });
+      if (parent.worldviewId) {
+        // MemoryBindingsDoc forks to its initial (empty) value, so copy the parent's bindings explicitly.
+        const parentMem = await tx.doc(MemoryBindingsDoc, parent.conversationId as ConversationId);
+        const childMem = await tx.doc(MemoryBindingsDoc, childConversation.id);
+        childMem.bindings = JSON.parse(JSON.stringify(parentMem.bindings ?? []));
+        childMem.scopeFallback = parentMem.scopeFallback ?? '';
+      }
       const workspace = await tx.doc(deps.workspaceDoc);
       workspace.sessionIndex ??= [];
       workspace.sessionIndex.push(childId);
@@ -1621,7 +1718,14 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
       breakdown.system + breakdown.user + breakdown.assistant + breakdown.toolResult + breakdown.compaction;
     const modelMeta = deps.models.getModel(session.provider, session.model);
     const contextWindow = modelMeta?.contextWindow ?? 128_000;
-    const policy = resolveCompactionPolicy(deps.compactionSettings, session.provider, session.model);
+    const conversationAgent = session.worldviewId ? await conversation.agent(ctx) : undefined;
+    const policy = resolveCompactionPolicy(
+      conversationAgent?.compaction
+        ? { ...deps.compactionSettings, ...conversationAgent.compaction }
+        : deps.compactionSettings,
+      session.provider,
+      session.model,
+    );
     const touchedFiles = collectFilesFromMessages(active.messages);
 
     return {
