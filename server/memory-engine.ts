@@ -225,12 +225,12 @@ export function createMemoryEngine(deps: {
       ...(status === undefined ? {} : { status }),
     };
     try {
+      const conversationId = await deps.runConversationFor?.(runId);
       await harness.commit(async (tx) => {
         const doc = await tx.doc(MemoryDiagnosticsDoc, runId, runId);
         doc.items ??= [];
         doc.items.push(item);
         if (doc.items.length > 50) doc.items = doc.items.slice(-50);
-        const conversationId = await deps.runConversationFor?.(runId);
         if (conversationId !== undefined && deps.runDoc) {
           const run = await tx.doc(deps.runDoc, conversationId);
           run.memoryDiagnostics = [...doc.items];
