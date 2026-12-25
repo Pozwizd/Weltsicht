@@ -196,6 +196,16 @@ Good to know:
 - Scheduled phases are triggered by your environment calling `session.tick()` on a live session.
 - Outside the Weltsicht CLI the graph does not run by itself: `bundle.cognitiveGraph` is handed to your loop. The "graph" compaction strategy in the portable runtime uses the graph's AI node instructions as the summary instruction.
 
+## Three portable file formats
+
+| File                   | What it carries                                 | When to use it                      |
+| ---------------------- | ----------------------------------------------- | ----------------------------------- |
+| `.weltsicht.json`      | canon, memory, compaction, phases and one graph | hand over a companion's "character" |
+| `.harness.json`        | a graph, policies and a compressor graph        | run a task in the CLI or CI         |
+| `.weltsicht-pack.json` | several graphs, fragments and custom types      | share a library                     |
+
+Do not add new formats: extend one of these three.
+
 ## Verification & Repository Structure
 
 ```powershell
