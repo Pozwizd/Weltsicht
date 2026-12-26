@@ -44,6 +44,7 @@ npx playwright install --with-deps chromium
 
 - `shared/` — pure isomorphic schemas, graph parser/validator, 20-node registry (`node-registry.ts`), DAG layout (`layout.ts`), structural diff (`diffWorkflows`), tool policies (`tool-policy.ts`), `pi.dev` / `HarnessBundle` export (`pi-export.ts`), and RU/EN localization (`i18n.ts`, lazy `i18n-en.ts`, `templates.ts`).
 - `server/` — deterministic durable graph engine (`graph-engine.ts`), Pi Durable runtime (`runtime.ts`), session manager & `beforeTool`/`beforeCompact` hooks (`sessions.ts`), OAuth/API keys (`provider-auth.ts`, `credentials.ts`), built-in tools (`tools.ts`), memory engines (`memory-engine.ts`), MCP bridge (`mcp-bridge.ts`), extension loader (`extensions.ts`), HTTP API (`http.ts`), and Headless CLI (`cli.ts`).
+- `server/routes/` and `server/services/` — HTTP handlers and runtime services. Preserve document kinds and versions in `server/docs.ts` when moving code. See [Adding a node](docs/architecture/adding-a-node.md) for the registry and executor contract.
 - `src/app/` — Angular 22 standalone UI, signal stores (`GraphDocumentStore`, `RunExecutionStore`, `SessionStore`, `CanvasViewportStore`, `I18nService`), and lazy `@defer` drawers.
 - `examples/` — portable `.harness.json` bundles and sample `pi.dev` extensions.
 - `tests/` — Playwright E2E browser specs running against the real local backend + SQLite.
