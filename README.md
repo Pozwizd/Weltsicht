@@ -231,6 +231,6 @@ npm run build
 
 ## Лицензия и участие
 
-- Лицензия: [MIT License](LICENSE)
+- Лицензия: [GNU AGPL-3.0](LICENSE) (`AGPL-3.0-only`)
 - Руководство контрибьютора: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Архитектурный контракт: [docs/architecture/thinking-graph-v3.md](docs/architecture/thinking-graph-v3.md).

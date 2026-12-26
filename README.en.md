@@ -225,6 +225,6 @@ npm run build
 
 ## License & Contributing
 
-- License: [MIT License](LICENSE)
+- License: [GNU AGPL-3.0](LICENSE) (`AGPL-3.0-only`)
 - Contributing guide: [CONTRIBUTING.en.md](CONTRIBUTING.en.md)
 - Architecture contract: [docs/architecture/thinking-graph-v3.en.md](docs/architecture/thinking-graph-v3.en.md)
