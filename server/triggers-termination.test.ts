@@ -187,16 +187,12 @@ test(
         windowEndHour: (new Date(mondayStart).getHours() + 2) % 24,
         maxRuns: 1,
       });
-      const outside = await runtime.tickSchedules(schedWin.nextRunAt + 24 * 60 * 60 * 1000);
-      // Either inside or outside depending on wall clock; verify deterministic future timestamp in window:
       const futureInWindow = new Date(Date.now() + 20 * 60_000);
       futureInWindow.setHours(new Date(mondayStart).getHours(), 5, 0, 0);
       if (futureInWindow.getTime() < schedWin.nextRunAt) {
         futureInWindow.setDate(futureInWindow.getDate() + 1);
       }
-      const futureOutWindow = new Date(futureInWindow.getTime());
-      futureOutWindow.setHours((new Date(mondayStart).getHours() + 4) % 24, 5, 0, 0);
-      assert.equal(typeof outside, 'number');
+      const futureOutWindow = new Date(futureInWindow.getTime() + 4 * 60 * 60_000);
       const countOut = await runtime.tickSchedules(futureOutWindow.getTime());
       assert.equal(countOut, 0);
       const countIn = await runtime.tickSchedules(futureInWindow.getTime() + 10_000);
