@@ -1,6 +1,6 @@
 # Weltsicht
 
-**Language / Язык:** [Русский](README.md) | English
+**Language / Язык:** English | [Русский](README.ru.md)
 
 Open-source visually configurable agent harness built on **Pi Durable 1.8.0** and **Pi AI 1.8.0** (`Angular 22` + `Node.js` + `SQLite`). Design thinking graphs and bounded verify/fix loops, manage persistent coding sessions with `cwd` sandboxing, granular tool policies, live Context X-Ray, branch forks, custom context compaction ("Compaction as a Graph"), and export your setup as a standalone `pi.dev` extension or run headless via the CLI.
 
@@ -51,7 +51,7 @@ All core node definitions live in `shared/node-registry.ts` (20 node types acros
 | Wait       | Durable timer pause that resumes accurately across SQLite restarts.                                                                          |
 | Output     | Terminates a branch and contributes text to the final workflow output.                                                                       |
 
-Plus **5 orthogonal Memory Modules** (`memory_canon`, `memory_state`, `memory_wiki`, `memory_rag`, `memory_experiential`, `memory_custom`) attached to the AI Node's `memory` port, and **Compaction Modules** (`compaction_sliding`, `compaction_structured`, `compaction_llm`, `compaction_custom`) attached to the AI Node's `compaction` port.
+Plus **5 orthogonal Memory Modules** (`memory_canon`, `memory_state`, `memory_wiki`, `memory_rag`, `memory_experiential`) plus custom `memory_custom` attached to the AI Node's `memory` port, and **Compaction Modules** (`compaction_sliding`, `compaction_structured`, `compaction_llm`, `compaction_custom`) attached to the AI Node's `compaction` port.
 
 **Bounded loops (`Verify → Fix`):** Linking a **Condition** or **Approval** output back to an earlier node automatically creates a dashed loop edge (`loop: true`, without looping directly to `Input` or `Output`). Iteration count is bounded by `maxIterations` (`1..50`), and steps are tagged `#1`, `#2`, ...
 
@@ -218,9 +218,9 @@ npm run test:e2e
 npm run build
 ```
 
-- `shared/`: `workflow.ts`, `node-registry.ts`, `i18n.ts`, `i18n-en.ts`, `templates.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`.
-- `server/`: `graph-engine.ts` (durable DAG + bounded loops), `runtime.ts`, `sessions.ts`, `memory-engine.ts`, `memory-connections.ts`, `locale.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `published-mcp.ts`, `http.ts`, `cli.ts`.
-- `src/app/`: Angular canvas editor, `I18nService`, and lazy `@defer` drawers (`custom-type-builder`, `runner-panel`, `workflow-ops-panel`, `memory-connections`, `providers-auth`, `mcp-manager`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
+- `shared/`: `workflow.ts`, `node-registry.ts`, `node-config.ts`, `i18n.ts`, `i18n-en.ts`, `templates.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`, `memory-protocol.ts`, `memory-client.ts`, `worldview.ts`, `worldview-runtime.ts`.
+- `server/`: `graph-engine.ts` (durable DAG + bounded loops), `runtime.ts`, `docs.ts`, `routes/` (14 HTTP route modules), `services/` (13 runtime service modules and node executors), `sessions.ts`, `memory-engine.ts`, `memory-connections.ts`, `locale.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `published-mcp.ts`, `http.ts`, `cli.ts`.
+- `src/app/`: Angular canvas editor, signal stores, `I18nService`, and lazy `@defer` drawers (`worldview-panel`, `custom-type-builder`, `runner-panel`, `workflow-ops-panel`, `memory-connections`, `providers-auth`, `mcp-manager`, `pack-gallery`, `channels-panel`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
 - `examples/`: portable [examples/verify-fix.harness.json](examples/verify-fix.harness.json) bundle and [examples/extensions/project-info.mjs](examples/extensions/project-info.mjs).
 
 ## License & Contributing

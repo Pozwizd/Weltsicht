@@ -1,6 +1,6 @@
 # Weltsicht
 
-**Язык / Language:** Русский | [English](README.en.md)
+**Язык / Language:** [English](README.md) | Русский
 
 Визуально настраиваемый агентный харнес с открытым исходным кодом поверх **Pi Durable 1.8.0** и **Pi AI 1.8.0** (`Angular 22` + `Node.js` + `SQLite`). Проектируйте графы мышления и ограниченные циклы проверки/правок, управляйте долгими coding-сессиями с песочницей `cwd`, политиками инструментов, живым Context X-Ray, ветвлением (forks), кастомным сжатием контекста («Compaction as a Graph») и экспортируйте конфигурацию как автономный модуль `pi.dev` или запускайте без браузера через Headless CLI.
 
@@ -224,9 +224,9 @@ npm run test:e2e
 npm run build
 ```
 
-- `shared/`: `workflow.ts`, `node-registry.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`.
-- `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `sessions.ts`, `memory-engine.ts`, `memory-connections.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `published-mcp.ts`, `http.ts` (API + статика SPA), `cli.ts`.
-- `src/app/`: редактор холста и lazy-панели на `@defer` (`custom-type-builder`, `runner-panel`, `workflow-ops-panel`, `memory-connections`, `providers-auth`, `mcp-manager`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
+- `shared/`: `workflow.ts`, `node-registry.ts`, `node-config.ts`, `i18n.ts`, `i18n-en.ts`, `templates.ts`, `layout.ts`, `session.ts`, `tool-policy.ts`, `pi-export.ts`, `fragments.ts`, `memory-protocol.ts`, `memory-client.ts`, `worldview.ts`, `worldview-runtime.ts`.
+- `server/`: `graph-engine.ts` (durable DAG + ограниченные циклы), `runtime.ts`, `docs.ts`, `routes/` (14 HTTP-маршрутов), `services/` (13 сервисов и исполнителей узлов), `sessions.ts`, `memory-engine.ts`, `memory-connections.ts`, `locale.ts`, `extensions.ts`, `provider-auth.ts`, `credentials.ts`, `tools.ts`, `mcp-bridge.ts`, `draft-generator.ts`, `published-mcp.ts`, `http.ts` (API + статика SPA), `cli.ts`.
+- `src/app/`: редактор холста, signal-сторы, `I18nService` и lazy-панели на `@defer` (`worldview-panel`, `custom-type-builder`, `runner-panel`, `workflow-ops-panel`, `memory-connections`, `providers-auth`, `mcp-manager`, `pack-gallery`, `channels-panel`, `session-panel`, `session-tree`, `context-xray`, `eval-panel`, `run-comparison`, `run-step`).
 - `examples/`: переносимый пакет [examples/verify-fix.harness.json](examples/verify-fix.harness.json) и расширение [examples/extensions/project-info.mjs](examples/extensions/project-info.mjs).
 
 ## Лицензия и участие
