@@ -149,13 +149,15 @@ export async function handlePublishedMcpRequest(
       const body = invoked.body;
       if (body.skipped) {
         return rpcResult(id, {
-          content: [{ type: 'text', text: body.skipReason || 'Событие отфильтровано webhook-триггером.' }],
+          content: [
+            { type: 'text', text: body.skipReason || tr('Событие отфильтровано webhook-триггером.') },
+          ],
           isError: false,
         });
       }
       if (body.status === 'completed') {
         return rpcResult(id, {
-          content: [{ type: 'text', text: body.output || '(пустой результат)' }],
+          content: [{ type: 'text', text: body.output || tr('(пустой результат)') }],
           isError: false,
         });
       }
@@ -163,7 +165,7 @@ export async function handlePublishedMcpRequest(
         content: [
           {
             type: 'text',
-            text: body.error || `Опубликованный граф завершился со статусом ${body.status}.`,
+            text: body.error || tr(`Опубликованный граф завершился со статусом ${body.status}.`),
           },
         ],
         isError: true,

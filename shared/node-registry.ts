@@ -1,6 +1,25 @@
 import { getActiveLocale, tr, type Locale } from './i18n';
-import { MEMORY_BACKENDS, type MemoryBackend } from './memory-backends';
-import type { NodeColor, NodeConfig, NodeType, ShapeKind } from './workflow';
+import { MEMORY_BACKENDS, requiresMemoryConnection, type MemoryBackend } from './memory-backends';
+import {
+  isValidProviderId,
+  MAX_MEMORY_PUSH_TOKENS,
+  resolveMemoryConnectionId,
+  type AgentConfig,
+  type ApprovalConfig,
+  type CompactConfig,
+  type CompactionConfig,
+  type ConditionConfig,
+  type CustomCompactionConfig,
+  type CustomMemoryConfig,
+  type MemoryConfig,
+  type NodeConfig,
+  type StateConfig,
+  type StreamMemoryConfig,
+  type TextConfig,
+  type WaitConfig,
+} from './node-config';
+import type { CanvasNode, NodeColor, ShapeKind } from './workflow';
+
 /** Labels of the custom memory node backend selector, keyed by the shared backend list. */
 export const CUSTOM_MEMORY_BACKEND_LABELS: Record<MemoryBackend, string> = {
   markdown_inline: 'Markdown / Inline (локально)',
@@ -19,18 +38,21 @@ export const CUSTOM_MEMORY_BACKEND_LABELS: Record<MemoryBackend, string> = {
 
 export type DataType = 'text' | 'bundle' | 'memory' | 'compaction';
 export type PortDefinition = { id: string; name: string; accepts: DataType[]; multiple: boolean };
-export type ConfigField = {
-  key: Exclude<keyof NodeConfig, 'tools'>;
+export type ConfigField<Key extends keyof NodeConfig = keyof NodeConfig> = {
+  key: Exclude<Key, 'tools'>;
   name: string;
   label: string;
   editor: 'text' | 'textarea' | 'number' | 'select';
   required?: boolean;
+  integer?: boolean;
+  rangeError?: string;
   min?: number;
   max?: number;
   options?: { value: string; label: string }[];
 };
-export type NodeDefinition = {
-  type: NodeType;
+type AddIssue = (message: string) => void;
+export type NodeDefinition<Type extends string = NodeType, Config = NodeConfig> = {
+  type: Type;
   version: 1;
   kind: ShapeKind;
   name: string;
@@ -40,8 +62,17 @@ export type NodeDefinition = {
   color: NodeColor;
   inputs: PortDefinition[];
   outputs: { id: 'default' | 'true' | 'false'; name: string; dataType: DataType }[];
-  fields: ConfigField[];
+  fields: ConfigField<keyof Config & keyof NodeConfig>[];
+  defaults?: (locale: Locale) => Partial<Config>;
+  validate?: (config: Config, add: AddIssue) => void;
+  summary?: (config: Config, locale: Locale) => string;
 };
+
+// Keep the literal type for the registry while checking fields and hooks against this node's config.
+function defineNode<Config = Record<never, never>>() {
+  return <Type extends string>(definition: NodeDefinition<Type, Config>) => definition;
+}
+
 const input: PortDefinition[] = [{ id: 'input', name: 'Вход', accepts: ['text', 'bundle'], multiple: false }];
 const agentInputs: PortDefinition[] = [
   { id: 'input', name: 'Вход', accepts: ['text', 'bundle'], multiple: false },
@@ -60,9 +91,11 @@ const COMPACTION_STRATEGY_OPTIONS = [
   { value: 'custom_prompt', label: 'Свой промпт сжатия' },
   { value: 'workflow', label: 'Граф-компрессор' },
 ];
-const COMPACTION_THRESHOLD_FIELDS: ConfigField[] = [
+const COMPACTION_THRESHOLD_FIELDS: ConfigField<keyof CompactionConfig>[] = [
   {
     key: 'compactionReserveTokens',
+    integer: true,
+    rangeError: 'Порог reserveTokens должен быть от 1000 до 200000.',
     name: 'Резерв токенов (reserveTokens)',
     label: 'Порог резерва токенов',
     editor: 'number',
@@ -71,6 +104,8 @@ const COMPACTION_THRESHOLD_FIELDS: ConfigField[] = [
   },
   {
     key: 'compactionKeepRecentTokens',
+    integer: true,
+    rangeError: 'Параметр keepRecentTokens должен быть от 500 до 100000.',
     name: 'Свежий хвост (keepRecentTokens)',
     label: 'Токенов недавнего контекста',
     editor: 'number',
@@ -79,6 +114,8 @@ const COMPACTION_THRESHOLD_FIELDS: ConfigField[] = [
   },
   {
     key: 'compactionBackgroundTokens',
+    integer: true,
+    rangeError: 'Параметр backgroundTokens должен быть от 0 до 200000.',
     name: 'Порог фона (backgroundTokens)',
     label: 'Фоновый порог сжатия',
     editor: 'number',
@@ -96,14 +133,14 @@ const COMPACTION_THRESHOLD_FIELDS: ConfigField[] = [
     ],
   },
 ];
-const COMPACTION_STRATEGY_FIELD: ConfigField = {
+const COMPACTION_STRATEGY_FIELD: ConfigField<'compactionStrategy'> = {
   key: 'compactionStrategy',
   name: 'Стратегия сжатия',
   label: 'Стратегия сжатия контекста',
   editor: 'select',
   options: COMPACTION_STRATEGY_OPTIONS,
 };
-const COMPACTION_WORKFLOW_FIELD: ConfigField = {
+const COMPACTION_WORKFLOW_FIELD: ConfigField<'compactionWorkflowId'> = {
   key: 'compactionWorkflowId',
   name: 'ID графа-компрессора',
   label: 'ID графа-компрессора',
@@ -115,7 +152,7 @@ const branches = [
   { id: 'true' as const, name: 'Да', dataType: 'text' as const },
   { id: 'false' as const, name: 'Нет', dataType: 'text' as const },
 ];
-const textField = (name: string, label: string): ConfigField => ({
+const textField = (name: string, label: string): ConfigField<'text'> => ({
   key: 'text',
   name,
   label,
@@ -124,8 +161,40 @@ const textField = (name: string, label: string): ConfigField => ({
   max: 20000,
 });
 
-export const NODE_DEFINITIONS: NodeDefinition[] = [
-  {
+const memoryPushField = (name: string): ConfigField<'memoryPushTokens'> => ({
+  key: 'memoryPushTokens',
+  name,
+  label: 'Лимит Push-впрыска памяти',
+  editor: 'number',
+  min: 0,
+  max: MAX_MEMORY_PUSH_TOKENS,
+  integer: true,
+  rangeError: `Лимит Push-впрыска должен быть от 0 до ${MAX_MEMORY_PUSH_TOKENS} токенов.`,
+});
+
+function validateMemory(config: MemoryConfig, add: AddIssue): void {
+  if (config.memoryConnectionId && !/^[a-zA-Z0-9_-]{1,80}$/.test(config.memoryConnectionId))
+    add('Некорректный ID подключения памяти.');
+  if (
+    config.memorySourcePath &&
+    (config.memorySourcePath.includes('..') || config.memorySourcePath.includes('\0'))
+  )
+    add('Некорректный путь источника памяти.');
+}
+
+function validateCompaction(config: Pick<CompactConfig, 'compactionWorkflowId'>, add: AddIssue): void {
+  if (config.compactionWorkflowId && !/^[a-zA-Z0-9_-]{1,100}$/.test(config.compactionWorkflowId))
+    add('Некорректный идентификатор графа-компрессора.');
+}
+
+function compactionSummary(config: CompactionConfig): string {
+  const strategy = config.compactionStrategy ?? 'default';
+  const flushTag = config.compactionFlushToMemory === 'off' ? '' : ' · flush';
+  return `${strategy} · ${config.compactionReserveTokens}/${config.compactionKeepRecentTokens}${flushTag}`;
+}
+
+const definitions = [
+  defineNode()({
     type: 'input',
     version: 1,
     kind: 'terminal',
@@ -137,8 +206,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     inputs: [],
     outputs: output,
     fields: [],
-  },
-  {
+  }),
+  defineNode<TextConfig>()({
     type: 'context',
     version: 1,
     kind: 'note',
@@ -149,9 +218,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'blue',
     inputs: input,
     outputs: output,
+    summary: (config, locale) => tr(config.text ? 'Контекст настроен' : 'Добавьте контекст', locale),
     fields: [textField('Факты и ограничения', 'Текст контекста')],
-  },
-  {
+  }),
+  defineNode<AgentConfig>()({
     type: 'agent',
     version: 1,
     kind: 'process',
@@ -162,6 +232,39 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'sage',
     inputs: agentInputs,
     outputs: output,
+    validate(config, add) {
+      if (!isValidProviderId(config.provider)) add('Некорректный идентификатор провайдера.');
+      if (config.outputSchema?.trim()) {
+        try {
+          const schema: unknown = JSON.parse(config.outputSchema);
+          if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+            add('JSON Schema ответа должна быть корректным JSON-объектом.');
+          }
+        } catch {
+          add('JSON Schema ответа должна быть корректным JSON-объектом.');
+        }
+      }
+      if (config.yieldCheckOperator === 'regex' && config.yieldCheckValue?.trim()) {
+        if (config.yieldCheckValue.length > 500) {
+          add('Регулярное выражение в проверке ответа (onYield) не должно превышать 500 символов.');
+        } else {
+          try {
+            new RegExp(config.yieldCheckValue, 'i');
+          } catch {
+            add('Некорректное регулярное выражение в проверке ответа (onYield).');
+          }
+        }
+      }
+    },
+    summary(config) {
+      const modeSuffix =
+        config.toolExecutionMode === 'codemode'
+          ? ' · Code Mode'
+          : config.toolExecutionMode === 'tool_search'
+            ? ' · tool_search'
+            : '';
+      return `${config.provider} / ${config.model}${modeSuffix}`;
+    },
     fields: [
       {
         key: 'provider',
@@ -208,6 +311,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       },
       {
         key: 'maxTurns',
+        rangeError: 'Лимит шагов инструментов должен быть от 0 до 50.',
         name: 'Лимит раундов инструментов (0 — без лимита)',
         label: 'Лимит раундов инструментов',
         editor: 'number',
@@ -271,8 +375,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 20000,
       },
     ],
-  },
-  {
+  }),
+  defineNode<ConditionConfig>()({
     type: 'condition',
     version: 1,
     kind: 'decision',
@@ -283,6 +387,22 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'amber',
     inputs: input,
     outputs: branches,
+    validate(config, add) {
+      if (config.operator !== 'regex' || !config.value.trim()) return;
+      if (config.value.length > 500) {
+        add('Регулярное выражение в условии не должно превышать 500 символов.');
+      } else {
+        try {
+          new RegExp(config.value, 'i');
+        } catch {
+          add('Некорректное регулярное выражение в условии.');
+        }
+      }
+    },
+    summary: (config, locale) =>
+      config.value
+        ? `${tr(config.operator === 'contains' ? 'Содержит' : 'Равно', locale)}: ${config.value}`
+        : tr('Настройте условие', locale),
     fields: [
       {
         key: 'source',
@@ -318,6 +438,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       },
       {
         key: 'maxIterations',
+        integer: true,
+        rangeError: 'Лимит итераций цикла должен быть от 1 до 50.',
         name: 'Макс. итераций цикла',
         label: 'Максимум итераций цикла',
         editor: 'number',
@@ -325,8 +447,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 50,
       },
     ],
-  },
-  {
+  }),
+  defineNode<TextConfig>()({
     type: 'output',
     version: 1,
     kind: 'terminal',
@@ -337,9 +459,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'rose',
     inputs: input,
     outputs: [],
+    defaults: () => ({ text: '{{previous}}' }),
     fields: [textField('Итог ветки', 'Шаблон результата')],
-  },
-  {
+  }),
+  defineNode<WaitConfig>()({
     type: 'wait',
     version: 1,
     kind: 'process',
@@ -350,6 +473,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'slate',
     inputs: input,
     outputs: output,
+    summary: (config, locale) => `${config.seconds} ${tr('сек. · с восстановлением', locale)}`,
     fields: [
       {
         key: 'seconds',
@@ -359,8 +483,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 86400,
       },
     ],
-  },
-  {
+  }),
+  defineNode()({
     type: 'collect',
     version: 1,
     kind: 'process',
@@ -372,8 +496,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     inputs: [{ id: 'items', name: 'Результаты ветвей', accepts: ['text', 'bundle'], multiple: true }],
     outputs: [{ id: 'default', name: 'Собранные результаты', dataType: 'bundle' }],
     fields: [],
-  },
-  {
+  }),
+  defineNode<TextConfig>()({
     type: 'transform',
     version: 1,
     kind: 'note',
@@ -384,9 +508,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'slate',
     inputs: input,
     outputs: output,
+    defaults: () => ({ text: '{{previous}}' }),
     fields: [textField('Текст результата', 'Шаблон формулировки')],
-  },
-  {
+  }),
+  defineNode<ApprovalConfig>()({
     type: 'approval',
     version: 1,
     kind: 'decision',
@@ -397,6 +522,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'amber',
     inputs: input,
     outputs: branches,
+    defaults: (locale) => ({
+      text: tr('Проверьте результат и выберите, продолжать ли работу.\n\n{{previous}}', locale),
+      seconds: 0,
+    }),
     fields: [
       textField('Вопрос для проверки', 'Вопрос подтверждения'),
       {
@@ -408,6 +537,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       },
       {
         key: 'maxIterations',
+        integer: true,
+        rangeError: 'Лимит итераций цикла должен быть от 1 до 50.',
         name: 'Макс. итераций цикла',
         label: 'Максимум итераций цикла',
         editor: 'number',
@@ -415,8 +546,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 50,
       },
     ],
-  },
-  {
+  }),
+  defineNode<CompactConfig>()({
     type: 'compact',
     version: 1,
     kind: 'process',
@@ -427,6 +558,15 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'slate',
     inputs: input,
     outputs: output,
+    defaults: () => ({ compactionStrategy: 'structured_memory', text: '' }),
+    validate: validateCompaction,
+    summary(config, locale) {
+      const strategy = config.compactionStrategy;
+      if (strategy === 'prune_tools') return tr('Свернуть инструменты', locale);
+      if (strategy === 'structured_memory') return tr('Структурированная память', locale);
+      if (strategy === 'workflow') return tr('Граф-компрессор', locale);
+      return tr('Стандартное сжатие', locale);
+    },
     fields: [
       {
         key: 'compactionStrategy',
@@ -458,8 +598,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 20000,
       },
     ],
-  },
-  {
+  }),
+  defineNode<MemoryConfig & TextConfig>()({
     type: 'memory_canon',
     version: 1,
     kind: 'note',
@@ -470,6 +610,17 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'sage',
     inputs: [],
     outputs: memoryOutput,
+    defaults: (locale) => ({
+      memoryBackend: 'markdown_inline',
+      memorySourcePath: 'SOUL.md',
+      memoryPushTokens: 0,
+      text: tr('# Правила и инварианты агента\n- Действуй точно в рамках задачи.', locale),
+    }),
+    validate: validateMemory,
+    summary: (config, locale) =>
+      config.memoryBackend === 'markdown_file'
+        ? `${tr('MD-файл', locale)} · ${config.memorySourcePath || 'SOUL.md'}`
+        : tr('Markdown · без подключения', locale),
     fields: [
       {
         key: 'memoryBackend',
@@ -497,17 +648,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         required: false,
         max: 20000,
       },
-      {
-        key: 'memoryPushTokens',
-        name: 'Лимит Push-впрыска (токенов)',
-        label: 'Лимит Push-впрыска памяти',
-        editor: 'number',
-        min: 0,
-        max: 2500,
-      },
+      memoryPushField('Лимит Push-впрыска (токенов)'),
     ],
-  },
-  {
+  }),
+  defineNode<StateConfig>()({
     type: 'memory_state',
     version: 1,
     kind: 'note',
@@ -518,6 +662,12 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'amber',
     inputs: [],
     outputs: memoryOutput,
+    defaults: () => ({ memoryBackend: 'sqlite_local', memoryRawLedger: 'on', memoryPushTokens: 500 }),
+    validate: validateMemory,
+    summary: (config, locale) =>
+      config.memoryBackend === 'postgres'
+        ? `PostgreSQL · ${resolveMemoryConnectionId({ config })}`
+        : `SQLite · ${config.memoryRawLedger === 'off' ? tr('стейт', locale) : 'raw_events'}`,
     fields: [
       {
         key: 'memoryBackend',
@@ -555,17 +705,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { value: 'off', label: 'Выключен (только переменные)' },
         ],
       },
-      {
-        key: 'memoryPushTokens',
-        name: 'Лимит Push-впрыска (токенов)',
-        label: 'Лимит Push-впрыска памяти',
-        editor: 'number',
-        min: 0,
-        max: 2500,
-      },
+      memoryPushField('Лимит Push-впрыска (токенов)'),
     ],
-  },
-  {
+  }),
+  defineNode<StreamMemoryConfig & TextConfig>()({
     type: 'memory_wiki',
     version: 1,
     kind: 'note',
@@ -576,6 +719,15 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'blue',
     inputs: [],
     outputs: memoryOutput,
+    defaults: (locale) => ({
+      memoryBackend: 'markdown_wiki',
+      memorySourcePath: 'project-wiki',
+      memoryStreamScope: 'repo_docs',
+      memoryPushTokens: 400,
+      text: tr('# Index Wiki\n- [hot](hot.md) — актуальная карта проекта', locale),
+    }),
+    validate: validateMemory,
+    summary: (config) => `Markdown-Wiki · ${config.memorySourcePath || 'wiki/'}`,
     fields: [
       {
         key: 'memoryBackend',
@@ -610,17 +762,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         required: false,
         max: 20000,
       },
-      {
-        key: 'memoryPushTokens',
-        name: 'Лимит Push hot.md (токенов)',
-        label: 'Лимит Push-впрыска памяти',
-        editor: 'number',
-        min: 0,
-        max: 2500,
-      },
+      memoryPushField('Лимит Push hot.md (токенов)'),
     ],
-  },
-  {
+  }),
+  defineNode<MemoryConfig>()({
     type: 'memory_rag',
     version: 1,
     kind: 'note',
@@ -631,6 +776,12 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'slate',
     inputs: [],
     outputs: memoryOutput,
+    defaults: () => ({ memoryBackend: 'local_bm25', memoryPushTokens: 0 }),
+    validate: validateMemory,
+    summary: (config, locale) =>
+      !requiresMemoryConnection(config.memoryBackend)
+        ? tr('BM25 · без подключения', locale)
+        : `${config.memoryBackend} · ${resolveMemoryConnectionId({ config })}`,
     fields: [
       {
         key: 'memoryBackend',
@@ -659,17 +810,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         required: false,
         max: 120,
       },
-      {
-        key: 'memoryPushTokens',
-        name: 'Лимит Push (обычно 0 — Pull)',
-        label: 'Лимит Push-впрыска памяти',
-        editor: 'number',
-        min: 0,
-        max: 2500,
-      },
+      memoryPushField('Лимит Push (обычно 0 — Pull)'),
     ],
-  },
-  {
+  }),
+  defineNode<StreamMemoryConfig>()({
     type: 'memory_experiential',
     version: 1,
     kind: 'note',
@@ -680,6 +824,18 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'rose',
     inputs: [],
     outputs: memoryOutput,
+    defaults: () => ({
+      memoryBackend: 'hindsight',
+      memoryConnectionId: 'hindsight-main',
+      memorySourcePath: 'default-bank',
+      memoryStreamScope: 'user_profile',
+      memoryPushTokens: 600,
+    }),
+    validate: validateMemory,
+    summary: (config, locale) =>
+      !requiresMemoryConnection(config.memoryBackend)
+        ? tr('SQLite опыт · без подключения', locale)
+        : `${config.memoryBackend} · ${resolveMemoryConnectionId({ config })}`,
     fields: [
       {
         key: 'memoryBackend',
@@ -718,17 +874,10 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { value: 'user_profile', label: 'Предпочтения и ментальная модель человека' },
         ],
       },
-      {
-        key: 'memoryPushTokens',
-        name: 'Лимит Push ментальной модели',
-        label: 'Лимит Push-впрыска памяти',
-        editor: 'number',
-        min: 0,
-        max: 2500,
-      },
+      memoryPushField('Лимит Push ментальной модели'),
     ],
-  },
-  {
+  }),
+  defineNode<CustomMemoryConfig>()({
     type: 'memory_custom',
     version: 1,
     kind: 'note',
@@ -739,6 +888,12 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'blue',
     inputs: [],
     outputs: memoryOutput,
+    defaults: () => ({ memoryBackend: 'http_webhook', memoryPushTokens: 400 }),
+    validate: validateMemory,
+    summary: (config, locale) =>
+      requiresMemoryConnection(config.memoryBackend)
+        ? `${config.memoryBackend} · ${resolveMemoryConnectionId({ config })}`
+        : `${config.memoryBackend} · ${tr('свой', locale)}`,
     fields: [
       {
         key: 'memoryBackend',
@@ -784,14 +939,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { value: 'off', label: 'Нет — только структурированный стейт' },
         ],
       },
-      {
-        key: 'memoryPushTokens',
-        name: 'Лимит Push-впрыска',
-        label: 'Лимит Push-впрыска памяти',
-        editor: 'number',
-        min: 0,
-        max: 2500,
-      },
+      memoryPushField('Лимит Push-впрыска'),
       {
         key: 'text',
         name: 'Шаблон / правило памяти',
@@ -801,8 +949,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 20000,
       },
     ],
-  },
-  {
+  }),
+  defineNode<CompactionConfig>()({
     type: 'compaction_sliding',
     version: 1,
     kind: 'note',
@@ -813,9 +961,12 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'slate',
     inputs: [],
     outputs: compactionOutput,
+    defaults: () => ({ compactionStrategy: 'default' }),
+    validate: validateCompaction,
+    summary: compactionSummary,
     fields: [...COMPACTION_THRESHOLD_FIELDS],
-  },
-  {
+  }),
+  defineNode<CompactionConfig & TextConfig>()({
     type: 'compaction_structured',
     version: 1,
     kind: 'note',
@@ -826,6 +977,9 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'sage',
     inputs: [],
     outputs: compactionOutput,
+    defaults: () => ({ compactionStrategy: 'structured_memory' }),
+    validate: validateCompaction,
+    summary: compactionSummary,
     fields: [
       COMPACTION_STRATEGY_FIELD,
       ...COMPACTION_THRESHOLD_FIELDS,
@@ -838,8 +992,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 20000,
       },
     ],
-  },
-  {
+  }),
+  defineNode<CompactionConfig & TextConfig>()({
     type: 'compaction_llm',
     version: 1,
     kind: 'note',
@@ -850,6 +1004,12 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'amber',
     inputs: [],
     outputs: compactionOutput,
+    defaults: (locale) => ({
+      compactionStrategy: 'custom_prompt',
+      text: tr('Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.', locale),
+    }),
+    validate: validateCompaction,
+    summary: compactionSummary,
     fields: [
       COMPACTION_STRATEGY_FIELD,
       ...COMPACTION_THRESHOLD_FIELDS,
@@ -863,8 +1023,8 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 20000,
       },
     ],
-  },
-  {
+  }),
+  defineNode<CustomCompactionConfig>()({
     type: 'compaction_custom',
     version: 1,
     kind: 'note',
@@ -875,6 +1035,9 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     color: 'rose',
     inputs: [],
     outputs: compactionOutput,
+    defaults: () => ({ compactionStrategy: 'custom_prompt' }),
+    validate: validateCompaction,
+    summary: compactionSummary,
     fields: [
       COMPACTION_STRATEGY_FIELD,
       ...COMPACTION_THRESHOLD_FIELDS,
@@ -888,9 +1051,22 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         max: 20000,
       },
     ],
-  },
+  }),
 ];
 
+type RegisteredNode = (typeof definitions)[number];
+export type NodeType = RegisteredNode['type'];
+type DefinitionFor<Type extends NodeType> = Extract<RegisteredNode, { type: Type }>;
+type ConfigOf<Definition> = Definition extends NodeDefinition<string, infer Config> ? Config : never;
+export type NodeConfigFor<Type extends NodeType> = ConfigOf<DefinitionFor<Type>>;
+export const NODE_DEFINITIONS: NodeDefinition[] = definitions;
+
+export function nodeSummary(node: CanvasNode, locale: Locale = getActiveLocale()): string {
+  const definition = nodeDefinition(node.type);
+  return definition.summary?.(node.config, locale) ?? tr(definition.description, locale);
+}
+
+export function nodeDefinition<Type extends NodeType>(type: Type, locale?: Locale): DefinitionFor<Type>;
 export function nodeDefinition(type: NodeType, locale?: Locale): NodeDefinition {
   const definition = NODE_DEFINITIONS.find((item) => item.type === type);
   if (!definition) throw new Error(tr('Неизвестный тип узла.', locale));
@@ -913,6 +1089,7 @@ export function localizeNodeDefinition(
       ...field,
       name: tr(field.name, locale),
       label: tr(field.label, locale),
+      rangeError: field.rangeError && tr(field.rangeError, locale),
       options: field.options?.map((opt) => ({ ...opt, label: tr(opt.label, locale) })),
     })),
   };

@@ -1,5 +1,8 @@
 <app-icons />
-<div class="app-shell thinking-shell" [attr.inert]="pendingAction() || describeOpen() ? '' : null">
+<div
+  class="app-shell thinking-shell"
+  [attr.inert]="graphs.pendingAction() || graphs.describeOpen() ? '' : null"
+>
   <header class="app-header">
     <a class="brand" href="./" [attr.aria-label]="t('Weltsicht — конструктор мышления')"
       ><span class="brand-mark"
@@ -10,25 +13,27 @@
     <div class="document-heading">
       <span class="eyebrow">{{ t('КОНСТРУКТОР МЫШЛЕНИЯ') }}</span
       ><input
+        #graphTitle
         class="document-title"
         [attr.aria-label]="t('Название графа')"
         maxlength="120"
-        [value]="diagram().title"
-        (change)="renameTitle($event)"
+        [value]="docStore.diagram().title"
+        (change)="renameTitle(graphTitle.value)"
         (keydown.enter)="$any($event.target).blur()"
       />
     </div>
     <button
       class="runtime-badge"
-      [class.online]="health()"
-      (click)="refreshRuntime()"
+      [class.online]="runStore.health()"
+      (click)="graphs.refreshRuntime()"
       [title]="
-        health()
-          ? 'Pi Durable ' + health()!.version + ' · SQLite · ' + t('обновить подключение')
+        runStore.health()
+          ? 'Pi Durable ' + runStore.health()!.version + ' · SQLite · ' + t('обновить подключение')
           : t('Переподключить сервер исполнения')
       "
     >
-      <span></span><span>Pi Durable</span><small>{{ t(health() ? 'подключён' : 'не подключён') }}</small>
+      <span></span><span>Pi Durable</span
+      ><small>{{ t(runStore.health() ? 'подключён' : 'не подключён') }}</small>
     </button>
     <div class="header-actions">
       <button
@@ -43,14 +48,14 @@
         <span class="lang-sep">/</span>
         <span [class.active]="i18n.locale() === 'en'">EN</span>
       </button>
-      <app-openai-auth [method]="openaiMethod()" (changed)="refreshRuntime()" />
+      <app-openai-auth #openaiAuth [method]="runStore.openaiMethod()" (changed)="graphs.refreshRuntime()" />
       <button
         type="button"
         class="providers-connect worldview-open"
         data-testid="worldview-open"
         [attr.aria-label]="t('Взгляд на мир')"
         [title]="t('Взгляд на мир: переносимая архитектура мышления')"
-        [disabled]="!health()"
+        [disabled]="!runStore.health()"
         (click)="worldviewOpen.set(true)"
       >
         <svg
@@ -69,14 +74,14 @@
       <button
         class="providers-connect"
         [attr.aria-label]="t('Провайдеры и подписки')"
-        [class.has-connected]="connectedProvidersCount() > 0"
+        [class.has-connected]="connections.connectedProvidersCount() > 0"
         [title]="t('Управление подписками OAuth и API-ключами провайдеров')"
-        (click)="openProvidersAuth()"
+        (click)="connections.openProvidersAuth()"
       >
         <svg class="icon"><use href="#i-settings" /></svg>
         <span>{{ t('Провайдеры') }}</span>
-        @if (connectedProvidersCount() > 0) {
-          <span class="providers-badge">{{ connectedProvidersCount() }}</span>
+        @if (connections.connectedProvidersCount() > 0) {
+          <span class="providers-badge">{{ connections.connectedProvidersCount() }}</span>
         }
       </button>
       <input
@@ -85,7 +90,7 @@
         type="file"
         accept=".json,application/json"
         [attr.aria-label]="t('Импорт графа')"
-        (change)="importFile($event)"
+        (change)="files.importFile($event)"
       />
       <button
         class="icon-button import-graph"
@@ -100,1941 +105,180 @@
           class="icon-button"
           [attr.aria-label]="t('Экспорт графа')"
           [title]="t('Экспорт графа')"
-          [attr.aria-expanded]="exportOpen()"
-          (click)="exportOpen.set(!exportOpen())"
+          [attr.aria-expanded]="ui.exportOpen()"
+          (click)="ui.exportOpen.set(!ui.exportOpen())"
         >
           <svg class="icon"><use href="#i-download" /></svg>
         </button>
-        @if (exportOpen()) {
-          <div class="dropdown" [attr.aria-label]="t('Формат экспорта')">
-            <span class="eyebrow">{{ t('ЭКСПОРТ ГРАФА') }}</span
-            ><button (click)="exportFile('json')">
-              <span class="file-type">JSON</span
-              ><span
-                ><strong>{{ t('Исходный граф') }}</strong
-                ><small>{{ t('Узлы, инструкции и связи') }}</small></span
-              ></button
-            ><button (click)="exportFile('svg')">
-              <span class="file-type">SVG</span
-              ><span
-                ><strong>{{ t('Изображение') }}</strong
-                ><small>{{ t('Для документов и обсуждения') }}</small></span
-              ></button
-            ><button (click)="exportFile('ts')">
-              <span class="file-type">TS</span
-              ><span
-                ><strong>{{ t('Расширение pi.dev') }}</strong
-                ><small>{{ t('defineExtension(...) для headless') }}</small></span
-              ></button
-            ><button (click)="exportFile('bundle')">
-              <span class="file-type">PKG</span
-              ><span
-                ><strong>{{ t('Пакет харнеса') }}</strong
-                ><small>{{ t('Граф, политики и сжатие') }}</small></span
-              >
-            </button>
-          </div>
+        @defer (when ui.exportOpen()) {
+          @if (ui.exportOpen()) {
+            <app-export-menu />
+          }
         }
       </div>
-      <button class="button secondary save-graph" [disabled]="saveBusy() || !health()" (click)="saveGraph()">
+      <button
+        class="button secondary save-graph"
+        [disabled]="runStore.saveBusy() || !runStore.health()"
+        (click)="graphs.saveGraph()"
+      >
         <svg class="icon"><use href="#i-check" /></svg
-        ><span>{{ t(saveBusy() ? 'Сохраняю…' : dirty() ? 'Сохранить' : 'Сохранено') }}</span>
+        ><span>{{
+          t(runStore.saveBusy() ? 'Сохраняю…' : docStore.dirty() ? 'Сохранить' : 'Сохранено')
+        }}</span>
       </button>
-      <button class="button primary run-graph" (click)="openRunner()">
+      <button class="button primary run-graph" (click)="graphs.openRunner()">
         <svg class="icon"><use href="#i-play" /></svg
-        ><span>{{ t(running() ? 'Выполнение' : 'Запустить') }}</span>
+        ><span>{{ t(runStore.running() ? 'Выполнение' : 'Запустить') }}</span>
       </button>
     </div>
   </header>
-  @if (serverError()) {
+  @if (runStore.serverError()) {
     <div class="connection-banner" role="status">
-      {{ serverError() }}<button (click)="refreshRuntime()">{{ t('Повторить подключение') }}</button>
+      {{ runStore.serverError()
+      }}<button (click)="graphs.refreshRuntime()">{{ t('Повторить подключение') }}</button>
     </div>
   }
   <div class="workspace">
-    @if (sidebarOpen() || inspectorOpen()) {
+    @if (ui.sidebarOpen() || ui.inspectorOpen()) {
       <button
         class="panel-backdrop"
         [attr.aria-label]="t('Закрыть панель')"
-        (click)="sidebarOpen.set(false); inspectorOpen.set(false)"
+        (click)="ui.sidebarOpen.set(false); ui.inspectorOpen.set(false)"
       ></button>
     }
-    <aside class="sidebar" [class.open]="sidebarOpen()" [attr.aria-label]="t('Библиотека узлов')">
-      <div class="sidebar-heading">
-        <span>{{ t('Архитектура мысли') }}</span
-        ><button
-          class="icon-button panel-close"
-          [attr.aria-label]="t('Закрыть библиотеку')"
-          (click)="sidebarOpen.set(false)"
-        >
-          <svg class="icon"><use href="#i-close" /></svg>
-        </button>
-      </div>
-      <button class="new-diagram" (click)="requestDiagram('new')">
-        <svg class="icon"><use href="#i-plus" /></svg>{{ t('Новый граф') }}
-      </button>
-      <button class="describe-trigger" (click)="openDescribe()">
-        <svg class="icon"><use href="#i-spark" /></svg>{{ t('Собрать по описанию') }}
-      </button>
-      <nav class="sidebar-tabs" [attr.aria-label]="t('Разделы конструктора')">
-        <button [class.active]="tab() === 'shapes'" (click)="tab.set('shapes'); search.set('')">
-          <svg class="icon"><use href="#i-grid" /></svg>{{ t('Узлы мышления') }}
-        </button>
-        <button [class.active]="tab() === 'templates'" (click)="tab.set('templates')">
-          <svg class="icon"><use href="#i-spark" /></svg>{{ t('Структуры') }}
-        </button>
-        <button [class.active]="tab() === 'graphs'" (click)="tab.set('graphs'); refreshRuntime()">
-          <svg class="icon"><use href="#i-layers" /></svg>{{ t('Мои графы')
-          }}<span class="count">{{ library().length }}</span>
-        </button>
-        <button [class.active]="tab() === 'patterns'" (click)="tab.set('patterns'); refreshRuntime()">
-          <svg class="icon"><use href="#i-copy" /></svg>{{ t('Мои приёмы')
-          }}<span class="count">{{ fragments().length }}</span>
-        </button>
-        <button [class.active]="tab() === 'layers'" (click)="tab.set('layers'); search.set('')">
-          <svg class="icon"><use href="#i-flow" /></svg>{{ t('На холсте')
-          }}<span class="count">{{ nodes().length }}</span>
-        </button>
-        <button data-testid="open-channels" (click)="channelsOpen.set(true); sidebarOpen.set(false)">
-          <svg class="icon"><use href="#i-channels" /></svg>{{ t('Каналы') }}
-        </button>
-        <button data-testid="open-packs" (click)="packsOpen.set(true); sidebarOpen.set(false)">
-          <svg class="icon"><use href="#i-packs" /></svg>{{ t('Паки') }}
-        </button>
-      </nav>
-      <div class="sidebar-content">
-        @if (tab() === 'shapes' || tab() === 'layers') {
-          <label class="search-field"
-            ><svg class="icon"><use href="#i-search" /></svg
-            ><input
-              [attr.aria-label]="t('Поиск узлов')"
-              [placeholder]="t('Найти узел…')"
-              [value]="search()"
-              (input)="search.set(textValue($event))"
-            /><kbd>/</kbd></label
-          >
-        }
-        @if (tab() === 'shapes') {
-          <div class="section-label">
-            {{ t('БЛОКИ МЫШЛЕНИЯ') }}<span>{{ flowShapeTotal() }}</span>
-          </div>
-          <div class="shape-list">
-            @for (item of flowShapes(); track item.type) {
-              <button
-                class="shape-card"
-                [attr.aria-label]="t('Добавить:') + ' ' + item.name"
-                (click)="addShape(item.type)"
-              >
-                <span class="shape-preview" [attr.data-color]="item.color"
-                  ><svg><use [attr.href]="'#i-' + item.icon" /></svg></span
-                ><span class="shape-caption"
-                  ><strong>{{ item.name }}</strong
-                  ><small>{{ item.description }}</small></span
-                ><svg class="icon add-icon"><use href="#i-plus" /></svg>
-              </button>
-            } @empty {
-              <p class="panel-empty">{{ t('Узлы не найдены.') }}</p>
-            }
-          </div>
-          <div class="section-label memory-section-label">
-            {{ t('МОДУЛИ ПАМЯТИ') }}<span>{{ memoryShapeTotal() }}</span>
-          </div>
-          <div class="shape-list">
-            @for (item of memoryShapes(); track item.type) {
-              <button
-                class="shape-card memory-shape-card"
-                [attr.aria-label]="t('Добавить:') + ' ' + item.name"
-                (click)="addShape(item.type)"
-              >
-                <span class="shape-preview" [attr.data-color]="item.color"
-                  ><svg><use [attr.href]="'#i-' + item.icon" /></svg></span
-                ><span class="shape-caption"
-                  ><strong>{{ item.name }}</strong
-                  ><small>{{ item.description }}</small></span
-                ><svg class="icon add-icon"><use href="#i-plus" /></svg>
-              </button>
-            }
-          </div>
-          @if (filteredCustomMemoryTypes().length) {
-            <div class="custom-type-list">
-              @for (spec of filteredCustomMemoryTypes(); track spec.id) {
-                <div class="custom-type-row">
-                  <button
-                    type="button"
-                    class="custom-type-card"
-                    [attr.aria-label]="t('Добавить свой тип памяти:') + ' ' + spec.name"
-                    (click)="addCustomMemory(spec)"
-                  >
-                    <span class="shape-preview" [attr.data-color]="spec.color"
-                      ><svg><use href="#i-spark" /></svg></span
-                    ><span class="shape-caption"
-                      ><strong
-                        >{{ spec.name }} <span class="custom-type-badge">{{ t('СВОЙ') }}</span></strong
-                      >
-                      <small>{{ spec.description || spec.backend }}</small></span
-                    ><svg class="icon add-icon"><use href="#i-plus" /></svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="custom-type-action"
-                    [attr.aria-label]="t('Редактировать тип памяти') + ' ' + spec.name"
-                    [title]="t('Редактировать')"
-                    (click)="openCustomBuilder('memory', spec)"
-                  >
-                    ✎
-                  </button>
-                  <button
-                    type="button"
-                    class="custom-type-action danger"
-                    [attr.aria-label]="t('Удалить тип памяти') + ' ' + spec.name"
-                    [title]="t('Удалить')"
-                    (click)="deleteCustomMemory(spec.id, $event)"
-                  >
-                    ×
-                  </button>
-                </div>
-              }
-            </div>
-          }
-          <div class="memory-palette-actions">
-            <button
-              type="button"
-              class="show-skipped custom-create-btn"
-              data-testid="open-custom-memory-builder"
-              (click)="openCustomBuilder('memory')"
-            >
-              {{ t('+ Тип памяти') }}
-            </button>
-            <button type="button" class="show-skipped memory-manage-btn" (click)="openMemoryConnections()">
-              {{ t('Подключения памяти') }} ({{ memoryConnections().length }})
-            </button>
-          </div>
-          <div class="section-label memory-section-label">
-            {{ t('СЖАТИЕ КОНТЕКСТА') }}<span>{{ compactionShapeTotal() }}</span>
-          </div>
-          <div class="shape-list">
-            @for (item of compactionShapes(); track item.type) {
-              <button
-                class="shape-card compaction-shape-card"
-                [attr.aria-label]="t('Добавить:') + ' ' + item.name"
-                (click)="addShape(item.type)"
-              >
-                <span class="shape-preview" [attr.data-color]="item.color"
-                  ><svg><use [attr.href]="'#i-' + item.icon" /></svg></span
-                ><span class="shape-caption"
-                  ><strong>{{ item.name }}</strong
-                  ><small>{{ item.description }}</small></span
-                ><svg class="icon add-icon"><use href="#i-plus" /></svg>
-              </button>
-            }
-          </div>
-          @if (filteredCustomCompactionTypes().length) {
-            <div class="custom-type-list">
-              @for (spec of filteredCustomCompactionTypes(); track spec.id) {
-                <div class="custom-type-row">
-                  <button
-                    type="button"
-                    class="custom-type-card"
-                    [attr.aria-label]="t('Добавить свой тип сжатия:') + ' ' + spec.name"
-                    (click)="addCustomCompaction(spec)"
-                  >
-                    <span class="shape-preview" [attr.data-color]="spec.color"
-                      ><svg><use href="#i-layers" /></svg></span
-                    ><span class="shape-caption"
-                      ><strong
-                        >{{ spec.name }} <span class="custom-type-badge">{{ t('СВОЙ') }}</span></strong
-                      >
-                      <small>{{ spec.description || spec.strategy }}</small></span
-                    ><svg class="icon add-icon"><use href="#i-plus" /></svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="custom-type-action"
-                    [attr.aria-label]="t('Редактировать тип сжатия') + ' ' + spec.name"
-                    [title]="t('Редактировать')"
-                    (click)="openCustomBuilder('compaction', spec)"
-                  >
-                    ✎
-                  </button>
-                  <button
-                    type="button"
-                    class="custom-type-action danger"
-                    [attr.aria-label]="t('Удалить тип сжатия') + ' ' + spec.name"
-                    [title]="t('Удалить')"
-                    (click)="deleteCustomCompaction(spec.id, $event)"
-                  >
-                    ×
-                  </button>
-                </div>
-              }
-            </div>
-          }
-          <button
-            type="button"
-            class="show-skipped custom-create-btn full-width"
-            data-testid="open-custom-compaction-builder"
-            (click)="openCustomBuilder('compaction')"
-          >
-            {{ t('+ Тип сжатия') }}
-          </button>
-          <p class="library-hint">{{ t('Добавляйте узлы, память и политики сжатия к AI-узлу.') }}</p>
-        } @else if (tab() === 'templates') {
-          <div class="section-label">
-            {{ t('ГОТОВЫЕ СТРУКТУРЫ') }}<span>{{ templates().length.toString().padStart(2, '0') }}</span>
-          </div>
-          @for (tpl of templates(); track tpl.id) {
-            <button class="template-card" (click)="requestDiagram(tpl.id)">
-              @if (tpl.art) {
-                <span class="template-art" [class]="tpl.art"><i></i><b></b><i></i><b></b><i></i></span
-                ><strong>{{ tpl.title }}</strong
-                ><small>{{ tpl.subtitle }}</small
-                ><span class="template-tag">{{ tpl.tag }}</span>
-              } @else {
-                <span class="template-tag">{{ tpl.tag }}</span
-                ><strong>{{ tpl.title }}</strong
-                ><small>{{ tpl.subtitle }}</small>
-              }
-            </button>
-          }
-        } @else if (tab() === 'graphs') {
-          <div class="section-label">
-            {{ t('СОХРАНЕНО В SQLITE') }}<span>{{ library().length }}</span>
-          </div>
-          @for (saved of library(); track saved.workflow.id) {
-            <div class="saved-graph-item">
-              <button
-                class="saved-graph"
-                [class.active]="saved.workflow.id === diagram().id"
-                (click)="requestSaved(saved)"
-              >
-                <svg class="icon"><use href="#i-flow" /></svg
-                ><span
-                  ><strong>{{ saved.workflow.title }}</strong
-                  ><small
-                    >v{{ saved.revision }} · {{ saved.workflow.nodes.length }} {{ t('узлов') }}</small
-                  ></span
-                ><svg class="icon small"><use href="#i-chevron" /></svg>
-              </button>
-              <button
-                class="icon-button delete-graph"
-                [attr.aria-label]="t('Удалить граф')"
-                [title]="t('Удалить из библиотеки')"
-                (click)="deleteSavedGraph(saved.workflow.id)"
-              >
-                <svg class="icon small"><use href="#i-trash" /></svg>
-              </button>
-            </div>
-          } @empty {
-            <p class="panel-empty">
-              {{ t('Сохраните первый граф, чтобы вернуться к нему с любого браузера на этом сервере.') }}
-            </p>
-          }
-        } @else if (tab() === 'patterns') {
-          <div class="section-label">
-            {{ t('БИБЛИОТЕКА ПРИЁМОВ') }}<span>{{ fragments().length }}</span>
-          </div>
-          @for (fragment of fragments(); track fragment.id) {
-            <article class="fragment-card">
-              <button (click)="insertFragment(fragment)">
-                <strong>{{ fragment.title }}</strong
-                ><small
-                  >{{ fragment.nodes.length }} {{ t('узлов') }} · {{ fragment.inputs.length }}
-                  {{ t('входов') }} · {{ fragment.outputs.length }} {{ t('выходов') }}</small
-                ><span>{{ t('Добавить на холст →') }}</span></button
-              ><button
-                class="icon-button"
-                [attr.aria-label]="t('Удалить приём:') + ' ' + fragment.title"
-                (click)="deleteFragment(fragment.id)"
-              >
-                <svg class="icon small"><use href="#i-trash" /></svg>
-              </button>
-            </article>
-          } @empty {
-            <p class="panel-empty">
-              {{
-                t(
-                  'Выделите несколько узлов рамкой или Shift + клик и сохраните их как собственный приём мышления.'
-                )
-              }}
-            </p>
-          }
-          <div class="knowledge-section">
-            <div class="section-label">
-              {{ t('БАЗА ЗНАНИЙ') }}<span>{{ knowledgeDocs().length }}</span>
-            </div>
-            <div class="knowledge-actions">
-              <button
-                type="button"
-                class="button secondary"
-                (click)="knowledgeFormOpen.set(!knowledgeFormOpen())"
-              >
-                <svg class="icon small"><use href="#i-plus" /></svg>
-                {{ t(knowledgeFormOpen() ? 'Скрыть форму' : 'Добавить документ') }}
-              </button>
-              <label class="button secondary knowledge-upload">
-                <svg class="icon small"><use href="#i-import" /></svg>{{ t('Файл') }}
-                <input
-                  type="file"
-                  accept=".md,.txt,.json,.csv"
-                  hidden
-                  (change)="uploadKnowledgeFile($event)"
-                />
-              </label>
-            </div>
-            @if (knowledgeFormOpen()) {
-              <div class="knowledge-form">
-                <input
-                  [attr.aria-label]="t('Имя документа базы знаний')"
-                  placeholder="policy.md"
-                  maxlength="84"
-                  [value]="knowledgeName()"
-                  (input)="knowledgeName.set(textValue($event))"
-                />
-                <textarea
-                  [attr.aria-label]="t('Содержимое документа базы знаний')"
-                  rows="4"
-                  [placeholder]="t('Текст правил, справочника или контекста…')"
-                  [value]="knowledgeContent()"
-                  (input)="knowledgeContent.set(textValue($event))"
-                ></textarea>
-                <button
-                  type="button"
-                  class="button primary"
-                  [disabled]="knowledgeBusy() || !knowledgeName().trim() || !knowledgeContent().trim()"
-                  (click)="saveKnowledge()"
-                >
-                  {{ t(knowledgeBusy() ? 'Сохраняю…' : 'Сохранить документ') }}
-                </button>
-              </div>
-            }
-            @for (doc of knowledgeDocs(); track doc.name) {
-              <div class="knowledge-card">
-                <span
-                  ><strong>{{ doc.name }}</strong
-                  ><small>{{ doc.size }} {{ t('байт') }}</small></span
-                >
-                <button
-                  type="button"
-                  class="icon-button"
-                  [attr.aria-label]="t('Удалить документ:') + ' ' + doc.name"
-                  (click)="deleteKnowledge(doc.name)"
-                >
-                  <svg class="icon small"><use href="#i-trash" /></svg>
-                </button>
-              </div>
-            } @empty {
-              <p class="panel-empty">
-                {{
-                  t(
-                    'Добавьте `.md`, `.txt`, `.json` или `.csv`, чтобы AI-узлы могли читать их через инструмент `knowledge_read`.'
-                  )
-                }}
-              </p>
-            }
-          </div>
-        } @else {
-          <div class="section-label">
-            {{ t('УЗЛЫ ГРАФА') }}<span>{{ nodes().length }}</span>
-          </div>
-          <div class="layer-list">
-            @for (node of filteredNodes(); track node.id) {
-              <button [class.active]="selectedNode()?.id === node.id" (click)="selectNode(node.id, true)">
-                <span class="layer-dot" [attr.data-color]="node.color"></span
-                ><span>{{ node.label || t('Без названия') }}</span
-                ><svg class="icon small"><use href="#i-chevron" /></svg>
-              </button>
-            } @empty {
-              <p class="panel-empty">{{ t('Здесь появятся узлы вашего графа.') }}</p>
-            }
-          </div>
-        }
-      </div>
-      <div class="sidebar-footer">
-        <span class="local-dot"></span
-        ><span
-          >{{ t('Мышление как структура') }}<small>{{ t('Настройте ход, а не только ответ') }}</small></span
-        ><svg class="icon"><use href="#i-spark" /></svg>
-      </div>
-    </aside>
-
-    <main class="editor">
-      <div class="editor-topbar">
-        <div class="canvas-breadcrumb">
-          <button
-            class="icon-button mobile-library"
-            [attr.aria-label]="t('Открыть библиотеку')"
-            (click)="sidebarOpen.set(!sidebarOpen()); inspectorOpen.set(false)"
-          >
-            <svg class="icon"><use href="#i-grid" /></svg></button
-          ><svg class="icon breadcrumb-icon"><use href="#i-flow" /></svg><span>{{ t('Граф мышления') }}</span
-          ><svg class="icon small"><use href="#i-chevron" /></svg
-          ><strong>{{ revision() ? 'v' + revision() : t('Черновик') }}</strong>
-          @if (dirty()) {
-            <span class="draft-dot" [title]="t('Есть изменения в черновике')"></span>
-          }
-        </div>
-        <div class="editor-topbar-right">
-          <button
-            class="validation-button"
-            [class.has-issues]="showValidation() && issues().length"
-            (click)="showValidation.set(!showValidation())"
-          >
-            <svg class="icon small"><use href="#i-check" /></svg
-            >{{
-              showValidation()
-                ? issues().length
-                  ? issues().length + ' ' + t('замечаний')
-                  : t('Граф готов')
-                : t('Проверить граф')
-            }}</button
-          ><button
-            class="icon-button mobile-inspector"
-            [attr.aria-label]="t('Открыть свойства')"
-            (click)="inspectorOpen.set(!inspectorOpen()); sidebarOpen.set(false)"
-          >
-            <svg class="icon"><use href="#i-settings" /></svg>
-          </button>
-        </div>
-      </div>
-      <div class="canvas-container">
-        <div
-          #canvas
-          class="canvas"
-          role="region"
-          tabindex="0"
-          [attr.aria-label]="t('Холст')"
-          [class.create-mode]="tool() === 'create'"
-          [class.link-mode]="tool() === 'link'"
-          [class.hand-mode]="tool() === 'hand'"
-          [style.background-size]="24 * view().zoom + 'px ' + 24 * view().zoom + 'px'"
-          [style.background-position]="view().x + 'px ' + view().y + 'px'"
-          [style.--grid-dot]="view().zoom * 0.8 + 'px'"
-          (click)="onCanvasClick($event)"
-          (dblclick)="onCanvasDoubleClick($event)"
-          (contextmenu)="openCanvasContext($event)"
-          (pointerdown)="onCanvasPointerDown($event)"
-          (pointermove)="onPointerMove($event)"
-          (pointerup)="onPointerUp($event)"
-          (pointercancel)="onPointerCancel()"
-          (wheel)="onWheel($event)"
-        >
-          <div
-            class="scene"
-            [style.transform]="sceneTransform()"
-            [style.width.px]="worldW"
-            [style.height.px]="worldH"
-          >
-            <svg
-              class="links"
-              [attr.viewBox]="'0 0 ' + worldW + ' ' + worldH"
-              [attr.width]="worldW"
-              [attr.height]="worldH"
-              [attr.aria-label]="t('Связи графа')"
-            >
-              <defs>
-                <marker
-                  id="arrow"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="7"
-                  markerHeight="7"
-                  orient="auto"
-                >
-                  <path d="M 0 1 L 9 5 L 0 9" />
-                </marker>
-                <marker
-                  id="arrow-selected"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="7"
-                  markerHeight="7"
-                  orient="auto"
-                >
-                  <path d="M 0 1 L 9 5 L 0 9" />
-                </marker>
-              </defs>
-              @for (link of linkPaths(); track link.id) {
-                <g
-                  class="link-group"
-                  [class.selected]="selectedLink()?.id === link.id"
-                  [class.loop-link]="link.loop"
-                  [class.memory-link]="link.targetPort === 'memory'"
-                  [class.compaction-link]="link.targetPort === 'compaction'"
-                  role="button"
-                  tabindex="0"
-                  [attr.aria-label]="t('Связь:') + ' ' + (link.label || t('основной выход'))"
-                  (click)="selectLink($event, link.id)"
-                  (keydown.enter)="selectLink($event, link.id)"
-                  (contextmenu)="openCanvasContext($event, 'link', link.id)"
-                >
-                  <path class="link-hit" [attr.d]="link.d" />
-                  <path
-                    class="link"
-                    [attr.d]="link.d"
-                    [attr.stroke-dasharray]="link.dashed ? '7 5' : null"
-                    [attr.marker-end]="
-                      selectedLink()?.id === link.id ? 'url(#arrow-selected)' : 'url(#arrow)'
-                    "
-                  />
-                  @if (link.label) {
-                    <rect
-                      class="link-label-bg"
-                      [attr.x]="link.x - 50"
-                      [attr.y]="link.y - 12"
-                      width="100"
-                      height="24"
-                      rx="7"
-                    />
-                    <text class="link-label" [attr.x]="link.x" [attr.y]="link.y + 4" text-anchor="middle">
-                      {{ link.label.length > 16 ? link.label.slice(0, 15) + '…' : link.label }}
-                    </text>
-                  }
-                </g>
-              }
-              @if (connectionPreview(); as preview) {
-                <path
-                  class="connection-preview"
-                  [attr.d]="
-                    'M ' +
-                    preview.x1 +
-                    ' ' +
-                    preview.y1 +
-                    ' C ' +
-                    (preview.x1 + 80) +
-                    ' ' +
-                    preview.y1 +
-                    ', ' +
-                    (preview.x2 - 80) +
-                    ' ' +
-                    preview.y2 +
-                    ', ' +
-                    preview.x2 +
-                    ' ' +
-                    preview.y2
-                  "
-                />
-              }
-            </svg>
-            @for (node of nodes(); track node.id) {
-              <article
-                class="element thinking-node"
-                [class.memory-node]="isMemoryNode(node.type)"
-                [class.compaction-node]="isCompactionNode(node.type)"
-                [attr.data-type]="node.type"
-                [attr.data-node-id]="node.id"
-                [attr.data-color]="node.color"
-                [class.selected]="selectedNodeIds().includes(node.id)"
-                [class.source]="linkFrom() === node.id"
-                [class.node-invalid]="nodeHasIssue(node.id)"
-                [attr.data-status]="nodeStep(node.id)?.status"
-                [style.left.px]="node.x"
-                [style.top.px]="node.y"
-                role="button"
-                tabindex="0"
-                [attr.aria-label]="t('Узел:') + ' ' + node.label"
-                [attr.aria-pressed]="selectedNodeIds().includes(node.id)"
-                (click)="$event.stopPropagation()"
-                (pointerdown)="onPointerDown($event, node.id)"
-                (dblclick)="startEditing($event, node.id)"
-                (contextmenu)="openCanvasContext($event, 'node', node.id)"
-                (keydown.enter)="activateNode(node.id); $event.stopPropagation()"
-                (keydown.space)="activateNode(node.id); $event.preventDefault(); $event.stopPropagation()"
-              >
-                <div class="thinking-node-heading">
-                  <span class="node-icon"
-                    ><svg class="icon"><use [attr.href]="'#i-' + definition(node.type).icon" /></svg></span
-                  ><span class="thinking-node-type">{{ definition(node.type).name }}</span>
-                  @if (
-                    node.type === 'agent' && node.config.sessionMode && node.config.sessionMode !== 'isolated'
-                  ) {
-                    <span class="node-session-badge">{{
-                      t(node.config.sessionMode === 'shared' ? 'общая' : 'форк')
-                    }}</span>
-                  }
-                  @if (nodeStep(node.id); as step) {
-                    <span class="node-status" [title]="statusLabel(step.status)">{{
-                      step.status === 'completed' ? '✓' : step.status === 'failed' ? '!' : '●'
-                    }}</span>
-                  }
-                </div>
-                @if (editing() === node.id) {
-                  <input
-                    class="node-name-input"
-                    [attr.aria-label]="t('Редактировать название узла')"
-                    maxlength="120"
-                    [value]="node.label"
-                    (change)="updateNode({ label: textValue($event) }, node.id)"
-                    (blur)="editing.set(null)"
-                    (keydown.enter)="$any($event.target).blur()"
-                    (keydown.escape)="editing.set(null); $event.stopPropagation()"
-                  />
-                } @else {
-                  <span class="thinking-node-label">{{ node.label || t('Без названия') }}</span>
-                }
-                <span class="thinking-node-summary">{{ nodeSummary(node) }}</span>
-                @if (definition(node.type).inputs.length > 0) {
-                  <button
-                    class="input-port"
-                    [title]="definition(node.type).inputs[0]?.name || t('Вход')"
-                    [attr.aria-label]="t('Вход узла') + ' ' + node.label"
-                    (pointerdown)="$event.stopPropagation()"
-                    (click)="pickTarget(node.id, $event)"
-                  ></button>
-                }
-                @if (node.type === 'agent') {
-                  <button
-                    class="input-port compaction-port"
-                    [title]="t('Вход сжатия контекста (Сжатие)')"
-                    [attr.aria-label]="t('Вход сжатия узла') + ' ' + node.label"
-                    (pointerdown)="$event.stopPropagation()"
-                    (click)="pickTarget(node.id, $event)"
-                  ></button>
-                }
-                @if (isBranchNode(node.type)) {
-                  <button
-                    class="output-port branch-true"
-                    [attr.aria-label]="t('Ветка Да:') + ' ' + node.label"
-                    (pointerdown)="startConnection($event, node.id, 'true')"
-                    (click)="onPortClick(node.id, $event, 'true')"
-                  >
-                    <span>{{ t('да') }}</span></button
-                  ><button
-                    class="output-port branch-false"
-                    [attr.aria-label]="t('Ветка Нет:') + ' ' + node.label"
-                    (pointerdown)="startConnection($event, node.id, 'false')"
-                    (click)="onPortClick(node.id, $event, 'false')"
-                  >
-                    <span>{{ t('нет') }}</span>
-                  </button>
-                  <button
-                    class="node-next next-true"
-                    [attr.aria-label]="t('Добавить шаг в ветку Да:') + ' ' + node.label"
-                    [title]="t('Добавить шаг в ветку «Да»')"
-                    (pointerdown)="$event.stopPropagation()"
-                    (click)="addNext(node.id, $event, 'true')"
-                  >
-                    <svg class="icon small"><use href="#i-plus" /></svg>
-                  </button>
-                  <button
-                    class="node-next next-false"
-                    [attr.aria-label]="t('Добавить шаг в ветку Нет:') + ' ' + node.label"
-                    [title]="t('Добавить шаг в ветку «Нет»')"
-                    (pointerdown)="$event.stopPropagation()"
-                    (click)="addNext(node.id, $event, 'false')"
-                  >
-                    <svg class="icon small"><use href="#i-plus" /></svg>
-                  </button>
-                } @else if (node.type !== 'output') {
-                  <button
-                    class="output-port"
-                    [attr.aria-label]="t('Выход узла') + ' ' + node.label"
-                    (pointerdown)="startConnection($event, node.id)"
-                    (click)="onPortClick(node.id, $event)"
-                  ></button>
-                  <button
-                    class="node-next"
-                    [attr.aria-label]="t('Добавить следующий шаг:') + ' ' + node.label"
-                    [title]="t('Добавить следующий шаг')"
-                    (pointerdown)="$event.stopPropagation()"
-                    (click)="addNext(node.id, $event)"
-                  >
-                    <svg class="icon small"><use href="#i-plus" /></svg>
-                  </button>
-                }
-              </article>
-            }
-            @if (selectionRect(); as box) {
-              <div
-                class="selection-box"
-                [style.left.px]="box.x"
-                [style.top.px]="box.y"
-                [style.width.px]="box.w"
-                [style.height.px]="box.h"
-              ></div>
-            }
-          </div>
-          @if (nodes().length === 0 && tool() !== 'create') {
-            <div class="empty-state thinking-empty">
-              <div class="empty-illustration" aria-hidden="true">
-                <div class="illustration-node first">
-                  <svg class="icon"><use href="#i-note" /></svg>
-                </div>
-                <span class="illustration-line"></span>
-                <div class="illustration-node second">
-                  <svg class="icon"><use href="#i-spark" /></svg>
-                </div>
-                <span class="illustration-line"></span>
-                <div class="illustration-node third">
-                  <svg class="icon"><use href="#i-check" /></svg>
-                </div>
-              </div>
-              <span class="eyebrow empty-eyebrow">{{ t('НЕ ТОЛЬКО ЧТО ДУМАТЬ. КАК ДУМАТЬ.') }}</span>
-              <h1>{{ t('Соберите ход мысли.') }}</h1>
-              <p>
-                {{ t('Задайте контекст. Разделите роли. Соедините идеи.') }}<br class="desktop-break" />
-                {{ t('Запустите граф и проследите каждый шаг.') }}
-              </p>
-              <div class="empty-actions">
-                <button class="button primary" (click)="openFirstNode($event)">
-                  <svg class="icon"><use href="#i-plus" /></svg>{{ t('Добавить первый узел') }}
-                </button>
-                <button class="button primary" (click)="requestDiagram('research')">
-                  <svg class="icon"><use href="#i-spark" /></svg>{{ t('Исследование → синтез') }}</button
-                ><button class="button secondary" (click)="openDescribe()">
-                  <svg class="icon small"><use href="#i-spark" /></svg>{{ t('Собрать по описанию') }}</button
-                ><button class="button secondary" (click)="requestDiagram('starter')">
-                  {{ t('Попробовать без модели') }}<svg class="icon small"><use href="#i-arrow" /></svg>
-                </button>
-              </div>
-              <div class="empty-shortcuts">
-                <span>{{ t('Двойной клик — новый узел') }}</span
-                ><span>{{ t('ПКМ — действия') }}</span
-                ><span><kbd>F</kbd> {{ t('весь граф') }}</span>
-              </div>
-            </div>
-          }
-        </div>
-        @if (selectionToolbar(); as toolbar) {
-          @if (!editing() && !canvasMenu()) {
-            <div
-              class="selection-toolbar"
-              role="toolbar"
-              [attr.aria-label]="t('Действия с выделением')"
-              [style.left.px]="toolbar.x"
-              [style.top.px]="toolbar.y"
-            >
-              <button
-                [title]="t('Настроить')"
-                [attr.aria-label]="t('Настроить выделение')"
-                (click)="configureSelection()"
-              >
-                <svg class="icon small"><use href="#i-settings" /></svg>
-              </button>
-              @if (selectedNode(); as node) {
-                <button
-                  [title]="t('Дублировать (Ctrl D)')"
-                  [attr.aria-label]="t('Дублировать выделенный узел')"
-                  (click)="duplicate()"
-                >
-                  <svg class="icon small"><use href="#i-copy" /></svg>
-                </button>
-                <button
-                  [title]="t('Все действия')"
-                  [attr.aria-label]="t('Действия с узлом')"
-                  (click)="openCanvasContext($event, 'node', node.id)"
-                >
-                  <span aria-hidden="true">•••</span>
-                </button>
-                <button
-                  [title]="t('Результат шага')"
-                  [attr.aria-label]="t('Результат выбранного узла')"
-                  (click)="showNodeResult(node.id)"
-                >
-                  <svg class="icon small"><use href="#i-note" /></svg>
-                </button>
-              } @else {
-                <button
-                  [title]="t('Вставить шаг')"
-                  [attr.aria-label]="t('Вставить шаг в связь')"
-                  (click)="insertStep($event)"
-                >
-                  <svg class="icon small"><use href="#i-plus" /></svg>
-                </button>
-              }
-              <button
-                [title]="t('Удалить (Del)')"
-                [attr.aria-label]="t('Удалить выделение')"
-                class="danger"
-                (click)="removeSelected()"
-              >
-                <svg class="icon small"><use href="#i-trash" /></svg>
-              </button>
-            </div>
-          }
-        }
-        <div class="tools" role="toolbar" [attr.aria-label]="t('Инструменты графа')">
-          <button
-            class="tool-button"
-            [class.active]="tool() === 'select'"
-            [attr.aria-label]="t('Выделение')"
-            [title]="t('Выделение (V)')"
-            (click)="setTool('select')"
-          >
-            <svg class="icon"><use href="#i-cursor" /></svg></button
-          ><button
-            class="tool-button"
-            [class.active]="tool() === 'hand'"
-            [attr.aria-label]="t('Перемещение холста')"
-            [title]="t('Перемещение (H)')"
-            (click)="setTool('hand')"
-          >
-            <svg class="icon"><use href="#i-hand" /></svg></button
-          ><span class="tool-divider"></span
-          ><button
-            class="tool-button create-tool"
-            [class.active]="tool() === 'create'"
-            [attr.aria-label]="t('Создать узел')"
-            [title]="t('Создать узел (C)')"
-            (click)="setTool('create')"
-          >
-            <svg class="icon"><use href="#i-plus" /></svg><span>{{ t('Узел') }}</span></button
-          ><button
-            class="tool-button"
-            [class.active]="tool() === 'link'"
-            [attr.aria-label]="t('Связать')"
-            [title]="t('Связать (L)')"
-            (click)="setTool('link')"
-          >
-            <svg class="icon"><use href="#i-link" /></svg></button
-          ><span class="tool-divider"></span
-          ><button
-            class="tool-button"
-            [attr.aria-label]="t('Отменить')"
-            [disabled]="!canUndo()"
-            (click)="undo()"
-          >
-            <svg class="icon"><use href="#i-undo" /></svg></button
-          ><button
-            class="tool-button"
-            [attr.aria-label]="t('Повторить')"
-            [disabled]="!canRedo()"
-            (click)="redo()"
-          >
-            <svg class="icon"><use href="#i-redo" /></svg></button
-          ><span class="tool-divider"></span
-          ><button
-            class="tool-button"
-            [attr.aria-label]="t('Выровнять граф')"
-            [title]="t('Выровнять граф')"
-            [disabled]="nodes().length < 2"
-            (click)="autoLayout()"
-          >
-            <svg class="icon"><use href="#i-flow" /></svg>
-          </button>
-        </div>
-        @if (showValidation() && issues().length) {
-          <div class="validation-popover" [attr.aria-label]="t('Замечания к графу')">
-            <strong>{{ t('Перед запуском') }}</strong>
-            @for (issue of issues(); track $index) {
-              <button (click)="issue.nodeId ? selectNode(issue.nodeId, true) : null">
-                {{ issue.message }}
-              </button>
-            }
-          </div>
-        }
-        <div class="canvas-bottom">
-          <span class="tools-hint">{{ hint() }}</span>
-          <div class="zoom-controls">
-            <button
-              class="icon-button"
-              [attr.aria-label]="t('Уменьшить масштаб')"
-              [disabled]="zoomPercent() <= 25"
-              (click)="zoomBy(-0.1)"
-            >
-              <svg class="icon"><use href="#i-minus" /></svg></button
-            ><button class="zoom-value" [attr.aria-label]="t('Сбросить масштаб')" (click)="resetZoom()">
-              {{ zoomPercent() }}%</button
-            ><button
-              class="icon-button"
-              [attr.aria-label]="t('Увеличить масштаб')"
-              [disabled]="zoomPercent() >= 200"
-              (click)="zoomBy(0.1)"
-            >
-              <svg class="icon"><use href="#i-plus" /></svg></button
-            ><span class="tool-divider"></span
-            ><button class="icon-button" [attr.aria-label]="t('Показать весь граф')" (click)="fit()">
-              <svg class="icon"><use href="#i-fit" /></svg>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      @if (runnerOpen()) {
-        @defer (when runnerOpen(); prefetch on idle) {
+    <aside
+      appNodeLibrary
+      class="sidebar"
+      [class.open]="ui.sidebarOpen()"
+      [attr.aria-label]="t('Библиотека узлов')"
+    ></aside>
+    <main appGraphCanvas class="editor">
+      @if (runStore.runnerOpen()) {
+        @defer (when runStore.runnerOpen(); prefetch on idle) {
           <app-runner-panel
-            [agentReadiness]="agentReadiness()"
-            [revisions]="revisions()"
-            (resolveReadiness)="resolveReadinessIssue($event)"
-            (loadRevisions)="loadRevisions()"
+            [agentReadiness]="connections.agentReadiness()"
+            [revisions]="graphs.revisions()"
+            (resolveReadiness)="connections.resolveReadinessIssue($event)"
+            (loadRevisions)="graphs.loadRevisions()"
             (validationFailed)="onLaunchValidationFailed()"
-            (notify)="notify($event)"
+            (notify)="ui.notify($event)"
           />
         }
       }
-      <footer class="editor-status">
-        <span
-          ><span class="status-dot"></span>{{ nodes().length }} {{ t('узлов') }} · {{ links().length }}
-          {{ t('связей') }}</span
-        ><span
-          ><button [class.enabled]="snap()" [attr.aria-pressed]="snap()" (click)="snap.set(!snap())">
-            {{ t('Привязка') }} {{ t(snap() ? 'вкл.' : 'выкл.') }}</button
-          ><span class="status-separator">·</span
-          ><button (click)="openRunner()">{{ t('Журнал выполнения') }}</button></span
-        >
-      </footer>
     </main>
-
-    <aside class="inspector" [class.open]="inspectorOpen()" [attr.aria-label]="t('Свойства узла')">
-      <div class="inspector-heading">
-        <svg class="icon"><use href="#i-settings" /></svg
-        ><span>{{ t(selection() ? 'Настройки' : 'Граф мышления') }}</span
-        ><button
-          class="icon-button panel-close"
-          [attr.aria-label]="t('Закрыть свойства')"
-          (click)="inspectorOpen.set(false)"
-        >
-          <svg class="icon"><use href="#i-close" /></svg>
-        </button>
-      </div>
-      <div class="inspector-content">
-        @if (selectedNodes().length) {
-          <details class="save-fragment" [open]="fragmentFormOpen() || selectedNodes().length > 1">
-            <summary>{{ t('Сохранить как приём мышления') }}</summary>
-            <label class="field"
-              >{{ t('Название приёма')
-              }}<input
-                [attr.aria-label]="t('Название приёма')"
-                maxlength="120"
-                [placeholder]="t('Например: проверка гипотез')"
-                [value]="fragmentName()"
-                (input)="fragmentName.set(textValue($event))" /></label
-            ><button
-              class="button secondary"
-              [disabled]="fragmentBusy() || !health()"
-              (click)="saveFragment()"
-            >
-              {{ t(fragmentBusy() ? 'Сохраняю…' : 'Сохранить приём') }}
-            </button>
-          </details>
-        }
-        @if (selectedNodes().length > 1) {
-          <div class="selection-heading">
-            <strong>{{ t('Выбрано узлов:') }} {{ selectedNodes().length }}</strong>
-          </div>
-          <p class="config-hint">
-            {{
-              t(
-                'Перемещайте, копируйте или удаляйте фрагмент целиком. Внутренние связи сохраняются. Shift + клик меняет выделение.'
-              )
-            }}
-          </p>
-          <button class="action-row" (click)="duplicate()">
-            {{ t('Дублировать фрагмент') }}<kbd>Ctrl D</kbd></button
-          ><button class="action-row danger" (click)="removeSelected()">
-            {{ t('Удалить выделение') }}<kbd>Del</kbd>
-          </button>
-        } @else if (selectedNode(); as node) {
-          <div class="selection-heading">
-            <span class="selection-icon" [attr.data-color]="node.color"
-              ><svg class="icon"><use [attr.href]="'#i-' + definition(node.type).icon" /></svg
-            ></span>
-            <div>
-              <strong>{{ definition(node.type).name }}</strong
-              ><small>{{ definition(node.type).description }}</small>
-            </div>
-          </div>
-          <label class="field"
-            >{{ t('Название')
-            }}<input
-              [attr.aria-label]="t('Название узла')"
-              maxlength="120"
-              [value]="node.label"
-              (change)="updateNode({ label: textValue($event) })"
-          /></label>
-          <label class="field"
-            >{{ t('Тип узла')
-            }}<select [attr.aria-label]="t('Тип узла')" (change)="changeKind($event)">
-              @for (item of shapes(); track item.type) {
-                <option [value]="item.type" [selected]="node.type === item.type">{{ item.name }}</option>
-              }
-            </select></label
-          >
-          <div class="node-config inspector-section">
-            <h2>{{ t('Параметры исполнения') }}</h2>
-            @for (field of definition(node.type).fields; track field.key) {
-              <label class="field"
-                >{{ field.name }}
-                @if (field.key === 'provider') {
-                  <select
-                    [attr.aria-label]="field.label"
-                    [value]="node.config.provider"
-                    (change)="setProvider($event)"
-                  >
-                    @for (option of providerOptions(); track option.value) {
-                      <option [value]="option.value" [selected]="node.config.provider === option.value">
-                        {{ option.label }}
-                      </option>
-                    }
-                  </select>
-                } @else if (field.editor === 'select') {
-                  <select
-                    [attr.aria-label]="field.label"
-                    [value]="node.config[field.key]"
-                    (change)="setConfig(field.key, $event)"
-                  >
-                    @for (option of field.options ?? []; track option.value) {
-                      <option [value]="option.value" [selected]="node.config[field.key] === option.value">
-                        {{ option.label }}
-                      </option>
-                    }
-                  </select>
-                } @else if (field.editor === 'number') {
-                  <input
-                    type="number"
-                    [attr.aria-label]="field.label"
-                    [min]="field.min ?? 0"
-                    [max]="field.max ?? 86400"
-                    [value]="node.config[field.key]"
-                    (change)="setConfig(field.key, $event)"
-                  />
-                } @else if (field.editor === 'textarea') {
-                  <textarea
-                    [attr.aria-label]="field.label"
-                    rows="5"
-                    [attr.maxlength]="field.max ?? 20000"
-                    [value]="node.config[field.key]"
-                    (input)="editConfig(field.key, $event)"
-                    (blur)="finishConfigEdit()"
-                  ></textarea>
-                } @else {
-                  <input
-                    [attr.aria-label]="field.label"
-                    [attr.maxlength]="field.max ?? 20000"
-                    [value]="node.config[field.key]"
-                    (input)="editConfig(field.key, $event)"
-                    (blur)="finishConfigEdit()"
-                  />
-                }
-              </label>
-              @if (field.key === 'model' && selectedProviderModels().length) {
-                <label class="field catalog-model-field"
-                  >{{ t('Модель из каталога') }} ({{ selectedProviderModels().length }})
-                  <select
-                    [attr.aria-label]="t('Выбрать модель из каталога')"
-                    [value]="hasSelectedCatalogModel() ? node.config.model : ''"
-                    (change)="selectCatalogModel($event)"
-                  >
-                    @if (!hasSelectedCatalogModel()) {
-                      <option value="" selected>
-                        — {{ t('Выберите модель') }} ({{ selectedProviderModels().length }}) —
-                      </option>
-                    }
-                    @for (item of selectedProviderModels(); track item.id) {
-                      <option [value]="item.id" [selected]="node.config.model === item.id">
-                        {{ item.name || item.id
-                        }}{{ item.contextWindow ? ' · ' + formatContextWindow(item.contextWindow) : ''
-                        }}{{ item.available ? ' ✓' : '' }}
-                      </option>
-                    }
-                  </select>
-                </label>
-              }
-            }
-            <p class="config-hint">{{ definition(node.type).hint }}</p>
-            <div class="node-port-summary">
-              <span>{{ t('Входы') }}</span>
-              @for (port of definition(node.type).inputs; track port.id) {
-                <strong>{{ port.name }} · {{ t(port.multiple ? 'несколько ветвей' : 'одна ветвь') }}</strong>
-              } @empty {
-                <strong>{{
-                  t(
-                    isMemoryNode(node.type)
-                      ? 'Модуль памяти (без входящих шагов)'
-                      : isCompactionNode(node.type)
-                        ? 'Модуль сжатия (без входящих шагов)'
-                        : 'Начало графа'
-                  )
-                }}</strong>
-              }
-              <span>{{ t('Выходы') }}</span>
-              @for (port of definition(node.type).outputs; track port.id) {
-                <strong
-                  >{{ port.name }} ·
-                  {{
-                    t(
-                      port.dataType === 'bundle'
-                        ? 'набор результатов'
-                        : port.dataType === 'memory'
-                          ? 'память к AI-узлу'
-                          : port.dataType === 'compaction'
-                            ? 'политика сжатия к AI-узлу'
-                            : 'текст'
-                    )
-                  }}</strong
-                >
-              } @empty {
-                <strong>{{ t('Завершение ветки') }}</strong>
-              }
-            </div>
-            @if (isMemoryNode(node.type)) {
-              @let memBackend = node.config.memoryBackend;
-              @let memConnId = resolveMemoryConnectionId(node);
-              <div class="node-auth-card memory-conn-card">
-                @if (!requiresMemoryConnection(memBackend)) {
-                  <span>{{ t('Локальный режим (.md / SQLite) · внешнее подключение не требуется') }}</span>
-                } @else {
-                  @let ready = isMemoryConnectionReady(memConnId, memBackend);
-                  <span>{{
-                    ready
-                      ? t('Подключение') + ' ' + memConnId + ' ' + t('активно') + ' ✓'
-                      : t('Требуется подключение:') + ' ' + memConnId
-                  }}</span>
-                  <button type="button" (click)="openMemoryConnections(memConnId, memBackend)">
-                    {{ t(ready ? 'Настроить' : 'Подключить')
-                    }}<svg class="icon small"><use href="#i-arrow" /></svg>
-                  </button>
-                }
-              </div>
-            }
-            @if (node.type === 'agent') {
-              @if (selectedAgentMemoryLinks().length) {
-                <div class="agent-memory-summary">
-                  <div class="agent-memory-head">
-                    <span class="field-caption">{{ t('Память узла') }}</span>
-                    <span
-                      class="push-budget-pill"
-                      [class.warn]="
-                        selectedAgentPushBudget() > warnMemoryPushTokens &&
-                        selectedAgentPushBudget() <= maxMemoryPushTokens
-                      "
-                      [class.err]="selectedAgentPushBudget() > maxMemoryPushTokens"
-                    >
-                      Push: {{ selectedAgentPushBudget() }} / {{ maxMemoryPushTokens }} {{ t('ток.') }}
-                    </span>
-                  </div>
-                  @for (binding of selectedAgentMemoryLinks(); track binding.link.id) {
-                    <button
-                      type="button"
-                      class="agent-memory-row"
-                      (click)="selectLink($event, binding.link.id)"
-                    >
-                      <strong>{{ binding.source.label }}</strong>
-                      <small>{{ binding.link.label || t('без слотов') }}</small>
-                    </button>
-                  }
-                </div>
-              }
-              <div class="agent-compaction-summary" [attr.aria-label]="t('Сжатие контекста узла')">
-                <div class="agent-memory-head">
-                  <span class="field-caption">{{ t('Сжатие контекста узла') }}</span>
-                  @if (selectedAgentCompactionLink(); as comp) {
-                    <span class="compaction-pill">
-                      {{ comp.source.config.compactionStrategy }} ·
-                      {{ comp.source.config.compactionReserveTokens }}
-                    </span>
-                  } @else {
-                    <span class="compaction-pill off">{{ t('по умолчанию') }}</span>
-                  }
-                </div>
-                @if (selectedAgentCompactionLink(); as comp) {
-                  <button
-                    type="button"
-                    class="agent-memory-row compaction-row"
-                    (click)="selectNode(comp.source.id)"
-                  >
-                    <strong>{{ comp.source.label }}</strong>
-                    <small>{{
-                      t(comp.source.config.compactionFlushToMemory === 'off' ? 'без flush' : 'flush в память')
-                    }}</small>
-                  </button>
-                } @else {
-                  <div class="agent-compaction-quick">
-                    <button type="button" (click)="attachBuiltInCompactionToSelected('compaction_sliding')">
-                      {{ t('+ Окно') }}
-                    </button>
-                    <button
-                      type="button"
-                      (click)="attachBuiltInCompactionToSelected('compaction_structured')"
-                    >
-                      {{ t('+ Секции') }}
-                    </button>
-                    <button type="button" (click)="attachBuiltInCompactionToSelected('compaction_llm')">
-                      + LLM
-                    </button>
-                    <button type="button" (click)="openCustomBuilder('compaction')">
-                      {{ t('+ Свой тип') }}
-                    </button>
-                  </div>
-                }
-              </div>
-              @if (nodeSelectableTools().length) {
-                <div class="node-tools">
-                  <span class="field-caption">{{ t('Инструменты узла') }}</span>
-                  @for (tool of nodeSelectableTools(); track tool.name) {
-                    <label class="tool-option">
-                      <input
-                        type="checkbox"
-                        [checked]="node.config.tools.includes(tool.name)"
-                        (change)="toggleNodeTool(tool.name)"
-                      />
-                      <span>
-                        <strong
-                          >{{ tool.name }}
-                          @if (tool.source === 'mcp') {
-                            <span class="tool-badge">MCP</span>
-                          } @else if (tool.source === 'workflow') {
-                            <span class="tool-badge">AGENT</span>
-                          } @else if (tool.source === 'extension') {
-                            <span class="tool-badge">EXT</span>
-                          } @else if (tool.source === 'coding') {
-                            <span class="tool-badge">CODE</span>
-                          }
-                        </strong>
-                        <small>{{ tool.description }}</small>
-                      </span>
-                    </label>
-                  }
-                  @if (
-                    node.config.tools.includes('knowledge_read') ||
-                    node.config.tools.includes('knowledge_list')
-                  ) {
-                    <p class="config-hint">
-                      {{ t('Документов в базе знаний:') }} {{ knowledgeDocs().length }}.
-                      {{ t('Управляйте ими во вкладке «Мои приёмы».') }}
-                    </p>
-                  }
-                </div>
-              }
-              @if (node.config.provider === 'openai') {
-                <div class="node-auth-card">
-                  <span>{{
-                    t(
-                      openaiMethod() === 'chatgpt'
-                        ? 'Через подписку ChatGPT'
-                        : openaiMethod() === 'api_key'
-                          ? 'Через API-ключ · отдельная оплата'
-                          : 'OpenAI не подключён'
-                    )
-                  }}</span
-                  ><button (click)="openAuth()">
-                    {{ t(openaiMethod() === 'chatgpt' ? 'Управление подключением' : 'Войти через ChatGPT')
-                    }}<svg class="icon small"><use href="#i-arrow" /></svg>
-                  </button>
-                </div>
-              } @else if (selectedProviderInfo(); as info) {
-                <div class="node-auth-card">
-                  <span>{{
-                    info.configured
-                      ? info.name +
-                        ' · ' +
-                        t(info.method === 'oauth' ? 'подписка OAuth' : 'API-ключ') +
-                        ' (' +
-                        availableModelCount() +
-                        ' ' +
-                        t('мод.)')
-                      : info.name + ' ' + t('не подключён')
-                  }}</span
-                  ><button (click)="openProvidersAuth(info.id)">
-                    {{ t(info.configured ? 'Управление подключением' : 'Подключить провайдера')
-                    }}<svg class="icon small"><use href="#i-arrow" /></svg>
-                  </button>
-                </div>
-              } @else {
-                <div class="node-auth-card">
-                  <span>{{ t('Провайдер') }} {{ node.config.provider }}</span
-                  ><button (click)="openProvidersAuth(node.config.provider)">
-                    {{ t('Открыть настройки') }}<svg class="icon small"><use href="#i-arrow" /></svg>
-                  </button>
-                </div>
-              }
-            }
-            @if (definition(node.type).fields.length) {
-              <div class="variable-reference">
-                <span>{{ t('Переменные шаблонов') }}</span
-                ><code>{{ '{{input}}' }}</code><small>{{ t('исходная задача') }}</small
-                ><code>{{ '{{previous}}' }}</code><small>{{ t('вход / собранные результаты') }}</small
-                ><code>{{ '{{context}}' }}</code><small>{{ t('накопленный контекст') }}</small>
-              </div>
-            }
-          </div>
-          <details class="appearance-details">
-            <summary>{{ t('Оформление и описание') }}</summary>
-            <label class="field"
-              >{{ t('Описание')
-              }}<textarea
-                [attr.aria-label]="t('Описание узла')"
-                rows="2"
-                maxlength="1000"
-                [value]="node.description"
-                (change)="updateNode({ description: textValue($event) })"
-              ></textarea>
-            </label>
-            <div class="color-swatches">
-              @for (color of colors(); track color.id) {
-                <button
-                  [style.--swatch]="color.hex"
-                  [class.active]="node.color === color.id"
-                  [attr.aria-label]="color.name"
-                  (click)="setColor(color.id)"
-                >
-                  @if (node.color === color.id) {
-                    <svg class="icon small"><use href="#i-check" /></svg>
-                  }
-                </button>
-              }
-            </div>
-          </details>
-          <div class="inspector-section selection-actions">
-            <button class="action-row" (click)="duplicate()">
-              <svg class="icon"><use href="#i-copy" /></svg>{{ t('Дублировать') }}<kbd>Ctrl D</kbd></button
-            ><button class="action-row danger" (click)="removeSelected()">
-              <svg class="icon"><use href="#i-trash" /></svg>{{ t('Удалить узел') }}<kbd>Del</kbd>
-            </button>
-          </div>
-        } @else if (selectedLink(); as link) {
-          <div class="selection-heading">
-            <span class="selection-icon"
-              ><svg class="icon"><use href="#i-link" /></svg
-            ></span>
-            <div>
-              <strong>{{
-                t(
-                  link.targetPort === 'memory'
-                    ? 'Привязка памяти к циклу'
-                    : link.targetPort === 'compaction'
-                      ? 'Привязка сжатия контекста'
-                      : 'Связь шагов'
-                )
-              }}</strong
-              ><small>{{
-                t(
-                  link.targetPort === 'memory'
-                    ? 'Точки врезки модуля памяти в AI-узел'
-                    : link.targetPort === 'compaction'
-                      ? 'Политика автоматического сжатия контекста AI-узла'
-                      : 'Передача результата следующему узлу'
-                )
-              }}</small>
-            </div>
-          </div>
-          <label class="field"
-            >{{ t('Подпись')
-            }}<input
-              [attr.aria-label]="t('Подпись связи')"
-              maxlength="120"
-              [value]="link.label"
-              (change)="updateLink({ label: textValue($event) })"
-          /></label>
-          <p class="config-hint">{{ linkPortNames(link) }}</p>
-          @if (link.targetPort === 'compaction' && selectedCompactionLinkSource(); as compSource) {
-            <div class="inspector-section compaction-link-panel">
-              <h2>{{ t('Параметры сжатия') }}</h2>
-              <p class="config-hint">
-                {{ t('Стратегия:') }} <strong>{{ compSource.config.compactionStrategy }}</strong
-                ><br />Reserve: {{ compSource.config.compactionReserveTokens }} · KeepRecent:
-                {{ compSource.config.compactionKeepRecentTokens }} · Flush:
-                {{ t(compSource.config.compactionFlushToMemory === 'off' ? 'выкл' : 'вкл') }}
-              </p>
-              <button type="button" class="show-skipped" (click)="selectNode(compSource.id)">
-                {{ t('Открыть модуль') }} «{{ compSource.label }}»
-              </button>
-            </div>
-          }
-          @if (link.targetPort === 'memory') {
-            <div
-              class="inspector-section memory-slots-panel"
-              [attr.aria-label]="t('Слоты жизненного цикла памяти')"
-            >
-              <h2>{{ t('Слоты врезки в цикл') }}</h2>
-              <div class="memory-slots-list">
-                @for (slot of memorySlotsCatalog(); track slot.id) {
-                  <label class="tool-option">
-                    <input
-                      type="checkbox"
-                      [attr.aria-label]="t('Слот памяти') + ' ' + slot.id"
-                      [checked]="selectedMemoryLinkSlots().includes(slot.id)"
-                      (change)="toggleMemorySlot(slot.id, checkedValue($event))"
-                    />
-                    <span>{{ slot.label }}</span>
-                  </label>
-                }
-              </div>
-            </div>
-          }
-          @if (link.loop) {
-            <p class="config-hint">
-              {{ t('Обратная связь цикла · лимит итераций настраивается в узле решения/подтверждения.') }}
-            </p>
-          }
-          @if (sourceIsCondition()) {
-            <label class="field"
-              >{{ t('Выход решения')
-              }}<select [attr.aria-label]="t('Ветка связи')" (change)="changeOutput($event)">
-                <option value="default" [selected]="link.output === 'default'">
-                  {{ t('Выберите ветку') }}
-                </option>
-                <option value="true" [selected]="link.output === 'true'">{{ t('Да') }}</option>
-                <option value="false" [selected]="link.output === 'false'">{{ t('Нет') }}</option>
-              </select></label
-            >
-          }
-          <div class="inspector-section">
-            <h2>{{ t('Линия') }}</h2>
-            <div class="segmented-control">
-              <button [class.active]="link.style === 'curve'" (click)="updateLink({ style: 'curve' })">
-                {{ t('Плавная') }}</button
-              ><button [class.active]="link.style === 'straight'" (click)="updateLink({ style: 'straight' })">
-                {{ t('Прямая') }}
-              </button>
-            </div>
-            <button
-              class="toggle-row"
-              [attr.aria-pressed]="link.dashed"
-              (click)="updateLink({ dashed: !link.dashed })"
-            >
-              {{ t('Пунктирная линия') }}<span class="toggle" [class.on]="link.dashed"></span>
-            </button>
-          </div>
-          <div class="inspector-section">
-            <button class="action-row danger" (click)="removeSelected()">
-              <svg class="icon"><use href="#i-trash" /></svg>{{ t('Удалить связь') }}<kbd>Del</kbd>
-            </button>
-          </div>
-        } @else {
-          <div class="document-summary">
-            <span class="summary-icon"
-              ><svg class="icon"><use href="#i-flow" /></svg></span
-            ><strong>{{ diagram().title }}</strong
-            ><span>{{ t('Структура, которую можно исполнить') }}</span>
-            <div class="summary-stats">
-              <div>
-                <b>{{ nodes().length.toString().padStart(2, '0') }}</b
-                ><small>{{ t('узлов') }}</small>
-              </div>
-              <div>
-                <b>{{ links().length.toString().padStart(2, '0') }}</b
-                ><small>{{ t('связей') }}</small>
-              </div>
-            </div>
-          </div>
-          @if (hasAgentDependencies() && agentReadiness(); as readiness) {
-            <section class="inspector-section readiness-panel" [attr.aria-label]="t('Готовность агента')">
-              <div class="publish-header">
-                <h2>{{ t('Готовность агента') }}</h2>
-                <span class="readiness-badge" [class.ok]="readiness.ready">
-                  {{
-                    readiness.ready
-                      ? t('Готов к запуску')
-                      : t('Нужна настройка:') + ' ' + readiness.missing.length
-                  }}
-                </span>
-              </div>
-              @for (providerId of readiness.requirements.providers; track providerId) {
-                <div class="readiness-row">
-                  <span>{{ t('Провайдер:') }} {{ providerLabel(providerId) }}</span>
-                  @if (isProviderReady(providerId)) {
-                    <span class="readiness-ok">✓</span>
-                  } @else {
-                    <button type="button" class="show-skipped" (click)="openProvidersAuth(providerId)">
-                      {{ t('Подключить') }}
-                    </button>
-                  }
-                </div>
-              }
-              @for (srv of readiness.requirements.mcpServers; track srv) {
-                <div class="readiness-row">
-                  <span>MCP: {{ srv }}</span>
-                  @if (isMcpReady(srv)) {
-                    <span class="readiness-ok">✓</span>
-                  } @else {
-                    <button type="button" class="show-skipped" (click)="openMcpManager(srv)">
-                      {{ t('Подключить') }}
-                    </button>
-                  }
-                </div>
-              }
-              @for (mem of readiness.requirements.memoryConnections; track mem.id + ':' + mem.backend) {
-                <div class="readiness-row">
-                  <span>{{ t('Память') }} ({{ mem.backend }}): {{ mem.id }}</span>
-                  @if (isMemoryConnectionReady(mem.id, mem.backend)) {
-                    <span class="readiness-ok">✓</span>
-                  } @else {
-                    <button
-                      type="button"
-                      class="show-skipped"
-                      (click)="openMemoryConnections(mem.id, mem.backend)"
-                    >
-                      {{ t('Подключить') }}
-                    </button>
-                  }
-                </div>
-              }
-              @for (wfId of readiness.requirements.subworkflowIds; track wfId) {
-                <div class="readiness-row">
-                  <span>{{ t('Подграф:') }} {{ wfId }}</span>
-                  @if (isSubworkflowSaved(wfId)) {
-                    <span class="readiness-ok">✓</span>
-                  } @else {
-                    <span class="schedule-error">{{ t('не сохранён') }}</span>
-                  }
-                </div>
-              }
-              @for (issue of readiness.missing; track issue.kind + ':' + issue.targetId) {
-                @if (issue.kind === 'compaction_workflow' || issue.kind === 'subworkflow') {
-                  <div class="readiness-row">
-                    <span class="schedule-error">{{ issue.message }}</span>
-                  </div>
-                }
-              }
-            </section>
-          }
-          <section class="inspector-section" [attr.aria-label]="t('Условия завершения агента')">
-            <div class="publish-header">
-              <h2>{{ t('Условия завершения агента') }}</h2>
-              @if (diagram().stopPolicy) {
-                <span class="publish-badge">{{ t('активно') }}</span>
-              }
-            </div>
-            <div class="stop-policy-grid">
-              <label class="field"
-                >{{ t('Макс. циклов агента')
-                }}<input
-                  type="number"
-                  [attr.aria-label]="t('Макс. циклов агента')"
-                  min="0"
-                  max="200"
-                  [placeholder]="t('без лимита')"
-                  [value]="diagram().stopPolicy?.maxLoops ?? ''"
-                  (change)="updateStopPolicy({ maxLoops: optionalIntOrUndefined(textValue($event)) ?? 0 })"
-              /></label>
-              <label class="field"
-                >{{ t('Бюджет токенов')
-                }}<input
-                  type="number"
-                  [attr.aria-label]="t('Бюджет токенов агента')"
-                  min="0"
-                  max="10000000"
-                  [placeholder]="t('без лимита')"
-                  [value]="diagram().stopPolicy?.maxTokens ?? ''"
-                  (change)="updateStopPolicy({ maxTokens: optionalIntOrUndefined(textValue($event)) ?? 0 })"
-              /></label>
-              <label class="field"
-                >{{ t('Макс. время (сек)')
-                }}<input
-                  type="number"
-                  [attr.aria-label]="t('Макс. время агента (сек)')"
-                  min="0"
-                  max="86400"
-                  [placeholder]="t('без лимита')"
-                  [value]="diagram().stopPolicy?.maxDurationSeconds ?? ''"
-                  (change)="
-                    updateStopPolicy({ maxDurationSeconds: optionalIntOrUndefined(textValue($event)) ?? 0 })
-                  "
-              /></label>
-              <label class="field"
-                >{{ t('Ошибок инструментов')
-                }}<input
-                  type="number"
-                  [attr.aria-label]="t('Макс. ошибок инструментов')"
-                  min="0"
-                  max="50"
-                  [placeholder]="t('без лимита')"
-                  [value]="diagram().stopPolicy?.maxToolErrors ?? ''"
-                  (change)="
-                    updateStopPolicy({ maxToolErrors: optionalIntOrUndefined(textValue($event)) ?? 0 })
-                  "
-              /></label>
-            </div>
-            <label class="field"
-              >{{ t('Оператор стоп-сигнала')
-              }}<select
-                [attr.aria-label]="t('Оператор стоп-сигнала')"
-                [value]="diagram().stopPolicy?.goalOperator ?? 'contains'"
-                (change)="updateStopPolicy({ goalOperator: conditionOperatorValue($event) })"
-              >
-                <option value="contains">{{ t('Содержит') }}</option>
-                <option value="not_contains">{{ t('Не содержит') }}</option>
-                <option value="equals">{{ t('Равно') }}</option>
-                <option value="not_equals">{{ t('Не равно') }}</option>
-                <option value="regex">Regex</option>
-                <option value="json_path">{{ t('JSON-поле (путь=значение)') }}</option>
-              </select></label
-            >
-            <label class="field"
-              >{{ t('Стоп-сигнал в ответе')
-              }}<input
-                [attr.aria-label]="t('Стоп-сигнал в ответе')"
-                maxlength="2000"
-                [placeholder]="t('Например: DONE или done=true')"
-                [value]="diagram().stopPolicy?.goalValue ?? ''"
-                (change)="updateStopPolicy({ goalValue: textValue($event) })"
-            /></label>
-            <label class="field"
-              >{{ t('Действие при лимите')
-              }}<select
-                [attr.aria-label]="t('Действие при лимите')"
-                [value]="diagram().stopPolicy?.onLimit ?? 'completed'"
-                (change)="updateStopPolicy({ onLimit: stopOutcomeValue($event) })"
-              >
-                <option value="completed">{{ t('Мягко завершить с последним ответом') }}</option>
-                <option value="failed">{{ t('Остановить с ошибкой') }}</option>
-              </select></label
-            >
-          </section>
-          @if (revision() > 0) {
-            @defer (when revision() > 0; prefetch on idle) {
-              <app-workflow-ops-panel
-                [diagram]="diagram()"
-                [revision]="revision()"
-                [dirty]="dirty()"
-                [health]="!!health()"
-                [revisions]="revisions()"
-                [revisionsLoading]="revisionsLoading()"
-                [restoreBusy]="restoreBusy()"
-                [publishedEndpoints]="publishedEndpoints()"
-                [schedules]="schedules()"
-                (refreshRevisions)="loadRevisions()"
-                (restoreRevision)="restoreRevision($event)"
-                (endpointsChange)="publishedEndpoints.set($event)"
-                (schedulesChange)="schedules.set($event)"
-                (runsChanged)="refreshRunsList()"
-                (notify)="notify($event)"
-              />
-            }
-          }
-          <div class="inspector-section">
-            <h2>{{ t('Из чего складывается мысль') }}</h2>
-            <ol class="getting-started">
-              <li>
-                <span>1</span>
-                <div>
-                  <strong>{{ t('Задача и контекст') }}</strong>
-                  <p>{{ t('Определите вопрос, исходные факты и ограничения.') }}</p>
-                </div>
-              </li>
-              <li>
-                <span>2</span>
-                <div>
-                  <strong>{{ t('Роли и направления') }}</strong>
-                  <p>{{ t('Дайте узлам инструкции и свяжите их в нужном порядке.') }}</p>
-                </div>
-              </li>
-              <li>
-                <span>3</span>
-                <div>
-                  <strong>{{ t('Исполнение и наблюдение') }}</strong>
-                  <p>{{ t('Запустите задачу. Сравните входы, выходы и выбранные ветки.') }}</p>
-                </div>
-              </li>
-            </ol>
-          </div>
-          <div class="runtime-summary">
-            <span class="eyebrow">{{ t('ДВИЖОК ИСПОЛНЕНИЯ') }}</span
-            ><strong
-              >Pi Durable <span>{{ health()?.version || '—' }}</span></strong
-            >
-            <p>{{ t('Сохранённые шаги · SQLite') }}<br />{{ t('Продолжение после перезапуска') }}</p>
-            <button class="button secondary" (click)="openRunner()">
-              <svg class="icon small"><use href="#i-play" /></svg>{{ t('Открыть запуск') }}
-            </button>
-            <div class="mcp-status-bar">
-              <span>
-                @if (mcpServers().length) {
-                  MCP: {{ connectedMcpCount() }} / {{ mcpServers().length }}
-                } @else {
-                  {{ t('MCP не настроен') }}
-                }
-              </span>
-              <div class="mcp-status-actions">
-                <button type="button" class="show-skipped" (click)="openMcpManager()">
-                  {{ t('Настроить MCP') }}
-                </button>
-                <button type="button" class="show-skipped" (click)="reloadMcp()">
-                  {{ t('Обновить MCP') }}
-                </button>
-              </div>
-            </div>
-          </div>
-        }
-      </div>
-      <div class="inspector-footer">
-        <kbd>V</kbd> {{ t('выделение') }} <span>·</span> <kbd>F</kbd> {{ t('весь граф') }}
-      </div>
-    </aside>
+    <aside
+      appInspector
+      class="inspector"
+      [class.open]="ui.inspectorOpen()"
+      [attr.aria-label]="t('Свойства узла')"
+      (openAuth)="openaiAuth.open()"
+    ></aside>
   </div>
 </div>
-@if (toast()) {
+@if (ui.toast()) {
   <div class="toast" role="status">
-    <svg class="icon"><use href="#i-note" /></svg><span>{{ toast() }}</span>
-    @if (toastUndo()) {
-      <button class="toast-undo" (click)="undoDeletion()">{{ t('Отменить удаление') }}</button>
+    <svg class="icon"><use href="#i-note" /></svg><span>{{ ui.toast() }}</span>
+    @if (docStore.toastUndo()) {
+      <button class="toast-undo" (click)="editor.undoDeletion()">{{ t('Отменить удаление') }}</button>
     }
-    <button class="icon-button" [attr.aria-label]="t('Закрыть уведомление')" (click)="toast.set('')">
+    <button class="icon-button" [attr.aria-label]="t('Закрыть уведомление')" (click)="ui.toast.set('')">
       <svg class="icon small"><use href="#i-close" /></svg>
     </button>
   </div>
 }
-@defer (when canvasMenu()) {
-  @if (canvasMenu(); as menu) {
+@defer (when editor.canvasMenu()) {
+  @if (editor.canvasMenu(); as menu) {
     <app-canvas-menu
       [menu]="menu"
-      (action)="menuAction($event)"
-      (choose)="createFromMenu($event)"
-      (dismissed)="closeCanvasMenu($event)"
+      (action)="canvas().menuAction($event)"
+      (choose)="wiring.createFromMenu($event)"
+      (dismissed)="menuStore.closeCanvasMenu($event)"
     />
   }
 }
-@if (pendingAction()) {
-  <div class="modal-backdrop" (click)="pendingAction.set(null)">
-    <section
-      class="confirm-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="dialog-title"
-      (click)="$event.stopPropagation()"
-    >
-      <span class="summary-icon"
-        ><svg class="icon"><use href="#i-layers" /></svg
-      ></span>
-      <h2 id="dialog-title">{{ t('Заменить текущий граф?') }}</h2>
-      <p>
-        {{
-          t(
-            'Несохранённый черновик будет заменён. Сохранённые на сервере графы останутся в библиотеке. Это действие можно отменить.'
-          )
-        }}
-      </p>
-      <div class="dialog-actions">
-        <button class="button secondary" (click)="pendingAction.set(null)">{{ t('Остаться') }}</button
-        ><button class="button primary" (click)="confirmDiagram()">{{ t('Открыть граф') }}</button>
-      </div>
-    </section>
-  </div>
-}
-@if (describeOpen()) {
-  <div class="modal-backdrop" (click)="closeDescribe()">
-    <section
-      class="confirm-dialog describe-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="describe-dialog-title"
-      (click)="$event.stopPropagation()"
-    >
-      <span class="summary-icon"
-        ><svg class="icon"><use href="#i-spark" /></svg
-      ></span>
-      <h2 id="describe-dialog-title">{{ t('Собрать граф по описанию') }}</h2>
-      <p>
-        {{
-          t(
-            'Опишите задачу своими словами — ИИ соберёт стартовую структуру узлов и связей Weltsicht, проверит порты и разложит шаги на холсте.'
-          )
-        }}
-      </p>
-      <textarea
-        class="describe-input"
-        [attr.aria-label]="t('Описание задачи для сборки графа')"
-        rows="5"
-        maxlength="10000"
-        [placeholder]="
-          t(
-            'Например: разбери продуктовый запрос с точки зрения пользователя и инженера, проверь риски и собери итоговое решение с подтверждением человека…'
-          )
-        "
-        [disabled]="describeBusy()"
-        [value]="describePrompt()"
-        (input)="describePrompt.set(textValue($event))"
-        (keydown.control.enter)="generateFromDescription()"
-      ></textarea>
-      @if (describeError()) {
-        <p class="describe-error" role="alert">{{ describeError() }}</p>
-      }
-      <div class="dialog-actions">
-        <button class="button secondary" [disabled]="describeBusy()" (click)="closeDescribe()">
-          {{ t('Отмена') }}
-        </button>
-        <button
-          class="button primary"
-          [disabled]="describeBusy() || !describePrompt().trim()"
-          (click)="generateFromDescription()"
-        >
-          <svg class="icon small"><use href="#i-spark" /></svg
-          >{{ t(describeBusy() ? 'Собираю граф…' : 'Собрать граф') }}
-        </button>
-      </div>
-    </section>
-  </div>
+@defer (when graphs.pendingAction() || graphs.describeOpen()) {
+  @if (graphs.pendingAction() || graphs.describeOpen()) {
+    <app-graph-dialogs />
+  }
 }
 @defer (when worldviewOpen()) {
   @if (worldviewOpen()) {
-    <app-worldview-panel [graph]="diagram()" (closed)="worldviewOpen.set(false)" />
+    <app-worldview-panel [graph]="docStore.diagram()" (closed)="worldviewOpen.set(false)" />
   }
 }
-@defer (when providersAuthOpen()) {
-  @if (providersAuthOpen()) {
+@defer (when connections.providersAuthOpen()) {
+  @if (connections.providersAuthOpen()) {
     <app-providers-auth
-      [providers]="providers()"
-      [initialProvider]="providersAuthInitial()"
-      (changed)="refreshRuntime()"
-      (closed)="closeProvidersAuth()"
+      [providers]="runStore.providers()"
+      [initialProvider]="connections.providersAuthInitial()"
+      (changed)="graphs.refreshRuntime()"
+      (closed)="connections.closeProvidersAuth()"
     />
   }
 }
-@defer (when mcpManagerOpen()) {
-  @if (mcpManagerOpen()) {
+@defer (when connections.mcpManagerOpen()) {
+  @if (connections.mcpManagerOpen()) {
     <app-mcp-manager
-      [servers]="mcpServers()"
-      [initialName]="mcpManagerInitialName()"
-      [busy]="mcpBusy()"
-      [error]="mcpError()"
-      (saveServer)="saveMcpServer($event)"
-      (deleteServer)="deleteMcpServer($event)"
-      (reload)="reloadMcp()"
-      (closed)="closeMcpManager()"
+      [servers]="runStore.mcpServers()"
+      [initialName]="connections.mcpManagerInitialName()"
+      [busy]="connections.mcpBusy()"
+      [error]="connections.mcpError()"
+      (saveServer)="connections.saveMcpServer($event)"
+      (deleteServer)="connections.deleteMcpServer($event)"
+      (reload)="connections.reloadMcp()"
+      (closed)="connections.closeMcpManager()"
     />
   }
 }
-@defer (when memoryConnectionsOpen()) {
-  @if (memoryConnectionsOpen()) {
+@defer (when memory.memoryConnectionsOpen()) {
+  @if (memory.memoryConnectionsOpen()) {
     <app-memory-connections
-      [connections]="memoryConnections()"
-      [initialId]="memoryConnectionsInitialId()"
-      [initialBackend]="memoryConnectionsInitialBackend()"
-      [busy]="memoryConnectionsBusy()"
-      [error]="memoryConnectionsError()"
-      (saveConnection)="saveMemoryConnection($event)"
-      (deleteConnection)="deleteMemoryConnection($event)"
-      (closed)="closeMemoryConnections()"
+      [connections]="runStore.memoryConnections()"
+      [initialId]="memory.memoryConnectionsInitialId()"
+      [initialBackend]="memory.memoryConnectionsInitialBackend()"
+      [busy]="memory.memoryConnectionsBusy()"
+      [error]="memory.memoryConnectionsError()"
+      (saveConnection)="memory.saveMemoryConnection($event)"
+      (deleteConnection)="memory.deleteMemoryConnection($event)"
+      (closed)="memory.closeMemoryConnections()"
     />
   }
 }
-@defer (when customBuilderOpen()) {
-  @if (customBuilderOpen()) {
+@defer (when memory.customBuilderOpen()) {
+  @if (memory.customBuilderOpen()) {
     <app-custom-type-builder
-      [mode]="customBuilderMode()"
-      [initialMemory]="customBuilderEditMemory()"
-      [initialCompaction]="customBuilderEditCompaction()"
-      [memoryConnections]="memoryConnections()"
-      [savedWorkflows]="library()"
-      [busy]="customBuilderBusy()"
-      [error]="customBuilderError()"
-      (saveMemory)="saveCustomMemory($event)"
-      (saveCompaction)="saveCustomCompaction($event)"
-      (closed)="closeCustomBuilder()"
+      [mode]="memory.customBuilderMode()"
+      [initialMemory]="memory.customBuilderEditMemory()"
+      [initialCompaction]="memory.customBuilderEditCompaction()"
+      [memoryConnections]="runStore.memoryConnections()"
+      [savedWorkflows]="runStore.library()"
+      [busy]="memory.customBuilderBusy()"
+      [error]="memory.customBuilderError()"
+      (saveMemory)="memory.saveCustomMemory($event)"
+      (saveCompaction)="memory.saveCustomCompaction($event)"
+      (closed)="memory.closeCustomBuilder()"
     />
   }
 }
-@defer (when channelsOpen()) {
-  @if (channelsOpen()) {
+@defer (when ui.channelsOpen()) {
+  @if (ui.channelsOpen()) {
     <app-channels-panel
-      [workflows]="library()"
-      [currentWorkflowId]="diagram().id"
-      (closed)="channelsOpen.set(false)"
+      [workflows]="runStore.library()"
+      [currentWorkflowId]="docStore.diagram().id"
+      (closed)="ui.channelsOpen.set(false)"
     />
   }
 }
-@defer (when packsOpen()) {
-  @if (packsOpen()) {
+@defer (when ui.packsOpen()) {
+  @if (ui.packsOpen()) {
     <app-pack-gallery
-      [diagram]="diagram()"
-      [workflows]="library()"
-      [fragments]="fragments()"
-      [memoryTypes]="customMemoryTypes()"
-      [compactionTypes]="customCompactionTypes()"
-      (imported)="refreshRuntime()"
-      (closed)="packsOpen.set(false)"
+      [diagram]="docStore.diagram()"
+      [workflows]="runStore.library()"
+      [fragments]="runStore.fragments()"
+      [memoryTypes]="runStore.customMemoryTypes()"
+      [compactionTypes]="runStore.customCompactionTypes()"
+      (imported)="graphs.refreshRuntime()"
+      (closed)="ui.packsOpen.set(false)"
     />
   }
 }

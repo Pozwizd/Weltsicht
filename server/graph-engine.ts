@@ -26,11 +26,12 @@ import type {
 } from '../shared/workflow.js';
 import { runWithLocale, tr } from './locale.js';
 import type { MemoryBinding } from './memory-engine.js';
-import type { RunDoc, ThinkingNode } from './runtime.js';
+import type { RunDoc } from './docs.js';
+import type { ThinkingNode, NodeResult, Values } from './services/thinking-node.js';
+import { executeSimpleNode, executorFor } from './services/node-executors.js';
 import type { SubworkflowContextState } from './sessions.js';
 import { STEP_TEXT_CHARS, STEPS_PER_RUN } from '../shared/limits.js';
 
-type Values = { input: string; previous: string; context: string };
 type EdgeValue = { status: 'pending' | 'active' | 'skipped'; artifact: Artifact | null };
 type Ledger = {
   edges: Record<string, EdgeValue>;
@@ -46,14 +47,6 @@ type Input = {
   sessionId?: string;
   sessionConversationId?: ConversationId;
   subworkflowContext?: SubworkflowContextState;
-};
-type NodeResult = {
-  output: string;
-  context: string;
-  branch: string;
-  usage?: StepUsage;
-  toolCalls?: ToolCallTrace[];
-  entryId?: number;
 };
 type ChildWait = { child: TaskId<NodeResult>; nodeId: string; inputs: Artifact[] };
 type Phase =
@@ -469,7 +462,7 @@ export function createGraphEngine(
               const inputs = inputsFor(candidate.id);
               return (
                 (candidate.type !== 'input' && !inputs.length) ||
-                !['agent', 'wait', 'approval', 'compact'].includes(candidate.type)
+                executorFor(candidate.type)?.kind === 'simple'
               );
             });
             if (nextFast) {
@@ -495,24 +488,7 @@ export function createGraphEngine(
               run.steps.push(
                 stepFor(nextFast, stepId, values, inputs, runtime.now(), nextIteration(nextFast.id)),
               );
-              let output = values.previous;
-              let context = values.context;
-              let branch = 'default';
-              if (nextFast.type === 'input') output = values.input;
-              if (nextFast.type === 'context')
-                context = [context, interpolate(nextFast.config.text, values)].filter(Boolean).join('\n\n');
-              if (nextFast.type === 'output' || nextFast.type === 'transform')
-                output = interpolate(nextFast.config.text, values);
-              if (nextFast.type === 'condition')
-                branch = String(
-                  evaluateCondition(
-                    nextFast.config.operator,
-                    values[nextFast.config.source],
-                    nextFast.config.value,
-                  ),
-                );
-              if (nextFast.type === 'collect')
-                output = inputs.map((item) => '### ' + item.sourceLabel + '\n' + item.text).join('\n\n');
+              const { output, context, branch } = executeSimpleNode(nextFast, values, inputs);
               if (output.length > STEP_TEXT_CHARS || context.length > STEP_TEXT_CHARS) {
                 run.status = 'failed';
                 run.error = tr('Превышен лимит текста шага (100 000 символов).');
@@ -564,18 +540,15 @@ export function createGraphEngine(
               // Keep the transaction short and put the resolved edges on the same commit as the step result.
               return { status: 'running', checkpoint: { phase: 'dispatch', ...ledger } };
             }
-            const asyncNodes = ready.filter(
-              (candidate) =>
-                candidate.type === 'agent' || candidate.type === 'wait' || candidate.type === 'compact',
-            );
+            const asyncNodes = ready.filter((node) => executorFor(node.type)?.kind === 'task');
             if (asyncNodes.length) {
-              const sessionMutating = asyncNodes.find(
-                (node) =>
-                  (node.type === 'agent' &&
-                    node.config.sessionMode === 'shared' &&
-                    Boolean(task.input.sessionConversationId)) ||
-                  node.type === 'compact',
-              );
+              const sessionMutating = asyncNodes.find((node) => {
+                const executor = executorFor(node.type);
+                return (
+                  executor?.kind === 'task' &&
+                  executor.exclusive?.(node, Boolean(task.input.sessionConversationId))
+                );
+              });
               const batch = sessionMutating ? [sessionMutating] : asyncNodes;
               if (ledger.count + batch.length > STEPS_PER_RUN)
                 throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
@@ -636,7 +609,9 @@ export function createGraphEngine(
               };
             }
             if (ledger.count >= STEPS_PER_RUN) throw new Error(tr('Превышен лимит: 200 шагов за запуск.'));
-            const humanNode = ready.find((candidate) => candidate.type === 'approval')!;
+            const humanNode = ready[0];
+            const human = executorFor(humanNode.type);
+            if (human?.kind !== 'human') throw new Error(tr('Невозможно разрешить зависимости графа.'));
             const inputs = inputsFor(humanNode.id);
             const values = valuesFor(task.input.input, inputs);
             const stepId = crypto.randomUUID();
@@ -644,17 +619,7 @@ export function createGraphEngine(
               stepFor(humanNode, stepId, values, inputs, runtime.now(), nextIteration(humanNode.id)),
             );
             run.status = 'waiting';
-            run.pending = {
-              id: crypto.randomUUID(),
-              nodeId: humanNode.id,
-              stepId,
-              prompt: interpolate(humanNode.config.text, values),
-              draft: values.previous,
-              createdAt: runtime.now(),
-              expiresAt: humanNode.config.seconds ? runtime.now() + humanNode.config.seconds * 1000 : 0,
-              answer: '',
-              note: '',
-            };
+            run.pending = human.request(humanNode, values, stepId, runtime.now());
             run.steps.at(-1)!.status = 'waiting';
             return {
               status: 'running',

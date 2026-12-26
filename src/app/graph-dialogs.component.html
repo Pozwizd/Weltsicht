@@ -1,0 +1,82 @@
+@if (graphs.pendingAction()) {
+  <div class="modal-backdrop" (click)="graphs.pendingAction.set(null)">
+    <section
+      class="confirm-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="dialog-title"
+      (click)="$event.stopPropagation()"
+    >
+      <span class="summary-icon"
+        ><svg class="icon"><use href="#i-layers" /></svg
+      ></span>
+      <h2 id="dialog-title">{{ t('Заменить текущий граф?') }}</h2>
+      <p>
+        {{
+          t(
+            'Несохранённый черновик будет заменён. Сохранённые на сервере графы останутся в библиотеке. Это действие можно отменить.'
+          )
+        }}
+      </p>
+      <div class="dialog-actions">
+        <button class="button secondary" (click)="graphs.pendingAction.set(null)">{{ t('Остаться') }}</button
+        ><button class="button primary" (click)="graphs.confirmDiagram()">{{ t('Открыть граф') }}</button>
+      </div>
+    </section>
+  </div>
+}
+@if (graphs.describeOpen()) {
+  <div class="modal-backdrop" (click)="graphs.closeDescribe()">
+    <section
+      class="confirm-dialog describe-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="describe-dialog-title"
+      (click)="$event.stopPropagation()"
+    >
+      <span class="summary-icon"
+        ><svg class="icon"><use href="#i-spark" /></svg
+      ></span>
+      <h2 id="describe-dialog-title">{{ t('Собрать граф по описанию') }}</h2>
+      <p>
+        {{
+          t(
+            'Опишите задачу своими словами — ИИ соберёт стартовую структуру узлов и связей Weltsicht, проверит порты и разложит шаги на холсте.'
+          )
+        }}
+      </p>
+      <textarea
+        #description
+        class="describe-input"
+        [attr.aria-label]="t('Описание задачи для сборки графа')"
+        rows="5"
+        maxlength="10000"
+        [placeholder]="
+          t(
+            'Например: разбери продуктовый запрос с точки зрения пользователя и инженера, проверь риски и собери итоговое решение с подтверждением человека…'
+          )
+        "
+        [disabled]="graphs.describeBusy()"
+        [value]="graphs.describePrompt()"
+        (input)="graphs.describePrompt.set(description.value)"
+        (keydown.control.enter)="generateFromDescription()"
+      ></textarea>
+      @if (graphs.describeError()) {
+        <p class="describe-error" role="alert">{{ graphs.describeError() }}</p>
+      }
+      <div class="dialog-actions">
+        <button class="button secondary" [disabled]="graphs.describeBusy()" (click)="graphs.closeDescribe()">
+          {{ t('Отмена') }}
+        </button>
+        <button
+          class="button primary"
+          [disabled]="graphs.describeBusy() || !graphs.describePrompt().trim()"
+          (click)="generateFromDescription()"
+        >
+          <svg class="icon small"><use href="#i-spark" /></svg
+          >{{ t(graphs.describeBusy() ? 'Собираю граф…' : 'Собрать граф') }}
+        </button>
+      </div>
+    </section>
+  </div>
+}

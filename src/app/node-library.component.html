@@ -1,0 +1,237 @@
+<div class="sidebar-heading">
+  <span>{{ t('Архитектура мысли') }}</span
+  ><button
+    class="icon-button panel-close"
+    [attr.aria-label]="t('Закрыть библиотеку')"
+    (click)="ui.sidebarOpen.set(false)"
+  >
+    <svg class="icon"><use href="#i-close" /></svg>
+  </button>
+</div>
+<button class="new-diagram" (click)="graphs.requestDiagram('new')">
+  <svg class="icon"><use href="#i-plus" /></svg>{{ t('Новый граф') }}
+</button>
+<button class="describe-trigger" (click)="graphs.openDescribe()">
+  <svg class="icon"><use href="#i-spark" /></svg>{{ t('Собрать по описанию') }}
+</button>
+<nav class="sidebar-tabs" [attr.aria-label]="t('Разделы конструктора')">
+  <button [class.active]="ui.tab() === 'shapes'" (click)="ui.tab.set('shapes'); search.set('')">
+    <svg class="icon"><use href="#i-grid" /></svg>{{ t('Узлы мышления') }}
+  </button>
+  <button [class.active]="ui.tab() === 'templates'" (click)="ui.tab.set('templates')">
+    <svg class="icon"><use href="#i-spark" /></svg>{{ t('Структуры') }}
+  </button>
+  <button [class.active]="ui.tab() === 'graphs'" (click)="ui.tab.set('graphs'); graphs.refreshRuntime()">
+    <svg class="icon"><use href="#i-layers" /></svg>{{ t('Мои графы')
+    }}<span class="count">{{ runStore.library().length }}</span>
+  </button>
+  <button [class.active]="ui.tab() === 'patterns'" (click)="ui.tab.set('patterns'); graphs.refreshRuntime()">
+    <svg class="icon"><use href="#i-copy" /></svg>{{ t('Мои приёмы')
+    }}<span class="count">{{ runStore.fragments().length }}</span>
+  </button>
+  <button [class.active]="ui.tab() === 'layers'" (click)="ui.tab.set('layers'); search.set('')">
+    <svg class="icon"><use href="#i-flow" /></svg>{{ t('На холсте')
+    }}<span class="count">{{ docStore.nodes().length }}</span>
+  </button>
+  <button data-testid="open-channels" (click)="ui.channelsOpen.set(true); ui.sidebarOpen.set(false)">
+    <svg class="icon"><use href="#i-channels" /></svg>{{ t('Каналы') }}
+  </button>
+  <button data-testid="open-packs" (click)="ui.packsOpen.set(true); ui.sidebarOpen.set(false)">
+    <svg class="icon"><use href="#i-packs" /></svg>{{ t('Паки') }}
+  </button>
+</nav>
+<div class="sidebar-content">
+  @if (ui.tab() === 'shapes' || ui.tab() === 'layers') {
+    <label class="search-field"
+      ><svg class="icon"><use href="#i-search" /></svg
+      ><input
+        #searchInput
+        [attr.aria-label]="t('Поиск узлов')"
+        [placeholder]="t('Найти узел…')"
+        [value]="search()"
+        (input)="search.set(searchInput.value)"
+      /><kbd>/</kbd></label
+    >
+  }
+  @if (ui.tab() === 'shapes') {
+    <div class="section-label">
+      {{ t('БЛОКИ МЫШЛЕНИЯ') }}<span>{{ flowShapeTotal() }}</span>
+    </div>
+    <div class="shape-list">
+      @for (item of flowShapes(); track item.type) {
+        <button
+          class="shape-card"
+          [attr.aria-label]="t('Добавить:') + ' ' + item.name"
+          (click)="editor.addShape(item.type)"
+        >
+          <span class="shape-preview" [attr.data-color]="item.color"
+            ><svg><use [attr.href]="'#i-' + item.icon" /></svg></span
+          ><span class="shape-caption"
+            ><strong>{{ item.name }}</strong
+            ><small>{{ item.description }}</small></span
+          ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+        </button>
+      } @empty {
+        <p class="panel-empty">{{ t('Узлы не найдены.') }}</p>
+      }
+    </div>
+    <div class="section-label memory-section-label">
+      {{ t('МОДУЛИ ПАМЯТИ') }}<span>{{ memoryShapeTotal() }}</span>
+    </div>
+    <div class="shape-list">
+      @for (item of memoryShapes(); track item.type) {
+        <button
+          class="shape-card memory-shape-card"
+          [attr.aria-label]="t('Добавить:') + ' ' + item.name"
+          (click)="editor.addShape(item.type)"
+        >
+          <span class="shape-preview" [attr.data-color]="item.color"
+            ><svg><use [attr.href]="'#i-' + item.icon" /></svg></span
+          ><span class="shape-caption"
+            ><strong>{{ item.name }}</strong
+            ><small>{{ item.description }}</small></span
+          ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+        </button>
+      }
+    </div>
+    @if (filteredCustomMemoryTypes().length) {
+      <div class="custom-type-list">
+        @for (spec of filteredCustomMemoryTypes(); track spec.id) {
+          <div class="custom-type-row">
+            <button
+              type="button"
+              class="custom-type-card"
+              [attr.aria-label]="t('Добавить свой тип памяти:') + ' ' + spec.name"
+              (click)="editor.addCustomMemory(spec)"
+            >
+              <span class="shape-preview" [attr.data-color]="spec.color"
+                ><svg><use href="#i-spark" /></svg></span
+              ><span class="shape-caption"
+                ><strong
+                  >{{ spec.name }} <span class="custom-type-badge">{{ t('СВОЙ') }}</span></strong
+                >
+                <small>{{ spec.description || spec.backend }}</small></span
+              ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+            </button>
+            <button
+              type="button"
+              class="custom-type-action"
+              [attr.aria-label]="t('Редактировать тип памяти') + ' ' + spec.name"
+              [title]="t('Редактировать')"
+              (click)="memory.openCustomBuilder('memory', spec)"
+            >
+              ✎
+            </button>
+            <button
+              type="button"
+              class="custom-type-action danger"
+              [attr.aria-label]="t('Удалить тип памяти') + ' ' + spec.name"
+              [title]="t('Удалить')"
+              (click)="memory.deleteCustomMemory(spec.id, $event)"
+            >
+              ×
+            </button>
+          </div>
+        }
+      </div>
+    }
+    <div class="memory-palette-actions">
+      <button
+        type="button"
+        class="show-skipped custom-create-btn"
+        data-testid="open-custom-memory-builder"
+        (click)="memory.openCustomBuilder('memory')"
+      >
+        {{ t('+ Тип памяти') }}
+      </button>
+      <button type="button" class="show-skipped memory-manage-btn" (click)="memory.openMemoryConnections()">
+        {{ t('Подключения памяти') }} ({{ runStore.memoryConnections().length }})
+      </button>
+    </div>
+    <div class="section-label memory-section-label">
+      {{ t('СЖАТИЕ КОНТЕКСТА') }}<span>{{ compactionShapeTotal() }}</span>
+    </div>
+    <div class="shape-list">
+      @for (item of compactionShapes(); track item.type) {
+        <button
+          class="shape-card compaction-shape-card"
+          [attr.aria-label]="t('Добавить:') + ' ' + item.name"
+          (click)="editor.addShape(item.type)"
+        >
+          <span class="shape-preview" [attr.data-color]="item.color"
+            ><svg><use [attr.href]="'#i-' + item.icon" /></svg></span
+          ><span class="shape-caption"
+            ><strong>{{ item.name }}</strong
+            ><small>{{ item.description }}</small></span
+          ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+        </button>
+      }
+    </div>
+    @if (filteredCustomCompactionTypes().length) {
+      <div class="custom-type-list">
+        @for (spec of filteredCustomCompactionTypes(); track spec.id) {
+          <div class="custom-type-row">
+            <button
+              type="button"
+              class="custom-type-card"
+              [attr.aria-label]="t('Добавить свой тип сжатия:') + ' ' + spec.name"
+              (click)="editor.addCustomCompaction(spec)"
+            >
+              <span class="shape-preview" [attr.data-color]="spec.color"
+                ><svg><use href="#i-layers" /></svg></span
+              ><span class="shape-caption"
+                ><strong
+                  >{{ spec.name }} <span class="custom-type-badge">{{ t('СВОЙ') }}</span></strong
+                >
+                <small>{{ spec.description || spec.strategy }}</small></span
+              ><svg class="icon add-icon"><use href="#i-plus" /></svg>
+            </button>
+            <button
+              type="button"
+              class="custom-type-action"
+              [attr.aria-label]="t('Редактировать тип сжатия') + ' ' + spec.name"
+              [title]="t('Редактировать')"
+              (click)="memory.openCustomBuilder('compaction', spec)"
+            >
+              ✎
+            </button>
+            <button
+              type="button"
+              class="custom-type-action danger"
+              [attr.aria-label]="t('Удалить тип сжатия') + ' ' + spec.name"
+              [title]="t('Удалить')"
+              (click)="memory.deleteCustomCompaction(spec.id, $event)"
+            >
+              ×
+            </button>
+          </div>
+        }
+      </div>
+    }
+    <button
+      type="button"
+      class="show-skipped custom-create-btn full-width"
+      data-testid="open-custom-compaction-builder"
+      (click)="memory.openCustomBuilder('compaction')"
+    >
+      {{ t('+ Тип сжатия') }}
+    </button>
+    <p class="library-hint">{{ t('Добавляйте узлы, память и политики сжатия к AI-узлу.') }}</p>
+  } @else if (ui.tab() === 'templates') {
+    @defer (when ui.tab() === 'templates') {
+      <app-template-library />
+    }
+  }
+  @defer (when ui.tab() === 'graphs' || ui.tab() === 'layers') {
+    <app-graph-list [search]="search()" />
+  }
+  @defer (when ui.tab() === 'patterns') {
+    <app-patterns-panel />
+  }
+</div>
+<div class="sidebar-footer">
+  <span class="local-dot"></span
+  ><span
+    >{{ t('Мышление как структура') }}<small>{{ t('Настройте ход, а не только ответ') }}</small></span
+  ><svg class="icon"><use href="#i-spark" /></svg>
+</div>

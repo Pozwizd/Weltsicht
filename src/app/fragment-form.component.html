@@ -1,0 +1,22 @@
+@if (editor.selectedNodes().length) {
+  <details class="save-fragment" [open]="ui.fragmentFormOpen() || editor.selectedNodes().length > 1">
+    <summary>{{ t('Сохранить как приём мышления') }}</summary>
+    <label class="field"
+      >{{ t('Название приёма')
+      }}<input
+        #fragmentInput
+        appInspectorFocus="fragment"
+        [attr.aria-label]="t('Название приёма')"
+        maxlength="120"
+        [placeholder]="t('Например: проверка гипотез')"
+        [value]="ui.fragmentName()"
+        (input)="ui.fragmentName.set(fragmentInput.value)" /></label
+    ><button
+      class="button secondary"
+      [disabled]="ui.fragmentBusy() || !runStore.health()"
+      (click)="saveFragment()"
+    >
+      {{ t(ui.fragmentBusy() ? 'Сохраняю…' : 'Сохранить приём') }}
+    </button>
+  </details>
+}

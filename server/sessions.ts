@@ -1850,7 +1850,7 @@ export function createSessionManager<TWorkspace extends JsonObject & { sessionIn
           : undefined;
         const sliding = wvState?.snapshot?.compaction.strategy === 'sliding';
         const summary = sliding
-          ? SLIDING_MARKER
+          ? tr(SLIDING_MARKER, wvState.snapshot.metadata.locale)
           : strategy === 'workflow'
             ? await deps.runCompactionWorkflow(compactionWorkflowId, active.messages, input.instructions, ctx)
             : buildCompactionSummary(strategy, active.messages, input.instructions);

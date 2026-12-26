@@ -1,0 +1,281 @@
+<div class="inspector-heading">
+  <svg class="icon"><use href="#i-settings" /></svg
+  ><span>{{ t(editor.selection() ? 'Настройки' : 'Граф мышления') }}</span
+  ><button
+    class="icon-button panel-close"
+    [attr.aria-label]="t('Закрыть свойства')"
+    (click)="ui.inspectorOpen.set(false)"
+  >
+    <svg class="icon"><use href="#i-close" /></svg>
+  </button>
+</div>
+<div class="inspector-content">
+  @if (editor.selectedNode()) {
+    @defer (when editor.selectedNode()) {
+      <app-node-inspector (openAuth)="openAuth.emit()" />
+    }
+  } @else if (editor.selectedLink()) {
+    @defer (when editor.selectedLink()) {
+      <app-link-inspector />
+    }
+  } @else {
+    <div class="document-summary">
+      <span class="summary-icon"
+        ><svg class="icon"><use href="#i-flow" /></svg></span
+      ><strong>{{ docStore.diagram().title }}</strong
+      ><span>{{ t('Структура, которую можно исполнить') }}</span>
+      <div class="summary-stats">
+        <div>
+          <b>{{ docStore.nodes().length.toString().padStart(2, '0') }}</b
+          ><small>{{ t('узлов') }}</small>
+        </div>
+        <div>
+          <b>{{ docStore.links().length.toString().padStart(2, '0') }}</b
+          ><small>{{ t('связей') }}</small>
+        </div>
+      </div>
+    </div>
+    @if (connections.hasAgentDependencies() && connections.agentReadiness(); as readiness) {
+      <section class="inspector-section readiness-panel" [attr.aria-label]="t('Готовность агента')">
+        <div class="publish-header">
+          <h2>{{ t('Готовность агента') }}</h2>
+          <span class="readiness-badge" [class.ok]="readiness.ready">
+            {{
+              readiness.ready ? t('Готов к запуску') : t('Нужна настройка:') + ' ' + readiness.missing.length
+            }}
+          </span>
+        </div>
+        @for (providerId of readiness.requirements.providers; track providerId) {
+          <div class="readiness-row">
+            <span>{{ t('Провайдер:') }} {{ connections.providerLabel(providerId) }}</span>
+            @if (connections.isProviderReady(providerId)) {
+              <span class="readiness-ok">✓</span>
+            } @else {
+              <button type="button" class="show-skipped" (click)="connections.openProvidersAuth(providerId)">
+                {{ t('Подключить') }}
+              </button>
+            }
+          </div>
+        }
+        @for (srv of readiness.requirements.mcpServers; track srv) {
+          <div class="readiness-row">
+            <span>MCP: {{ srv }}</span>
+            @if (connections.isMcpReady(srv)) {
+              <span class="readiness-ok">✓</span>
+            } @else {
+              <button type="button" class="show-skipped" (click)="connections.openMcpManager(srv)">
+                {{ t('Подключить') }}
+              </button>
+            }
+          </div>
+        }
+        @for (mem of readiness.requirements.memoryConnections; track mem.id + ':' + mem.backend) {
+          <div class="readiness-row">
+            <span>{{ t('Память') }} ({{ mem.backend }}): {{ mem.id }}</span>
+            @if (memory.isMemoryConnectionReady(mem.id, mem.backend)) {
+              <span class="readiness-ok">✓</span>
+            } @else {
+              <button
+                type="button"
+                class="show-skipped"
+                (click)="memory.openMemoryConnections(mem.id, mem.backend)"
+              >
+                {{ t('Подключить') }}
+              </button>
+            }
+          </div>
+        }
+        @for (wfId of readiness.requirements.subworkflowIds; track wfId) {
+          <div class="readiness-row">
+            <span>{{ t('Подграф:') }} {{ wfId }}</span>
+            @if (isSubworkflowSaved(wfId)) {
+              <span class="readiness-ok">✓</span>
+            } @else {
+              <span class="schedule-error">{{ t('не сохранён') }}</span>
+            }
+          </div>
+        }
+        @for (issue of readiness.missing; track issue.kind + ':' + issue.targetId) {
+          @if (issue.kind === 'compaction_workflow' || issue.kind === 'subworkflow') {
+            <div class="readiness-row">
+              <span class="schedule-error">{{ issue.message }}</span>
+            </div>
+          }
+        }
+      </section>
+    }
+    <section class="inspector-section" [attr.aria-label]="t('Условия завершения агента')">
+      <div class="publish-header">
+        <h2>{{ t('Условия завершения агента') }}</h2>
+        @if (docStore.diagram().stopPolicy) {
+          <span class="publish-badge">{{ t('активно') }}</span>
+        }
+      </div>
+      <div class="stop-policy-grid">
+        <label class="field"
+          >{{ t('Макс. циклов агента')
+          }}<input
+            #maxLoops
+            type="number"
+            [attr.aria-label]="t('Макс. циклов агента')"
+            min="0"
+            max="200"
+            [placeholder]="t('без лимита')"
+            [value]="docStore.diagram().stopPolicy?.maxLoops ?? ''"
+            (change)="updateStopPolicy({ maxLoops: optionalIntOrUndefined(maxLoops.value) ?? 0 })"
+        /></label>
+        <label class="field"
+          >{{ t('Бюджет токенов')
+          }}<input
+            #maxTokens
+            type="number"
+            [attr.aria-label]="t('Бюджет токенов агента')"
+            min="0"
+            max="10000000"
+            [placeholder]="t('без лимита')"
+            [value]="docStore.diagram().stopPolicy?.maxTokens ?? ''"
+            (change)="updateStopPolicy({ maxTokens: optionalIntOrUndefined(maxTokens.value) ?? 0 })"
+        /></label>
+        <label class="field"
+          >{{ t('Макс. время (сек)')
+          }}<input
+            #maxDurationSeconds
+            type="number"
+            [attr.aria-label]="t('Макс. время агента (сек)')"
+            min="0"
+            max="86400"
+            [placeholder]="t('без лимита')"
+            [value]="docStore.diagram().stopPolicy?.maxDurationSeconds ?? ''"
+            (change)="
+              updateStopPolicy({ maxDurationSeconds: optionalIntOrUndefined(maxDurationSeconds.value) ?? 0 })
+            "
+        /></label>
+        <label class="field"
+          >{{ t('Ошибок инструментов')
+          }}<input
+            #maxToolErrors
+            type="number"
+            [attr.aria-label]="t('Макс. ошибок инструментов')"
+            min="0"
+            max="50"
+            [placeholder]="t('без лимита')"
+            [value]="docStore.diagram().stopPolicy?.maxToolErrors ?? ''"
+            (change)="updateStopPolicy({ maxToolErrors: optionalIntOrUndefined(maxToolErrors.value) ?? 0 })"
+        /></label>
+      </div>
+      <label class="field"
+        >{{ t('Оператор стоп-сигнала')
+        }}<select
+          [attr.aria-label]="t('Оператор стоп-сигнала')"
+          [value]="docStore.diagram().stopPolicy?.goalOperator ?? 'contains'"
+          (change)="updateStopPolicy({ goalOperator: conditionOperatorValue($event) })"
+        >
+          <option value="contains">{{ t('Содержит') }}</option>
+          <option value="not_contains">{{ t('Не содержит') }}</option>
+          <option value="equals">{{ t('Равно') }}</option>
+          <option value="not_equals">{{ t('Не равно') }}</option>
+          <option value="regex">Regex</option>
+          <option value="json_path">{{ t('JSON-поле (путь=значение)') }}</option>
+        </select></label
+      >
+      <label class="field"
+        >{{ t('Стоп-сигнал в ответе')
+        }}<input
+          #goalValue
+          [attr.aria-label]="t('Стоп-сигнал в ответе')"
+          maxlength="2000"
+          [placeholder]="t('Например: DONE или done=true')"
+          [value]="docStore.diagram().stopPolicy?.goalValue ?? ''"
+          (change)="updateStopPolicy({ goalValue: goalValue.value })"
+      /></label>
+      <label class="field"
+        >{{ t('Действие при лимите')
+        }}<select
+          [attr.aria-label]="t('Действие при лимите')"
+          [value]="docStore.diagram().stopPolicy?.onLimit ?? 'completed'"
+          (change)="updateStopPolicy({ onLimit: stopOutcomeValue($event) })"
+        >
+          <option value="completed">{{ t('Мягко завершить с последним ответом') }}</option>
+          <option value="failed">{{ t('Остановить с ошибкой') }}</option>
+        </select></label
+      >
+    </section>
+    @if (docStore.revision() > 0) {
+      @defer (when docStore.revision() > 0; prefetch on idle) {
+        <app-workflow-ops-panel
+          [diagram]="docStore.diagram()"
+          [revision]="docStore.revision()"
+          [dirty]="docStore.dirty()"
+          [health]="!!runStore.health()"
+          [revisions]="graphs.revisions()"
+          [revisionsLoading]="graphs.revisionsLoading()"
+          [restoreBusy]="graphs.restoreBusy()"
+          [publishedEndpoints]="graphs.publishedEndpoints()"
+          [schedules]="graphs.schedules()"
+          (refreshRevisions)="graphs.loadRevisions()"
+          (restoreRevision)="graphs.restoreRevision($event)"
+          (endpointsChange)="graphs.publishedEndpoints.set($event)"
+          (schedulesChange)="graphs.schedules.set($event)"
+          (runsChanged)="runStore.refreshRuns()"
+          (notify)="ui.notify($event)"
+        />
+      }
+    }
+    <div class="inspector-section">
+      <h2>{{ t('Из чего складывается мысль') }}</h2>
+      <ol class="getting-started">
+        <li>
+          <span>1</span>
+          <div>
+            <strong>{{ t('Задача и контекст') }}</strong>
+            <p>{{ t('Определите вопрос, исходные факты и ограничения.') }}</p>
+          </div>
+        </li>
+        <li>
+          <span>2</span>
+          <div>
+            <strong>{{ t('Роли и направления') }}</strong>
+            <p>{{ t('Дайте узлам инструкции и свяжите их в нужном порядке.') }}</p>
+          </div>
+        </li>
+        <li>
+          <span>3</span>
+          <div>
+            <strong>{{ t('Исполнение и наблюдение') }}</strong>
+            <p>{{ t('Запустите задачу. Сравните входы, выходы и выбранные ветки.') }}</p>
+          </div>
+        </li>
+      </ol>
+    </div>
+    <div class="runtime-summary">
+      <span class="eyebrow">{{ t('ДВИЖОК ИСПОЛНЕНИЯ') }}</span
+      ><strong
+        >Pi Durable <span>{{ runStore.health()?.version || '—' }}</span></strong
+      >
+      <p>{{ t('Сохранённые шаги · SQLite') }}<br />{{ t('Продолжение после перезапуска') }}</p>
+      <button class="button secondary" (click)="graphs.openRunner()">
+        <svg class="icon small"><use href="#i-play" /></svg>{{ t('Открыть запуск') }}
+      </button>
+      <div class="mcp-status-bar">
+        <span>
+          @if (runStore.mcpServers().length) {
+            MCP: {{ connections.connectedMcpCount() }} / {{ runStore.mcpServers().length }}
+          } @else {
+            {{ t('MCP не настроен') }}
+          }
+        </span>
+        <div class="mcp-status-actions">
+          <button type="button" class="show-skipped" (click)="connections.openMcpManager()">
+            {{ t('Настроить MCP') }}
+          </button>
+          <button type="button" class="show-skipped" (click)="connections.reloadMcp()">
+            {{ t('Обновить MCP') }}
+          </button>
+        </div>
+      </div>
+    </div>
+  }
+</div>
+<div class="inspector-footer">
+  <kbd>V</kbd> {{ t('выделение') }} <span>·</span> <kbd>F</kbd> {{ t('весь граф') }}
+</div>

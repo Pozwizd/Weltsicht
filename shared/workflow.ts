@@ -1,33 +1,27 @@
-import { NODE_DEFINITIONS, nodeDefinition, defaultInputPort, isBranchNode } from './node-registry';
+import {
+  NODE_DEFINITIONS,
+  nodeDefinition,
+  defaultInputPort,
+  isBranchNode,
+  type NodeType,
+} from './node-registry';
+import {
+  isValidProviderId,
+  MAX_MEMORY_PUSH_TOKENS,
+  resolveMemoryConnectionId,
+  type ConditionOperator,
+  type NodeConfig,
+  type ToolExecutionModeChoice,
+} from './node-config';
 import { getActiveLocale, tr, type Locale } from './i18n';
 import { getDefaultModel } from './defaults';
+export * from './node-config';
 export * from './node-registry';
 export * from './i18n';
 export { layoutDiagram } from './layout';
 export type ShapeKind = 'process' | 'decision' | 'terminal' | 'note';
 export type NodeColor = 'sage' | 'blue' | 'amber' | 'rose' | 'slate';
 export type LineStyle = 'curve' | 'straight';
-export type NodeType =
-  | 'input'
-  | 'context'
-  | 'agent'
-  | 'condition'
-  | 'output'
-  | 'wait'
-  | 'collect'
-  | 'transform'
-  | 'approval'
-  | 'compact'
-  | 'memory_canon'
-  | 'memory_state'
-  | 'memory_wiki'
-  | 'memory_rag'
-  | 'memory_experiential'
-  | 'memory_custom'
-  | 'compaction_sliding'
-  | 'compaction_structured'
-  | 'compaction_llm'
-  | 'compaction_custom';
 export const MEMORY_NODE_TYPES = [
   'memory_canon',
   'memory_state',
@@ -78,7 +72,6 @@ export {
   requiresMemoryConnection,
 } from './memory-backends';
 export type { ExternalMemoryBackend, LocalMemoryBackend, MemoryBackend } from './memory-backends';
-export const MAX_MEMORY_PUSH_TOKENS = 2500;
 export const WARN_MEMORY_PUSH_TOKENS = 1500;
 export type MemoryConnectionStatus = {
   id: string;
@@ -88,10 +81,7 @@ export type MemoryConnectionStatus = {
   hasSecret: boolean;
   configured: boolean;
 };
-export type SessionMode = 'isolated' | 'shared' | 'forked';
-export type ToolExecutionModeChoice = 'direct' | 'codemode' | 'tool_search';
 export const TOOL_EXECUTION_MODES: readonly ToolExecutionModeChoice[] = ['direct', 'codemode', 'tool_search'];
-export type ConditionOperator = 'contains' | 'not_contains' | 'equals' | 'not_equals' | 'regex' | 'json_path';
 export const CONDITION_OPERATORS: readonly ConditionOperator[] = [
   'contains',
   'not_contains',
@@ -119,40 +109,6 @@ export type RunStopReasonKind =
 export type RunStopReason = {
   kind: RunStopReasonKind;
   message: string;
-};
-export type NodeConfig = {
-  instructions: string;
-  prompt: string;
-  provider: string;
-  model: string;
-  thinkingLevel: 'off' | 'low' | 'medium' | 'high';
-  sessionMode: SessionMode;
-  toolExecutionMode: ToolExecutionModeChoice;
-  maxTurns: number;
-  responseFormat: 'text' | 'json';
-  outputSchema: string;
-  yieldCheckOperator: ConditionOperator;
-  yieldCheckValue: string;
-  compactionStrategy: 'default' | 'prune_tools' | 'structured_memory' | 'custom_prompt' | 'workflow';
-  compactionWorkflowId?: string;
-  compactionReserveTokens: number;
-  compactionKeepRecentTokens: number;
-  compactionBackgroundTokens: number;
-  compactionFlushToMemory: 'on' | 'off';
-  customTypeId?: string;
-  text: string;
-  source: 'input' | 'previous';
-  operator: ConditionOperator;
-  value: string;
-  seconds: number;
-  maxIterations: number;
-  tools: string[];
-  memoryBackend: MemoryBackend;
-  memoryConnectionId: string;
-  memorySourcePath: string;
-  memoryPushTokens: number;
-  memoryRawLedger: 'on' | 'off';
-  memoryStreamScope: 'dialogue' | 'repo_docs' | 'user_profile';
 };
 export type CanvasNode = {
   id: string;
@@ -555,11 +511,6 @@ export type RuntimeHealth = {
 };
 export type ValidationIssue = { nodeId: string | null; message: string };
 
-export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-export function isValidProviderId(value: string): boolean {
-  return PROVIDER_ID_PATTERN.test(value);
-}
-
 export type CustomMemoryTypeSpec = {
   id: string;
   name: string;
@@ -610,9 +561,6 @@ export function localizeColors(
 ): { id: NodeColor; name: string; hex: string; fill: string }[] {
   if (locale === 'ru') return COLORS;
   return COLORS.map((color) => ({ ...color, name: tr(color.name, locale) }));
-}
-export function resolveMemoryConnectionId(node: Pick<CanvasNode, 'config'>): string {
-  return node.config.memoryConnectionId.trim() || `${node.config.memoryBackend}-default`;
 }
 export function defaultMemorySlots(type: MemoryNodeType, backend?: MemoryBackend): MemorySlot[] {
   if (type === 'memory_canon') return ['onCycleBoot'];
@@ -694,69 +642,7 @@ export function makeNode(
   locale: Locale = getActiveLocale(),
 ): CanvasNode {
   const definition = nodeDefinition(type, locale);
-  const config = defaultConfig(locale);
-  if (type === 'output' || type === 'transform') config.text = '{{previous}}';
-  if (type === 'approval') {
-    config.text = tr('Проверьте результат и выберите, продолжать ли работу.\n\n{{previous}}', locale);
-    config.seconds = 0;
-  }
-  if (type === 'compact') {
-    config.compactionStrategy = 'structured_memory';
-    config.text = '';
-  }
-  if (type === 'memory_canon') {
-    config.memoryBackend = 'markdown_inline';
-    config.memorySourcePath = 'SOUL.md';
-    config.memoryPushTokens = 0;
-    config.text = tr('# Правила и инварианты агента\n- Действуй точно в рамках задачи.', locale);
-  } else if (type === 'memory_state') {
-    config.memoryBackend = 'sqlite_local';
-    config.memoryRawLedger = 'on';
-    config.memoryPushTokens = 500;
-  } else if (type === 'memory_wiki') {
-    config.memoryBackend = 'markdown_wiki';
-    config.memorySourcePath = 'project-wiki';
-    config.memoryStreamScope = 'repo_docs';
-    config.memoryPushTokens = 400;
-    config.text = tr('# Index Wiki\n- [hot](hot.md) — актуальная карта проекта', locale);
-  } else if (type === 'memory_rag') {
-    config.memoryBackend = 'local_bm25';
-    config.memoryPushTokens = 0;
-  } else if (type === 'memory_experiential') {
-    config.memoryBackend = 'hindsight';
-    config.memoryConnectionId = 'hindsight-main';
-    config.memorySourcePath = 'default-bank';
-    config.memoryStreamScope = 'user_profile';
-    config.memoryPushTokens = 600;
-  } else if (type === 'memory_custom') {
-    config.memoryBackend = 'http_webhook';
-    config.memoryPushTokens = 400;
-  } else if (type === 'compaction_sliding') {
-    config.compactionStrategy = 'default';
-    config.compactionReserveTokens = 16384;
-    config.compactionKeepRecentTokens = 20000;
-    config.compactionBackgroundTokens = 0;
-    config.compactionFlushToMemory = 'on';
-  } else if (type === 'compaction_structured') {
-    config.compactionStrategy = 'structured_memory';
-    config.compactionReserveTokens = 16384;
-    config.compactionKeepRecentTokens = 20000;
-    config.compactionBackgroundTokens = 0;
-    config.compactionFlushToMemory = 'on';
-  } else if (type === 'compaction_llm') {
-    config.compactionStrategy = 'custom_prompt';
-    config.compactionReserveTokens = 16384;
-    config.compactionKeepRecentTokens = 20000;
-    config.compactionBackgroundTokens = 0;
-    config.compactionFlushToMemory = 'on';
-    config.text = tr('Сожми историю диалога, сохранив ключевые факты, решения и открытые задачи.', locale);
-  } else if (type === 'compaction_custom') {
-    config.compactionStrategy = 'custom_prompt';
-    config.compactionReserveTokens = 16384;
-    config.compactionKeepRecentTokens = 20000;
-    config.compactionBackgroundTokens = 0;
-    config.compactionFlushToMemory = 'on';
-  }
+  const config = { ...defaultConfig(locale), ...definition.defaults?.(locale) };
   return {
     id: crypto.randomUUID(),
     schemaVersion: definition.version,
@@ -1436,85 +1322,13 @@ export function validateWorkflow(graph: Diagram, locale: Locale = getActiveLocal
           !Number.isFinite(value) ||
           value < (field.min ?? 0) ||
           value > (field.max ?? 86400) ||
-          ((field.key === 'maxIterations' ||
-            field.key === 'memoryPushTokens' ||
-            field.key === 'compactionReserveTokens' ||
-            field.key === 'compactionKeepRecentTokens' ||
-            field.key === 'compactionBackgroundTokens') &&
-            !Number.isInteger(value)))
+          (field.integer && !Number.isInteger(value)))
       )
-        add(
-          node.id,
-          field.key === 'maxIterations'
-            ? 'Лимит итераций цикла должен быть от 1 до 50.'
-            : field.key === 'maxTurns'
-              ? 'Лимит шагов инструментов должен быть от 0 до 50.'
-              : field.key === 'memoryPushTokens'
-                ? `Лимит Push-впрыска должен быть от 0 до ${MAX_MEMORY_PUSH_TOKENS} токенов.`
-                : field.key === 'compactionReserveTokens'
-                  ? 'Порог reserveTokens должен быть от 1000 до 200000.'
-                  : field.key === 'compactionKeepRecentTokens'
-                    ? 'Параметр keepRecentTokens должен быть от 500 до 100000.'
-                    : field.key === 'compactionBackgroundTokens'
-                      ? 'Параметр backgroundTokens должен быть от 0 до 200000.'
-                      : 'Некорректная длительность.',
-        );
+        add(node.id, field.rangeError ?? 'Некорректная длительность.');
       if (typeof value === 'string' && value.length > (field.max ?? 20000))
         add(node.id, `Слишком длинное значение «${fieldLabel}».`);
     }
-    if (isMemoryNode(node.type)) {
-      if (node.config.memoryConnectionId && !/^[a-zA-Z0-9_-]{1,80}$/.test(node.config.memoryConnectionId))
-        add(node.id, 'Некорректный ID подключения памяти.');
-      if (
-        node.config.memorySourcePath &&
-        (node.config.memorySourcePath.includes('..') || node.config.memorySourcePath.includes('\0'))
-      )
-        add(node.id, 'Некорректный путь источника памяти.');
-    }
-    if (node.type === 'agent' && !isValidProviderId(node.config.provider))
-      add(node.id, 'Некорректный идентификатор провайдера.');
-    if (node.type === 'agent' && node.config.outputSchema?.trim()) {
-      try {
-        const schemaObj: unknown = JSON.parse(node.config.outputSchema);
-        if (!schemaObj || typeof schemaObj !== 'object' || Array.isArray(schemaObj)) {
-          add(node.id, 'JSON Schema ответа должна быть корректным JSON-объектом.');
-        }
-      } catch {
-        add(node.id, 'JSON Schema ответа должна быть корректным JSON-объектом.');
-      }
-    }
-    if (
-      node.type === 'agent' &&
-      node.config.yieldCheckOperator === 'regex' &&
-      node.config.yieldCheckValue?.trim()
-    ) {
-      if (node.config.yieldCheckValue.length > 500) {
-        add(node.id, 'Регулярное выражение в проверке ответа (onYield) не должно превышать 500 символов.');
-      } else {
-        try {
-          new RegExp(node.config.yieldCheckValue, 'i');
-        } catch {
-          add(node.id, 'Некорректное регулярное выражение в проверке ответа (onYield).');
-        }
-      }
-    }
-    if (node.type === 'condition' && node.config.operator === 'regex' && node.config.value.trim()) {
-      if (node.config.value.length > 500) {
-        add(node.id, 'Регулярное выражение в условии не должно превышать 500 символов.');
-      } else {
-        try {
-          new RegExp(node.config.value, 'i');
-        } catch {
-          add(node.id, 'Некорректное регулярное выражение в условии.');
-        }
-      }
-    }
-    if (
-      (node.type === 'compact' || isCompactionNode(node.type)) &&
-      node.config.compactionWorkflowId &&
-      !/^[a-zA-Z0-9_-]{1,100}$/.test(node.config.compactionWorkflowId)
-    )
-      add(node.id, 'Некорректный идентификатор графа-компрессора.');
+    definition.validate?.(node.config, (message) => add(node.id, message));
     if (node.config.tools.length > 200) add(node.id, 'Слишком много инструментов у одного узла (до 200).');
     for (const toolName of node.config.tools) {
       if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(toolName)) {

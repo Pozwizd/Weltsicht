@@ -19,6 +19,7 @@ import type { Worldview, WorldviewPhaseType } from '../shared/worldview.js';
 import type { MemoryBinding, createMemoryEngine } from './memory-engine.js';
 import { MemoryBindingsDoc } from './memory-engine.js';
 import { SessionDoc, SessionCtxDoc } from './sessions.js';
+import { tr } from './locale.js';
 import { SessionWorldviewDoc, SLIDING_MARKER, type SessionWorldviewState } from './session-worldview.js';
 
 type MemoryEngine = ReturnType<typeof createMemoryEngine>;
@@ -94,10 +95,15 @@ export function createWorldviewSessionRuntime(deps: WorldviewRuntimeDeps) {
       .map((message) => ({ role: message.role, text: textOf(message) }));
   };
 
-  const complete = async (conversationId: number, system: string, user: string): Promise<string> => {
+  const complete = async (
+    conversationId: number,
+    locale: Worldview['metadata']['locale'],
+    system: string,
+    user: string,
+  ): Promise<string> => {
     const session = await sessionOf(conversationId);
     const model = session ? deps.models.getModel(session.provider, session.model) : undefined;
-    if (!model) throw new Error('Модель сессии недоступна.');
+    if (!model) throw new Error(tr('Модель сессии недоступна.', locale));
     const response = await deps.models.completeSimple(model, {
       messages: [
         { role: 'system', content: system, timestamp: now() },
@@ -110,7 +116,7 @@ export function createWorldviewSessionRuntime(deps: WorldviewRuntimeDeps) {
       .join('\n')
       .trim();
     if (response.stopReason !== 'stop' || !text)
-      throw new Error(response.errorMessage || 'Пустой ответ модели.');
+      throw new Error(response.errorMessage || tr('Пустой ответ модели.', locale));
     return text;
   };
 
@@ -145,13 +151,14 @@ export function createWorldviewSessionRuntime(deps: WorldviewRuntimeDeps) {
       history
         .slice(-20)
         .map((item) => item.role + ': ' + item.text)
-        .join('\n\n') || 'Истории пока нет.';
+        .join('\n\n') || tr('Истории пока нет.', worldview.metadata.locale);
     let ok = true;
     let output = '';
     let error: string | undefined;
     try {
       output = await complete(
         conversationId,
+        worldview.metadata.locale,
         compileSystemPrompt(worldview, state.mode) + '\n\n## ' + type + '\n' + phase.prompt,
         [material, ...state.reflections.map((item) => 'reflection: ' + item)].join('\n\n'),
       );
@@ -284,7 +291,13 @@ export function createWorldviewSessionRuntime(deps: WorldviewRuntimeDeps) {
       ? await deps.memory.buildBeforeStepPush(bindings, scope, query, context).catch(() => '')
       : '';
     const reflection = state.reflections?.at(-1);
-    const block = [boot, push, reflection ? '## Рефлексия\n' + reflection : ''].filter(Boolean).join('\n\n');
+    const block = [
+      boot,
+      push,
+      reflection ? tr('## Рефлексия\n', state.snapshot.metadata.locale) + reflection : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     if (!block) return undefined;
     const messages = [...request.messages];
     let index = 0;
@@ -308,7 +321,7 @@ export function createWorldviewSessionRuntime(deps: WorldviewRuntimeDeps) {
     const state = await load(Number(api.conversationId), context);
     if (state?.snapshot?.compaction.strategy !== 'sliding') return undefined;
     // sliding = drop old history without a summary (same meaning as the portable runtime).
-    return { kind: 'summary' as const, summary: SLIDING_MARKER };
+    return { kind: 'summary' as const, summary: tr(SLIDING_MARKER, state.snapshot.metadata.locale) };
   };
 
   const extension = defineExtension({

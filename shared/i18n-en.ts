@@ -456,9 +456,11 @@ export const EN_EXACT: Record<string, string> = {
   байт: 'bytes',
   'Читает содержимое указанного документа из локальной базы знаний по точному имени файла.':
     'Reads the contents of a specified document from the local knowledge base by exact filename.',
+  'Имя файла из базы знаний (например, policy.md).': 'Knowledge base filename (e.g. policy.md).',
   'Ошибка чтения файла.': 'Error reading file.',
   'Загружает текстовое содержимое или JSON по публичной HTTPS-ссылке.':
     'Fetches text or JSON content from a public HTTPS URL.',
+  'Публичный HTTPS URL для чтения.': 'Public HTTPS URL to fetch.',
   'Не удалось загрузить страницу.': 'Failed to fetch page.',
   'Допустимы только безопасные имена .md файлов без подкаталогов.':
     'Only safe .md filenames without subdirectories are allowed.',
@@ -470,6 +472,41 @@ export const EN_EXACT: Record<string, string> = {
   'Укажите непустой поисковый запрос.': 'Provide a non-empty search query.',
   'Совпадений в локальной базе и Wiki не найдено.': 'No matches found in the local knowledge base or Wiki.',
   'Хранилище опыта недоступно.': 'Experience store is unavailable.',
+  'Читает значение переменной из State & Ledger текущего графа/цикла.':
+    'Reads a variable from State & Ledger for the current workflow or cycle.',
+  'Имя переменной стейта.': 'State variable name.',
+  'Сохраняет точную переменную в State & Ledger.': 'Saves a variable verbatim in State & Ledger.',
+  'Ключ переменной.': 'Variable key.',
+  'Строковое значение.': 'String value.',
+  'Возвращает последние записи сырого журнала ходов (raw_events) из State & Ledger.':
+    'Returns the latest entries from the raw turn log (raw_events) in State & Ledger.',
+  'Сколько последних событий вернуть (1..30).': 'Number of recent events to return (1–30).',
+  'Список Markdown-страниц подключённой Living Wiki проекта.':
+    'Lists Markdown pages in the project’s connected Living Wiki.',
+  'Читает Markdown-страницу Living Wiki (например, index.md, hot.md, architecture.md).':
+    'Reads a Living Wiki Markdown page (e.g. index.md, hot.md, architecture.md).',
+  'Имя .md файла внутри каталога Wiki.': 'Name of the .md file in the Wiki directory.',
+  'Создаёт или обновляет Markdown-страницу Living Wiki.': 'Creates or updates a Living Wiki Markdown page.',
+  'Имя .md файла внутри Wiki.': 'Name of the .md file in the Wiki.',
+  'Новое содержимое Markdown.': 'New Markdown content.',
+  'Поиск по справочным документам и базе знаний через подключённый Reference RAG.':
+    'Searches reference documents and the knowledge base using the connected Reference RAG.',
+  'Поисковый запрос.': 'Search query.',
+  'Максимум фрагментов (1..10).': 'Maximum number of excerpts (1–10).',
+  'Запрашивает ментальные модели и факты опыта из Experiential Memory.':
+    'Retrieves mental models and facts from Experiential Memory.',
+  'Запрос по прошлому опыту или предпочтениям.': 'Query about past experience or preferences.',
+  'Фиксирует важный факт опыта или предпочтение в Experiential Memory.':
+    'Records an important fact or preference in Experiential Memory.',
+  'Факт или наблюдение для долгой памяти.': 'Fact or observation for long-term memory.',
+  'Категория (experience, world, mental_model).': 'Category (experience, world, mental_model).',
+  'Запрашивает данные из подключённого пользовательского модуля памяти (HTTP Webhook / API).':
+    'Queries the connected custom memory module (HTTP webhook / API).',
+  'Поисковый запрос или ключ для внешней памяти.': 'Search query or key for external memory.',
+  'Сохраняет факт или запись в подключённый пользовательский модуль памяти (HTTP Webhook / API).':
+    'Saves a fact or entry to the connected custom memory module (HTTP webhook / API).',
+  'Текст факта или записи для сохранения.': 'Text of the fact or entry to save.',
+  'Категория или тег записи.': 'Entry category or tag.',
   'State & Ledger не подключён.': 'State & Ledger is not connected.',
   'State & Ledger недоступен.': 'State & Ledger is unavailable.',
   Сохранено: 'Saved',
@@ -530,6 +567,7 @@ export const EN_EXACT: Record<string, string> = {
   'Некорректная модель.': 'Invalid model.',
   'Некорректный граф.': 'Invalid workflow.',
   'Некорректная версия или идентификатор графа.': 'Invalid workflow version or ID.',
+  'Некорректная версия графа.': 'Invalid workflow revision.',
   'Некорректный номер версии графа.': 'Invalid workflow revision number.',
   'Ожидался массив cases.': 'Expected an array of cases.',
   'Укажите сохранённую версию графа.': 'Specify a saved workflow revision.',
@@ -579,6 +617,7 @@ export const EN_EXACT: Record<string, string> = {
   'Превышен лимит: 200 шагов за запуск.': 'Execution limit exceeded: 200 steps per run.',
   'Шаг остановлен.': 'Step aborted.',
   'Ошибка шага.': 'Step failed.',
+  'Ошибка исполнения графа.': 'Workflow execution failed.',
   'Невозможно разрешить зависимости графа.': 'Unable to resolve workflow dependencies.',
   'Достигнуто стоп-условие агента по ответу.': 'Agent response stop condition reached.',
   'Потерян сохранённый запрос подтверждения.': 'Persisted approval request lost.',
@@ -592,6 +631,7 @@ export const EN_EXACT: Record<string, string> = {
     'Selected step is missing from the parent run snapshot or current graph.',
   'Запуск не найден.': 'Run not found.',
   'Некорректная модель переопределения прогона.': 'Invalid run modelOverride.',
+  'Некорректное переопределение модели для прогона.': 'Invalid model override for the run.',
   'Этот идентификатор запуска уже использован с другими данными.':
     'This requestId was already used with a different payload.',
   'Сначала сохраните граф.': 'Save the workflow first.',
@@ -611,6 +651,7 @@ export const EN_EXACT: Record<string, string> = {
     'Cannot call a workflow with unlimited-timeout approval as a tool.',
   '(пустой результат)': '(empty result)',
   'Сохранённые графы-агенты Weltsicht': 'Saved Weltsicht Sub-workflows',
+  'Входная задача или запрос для дочернего графа-агента.': 'Input task or query for the sub-workflow agent.',
   'Укажите сохранённый граф для запуска хода сессии.': 'Specify a saved workflow for the session turn.',
   'Некорректный адрес API (slug).': 'Invalid API endpoint slug.',
   'Опубликованный endpoint не найден.': 'Published endpoint not found.',
@@ -620,6 +661,7 @@ export const EN_EXACT: Record<string, string> = {
   'Некорректный идентификатор запроса (requestId).': 'Invalid requestId.',
   'Связанный граф не найден.': 'Linked workflow not found.',
   'Событие отфильтровано условием webhook-триггера.': 'Event filtered out by webhook trigger.',
+  'Событие отфильтровано webhook-триггером.': 'Event filtered out by webhook trigger.',
   'Этот запланированный запуск уже выполняется.': 'This scheduled run is already in progress.',
   'Расписание не найдено.': 'Schedule not found.',
   'Ошибка запуска по расписанию.': 'Scheduled execution failed.',
@@ -639,6 +681,8 @@ export const EN_EXACT: Record<string, string> = {
   'Некорректный идентификатор расписания.': 'Invalid schedule ID.',
   'Интервал должен быть от 1 до 10080 минут.': 'Interval must be between 1 and 10080 minutes.',
   'Дни недели должны быть числами от 0 до 6.': 'Active days must be integers between 0 and 6.',
+  'Начальный час окна': 'Window start hour',
+  'Конечный час окна': 'Window end hour',
   'Укажите оба часа активного окна (начало и конец).':
     'Specify both start and end hours for the active window.',
   'Максимум запусков расписания должен быть от 1 до 10000.': 'Schedule maxRuns must be between 1 and 10000.',
@@ -689,6 +733,16 @@ export const EN_EXACT: Record<string, string> = {
 
   // === server/sessions.ts ===
   'Новая сессия': 'New Session',
+  'Некорректная стратегия сжатия.': 'Invalid compaction strategy.',
+  'Некорректный провайдер.': 'Invalid provider.',
+  'Взгляды на мир недоступны.': 'Worldviews are unavailable.',
+  'Режим взгляда на мир должен быть chat или agent.': 'Worldview mode must be chat or agent.',
+  'Модель сессии недоступна.': 'The session model is unavailable.',
+  'Пустой ответ модели.': 'The model returned an empty response.',
+  'Истории пока нет.': 'No history yet.',
+  '## Рефлексия\n': '## Reflection\n',
+  '[Weltsicht] Скользящее окно: ранняя часть диалога отброшена без сводки.':
+    '[Weltsicht] Sliding window: earlier conversation turns were discarded without a summary.',
   форк: 'fork',
   Прочитаны: 'Read',
   Изменены: 'Modified',
@@ -2349,6 +2403,10 @@ export const EN_PATTERNS: EnPatternRule[] = [
     replace: (_, id) => `RAG server ${id} returned no results or is unavailable.`,
   },
   {
+    match: /^Не удалось записать факт в ([^ ]+) \((.+)\)\.$/,
+    replace: (_, backend, id) => `Failed to save fact to ${backend} (${id}).`,
+  },
+  {
     match: /^Факт сохранён в ([^ ]+) \((.+)\)\.$/,
     replace: (_, backend, id) => `Fact saved to ${backend} (${id}).`,
   },
@@ -2473,7 +2531,11 @@ export const EN_PATTERNS: EnPatternRule[] = [
   },
   {
     match: /^(.+) должен быть целым числом от 0 до 23\.$/,
-    replace: (_, label) => `${label} must be an integer between 0 and 23.`,
+    replace: (_, label) => `${EN_EXACT[label] ?? label} must be an integer between 0 and 23.`,
+  },
+  {
+    match: /^Кейс (\d+)$/,
+    replace: (_, n) => `Case ${n}`,
   },
   {
     match: /^Кейс (\d+): укажите входной текст до 20 000 символов\.$/,

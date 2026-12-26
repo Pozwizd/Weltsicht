@@ -1,0 +1,508 @@
+<div class="editor-topbar">
+  <div class="canvas-breadcrumb">
+    <button
+      class="icon-button mobile-library"
+      [attr.aria-label]="t('Открыть библиотеку')"
+      (click)="ui.sidebarOpen.set(!ui.sidebarOpen()); ui.inspectorOpen.set(false)"
+    >
+      <svg class="icon"><use href="#i-grid" /></svg></button
+    ><svg class="icon breadcrumb-icon"><use href="#i-flow" /></svg><span>{{ t('Граф мышления') }}</span
+    ><svg class="icon small"><use href="#i-chevron" /></svg
+    ><strong>{{ docStore.revision() ? 'v' + docStore.revision() : t('Черновик') }}</strong>
+    @if (docStore.dirty()) {
+      <span class="draft-dot" [title]="t('Есть изменения в черновике')"></span>
+    }
+  </div>
+  <div class="editor-topbar-right">
+    <button
+      class="validation-button"
+      [class.has-issues]="ui.showValidation() && docStore.issues().length"
+      (click)="ui.showValidation.set(!ui.showValidation())"
+    >
+      <svg class="icon small"><use href="#i-check" /></svg
+      >{{
+        ui.showValidation()
+          ? docStore.issues().length
+            ? docStore.issues().length + ' ' + t('замечаний')
+            : t('Граф готов')
+          : t('Проверить граф')
+      }}</button
+    ><button
+      class="icon-button mobile-inspector"
+      [attr.aria-label]="t('Открыть свойства')"
+      (click)="ui.inspectorOpen.set(!ui.inspectorOpen()); ui.sidebarOpen.set(false)"
+    >
+      <svg class="icon"><use href="#i-settings" /></svg>
+    </button>
+  </div>
+</div>
+<div class="canvas-container">
+  <div
+    #canvas
+    class="canvas"
+    role="region"
+    tabindex="0"
+    [attr.aria-label]="t('Холст')"
+    [class.create-mode]="editor.tool() === 'create'"
+    [class.link-mode]="editor.tool() === 'link'"
+    [class.hand-mode]="editor.tool() === 'hand'"
+    [style.background-size]="24 * viewport.view().zoom + 'px ' + 24 * viewport.view().zoom + 'px'"
+    [style.background-position]="viewport.view().x + 'px ' + viewport.view().y + 'px'"
+    [style.--grid-dot]="viewport.view().zoom * 0.8 + 'px'"
+    (click)="onCanvasClick($event)"
+    (dblclick)="onCanvasDoubleClick($event)"
+    (contextmenu)="openCanvasContext($event)"
+    (pointerdown)="onCanvasPointerDown($event)"
+    (pointermove)="onPointerMove($event)"
+    (pointerup)="onPointerUp($event)"
+    (pointercancel)="onPointerCancel()"
+    (wheel)="onWheel($event)"
+  >
+    <div
+      class="scene"
+      [style.transform]="viewport.sceneTransform()"
+      [style.width.px]="worldW"
+      [style.height.px]="worldH"
+    >
+      <svg
+        class="links"
+        [attr.viewBox]="'0 0 ' + worldW + ' ' + worldH"
+        [attr.width]="worldW"
+        [attr.height]="worldH"
+        [attr.aria-label]="t('Связи графа')"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto"
+          >
+            <path d="M 0 1 L 9 5 L 0 9" />
+          </marker>
+          <marker
+            id="arrow-selected"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto"
+          >
+            <path d="M 0 1 L 9 5 L 0 9" />
+          </marker>
+        </defs>
+        @for (link of editor.linkPaths(); track link.id) {
+          <g
+            class="link-group"
+            [class.selected]="editor.selectedLink()?.id === link.id"
+            [class.loop-link]="link.loop"
+            [class.memory-link]="link.targetPort === 'memory'"
+            [class.compaction-link]="link.targetPort === 'compaction'"
+            role="button"
+            tabindex="0"
+            [attr.aria-label]="t('Связь:') + ' ' + (link.label || t('основной выход'))"
+            (click)="editor.selectLink($event, link.id)"
+            (keydown.enter)="editor.selectLink($event, link.id)"
+            (contextmenu)="openCanvasContext($event, 'link', link.id)"
+          >
+            <path class="link-hit" [attr.d]="link.d" />
+            <path
+              class="link"
+              [attr.d]="link.d"
+              [attr.stroke-dasharray]="link.dashed ? '7 5' : null"
+              [attr.marker-end]="
+                editor.selectedLink()?.id === link.id ? 'url(#arrow-selected)' : 'url(#arrow)'
+              "
+            />
+            @if (link.label) {
+              <rect
+                class="link-label-bg"
+                [attr.x]="link.x - 50"
+                [attr.y]="link.y - 12"
+                width="100"
+                height="24"
+                rx="7"
+              />
+              <text class="link-label" [attr.x]="link.x" [attr.y]="link.y + 4" text-anchor="middle">
+                {{ link.label.length > 16 ? link.label.slice(0, 15) + '…' : link.label }}
+              </text>
+            }
+          </g>
+        }
+        @if (connectionPreview(); as preview) {
+          <path
+            class="connection-preview"
+            [attr.d]="
+              'M ' +
+              preview.x1 +
+              ' ' +
+              preview.y1 +
+              ' C ' +
+              (preview.x1 + 80) +
+              ' ' +
+              preview.y1 +
+              ', ' +
+              (preview.x2 - 80) +
+              ' ' +
+              preview.y2 +
+              ', ' +
+              preview.x2 +
+              ' ' +
+              preview.y2
+            "
+          />
+        }
+      </svg>
+      @for (node of docStore.nodes(); track node.id) {
+        <article
+          class="element thinking-node"
+          [class.memory-node]="isMemoryNode(node.type)"
+          [class.compaction-node]="isCompactionNode(node.type)"
+          [attr.data-type]="node.type"
+          [attr.data-node-id]="node.id"
+          [attr.data-color]="node.color"
+          [class.selected]="editor.selectedNodeIds().includes(node.id)"
+          [class.source]="editor.linkFrom() === node.id"
+          [class.node-invalid]="nodeHasIssue(node.id)"
+          [attr.data-status]="nodeStep(node.id)?.status"
+          [style.left.px]="node.x"
+          [style.top.px]="node.y"
+          role="button"
+          tabindex="0"
+          [attr.aria-label]="t('Узел:') + ' ' + node.label"
+          [attr.aria-pressed]="editor.selectedNodeIds().includes(node.id)"
+          (click)="$event.stopPropagation()"
+          (pointerdown)="onPointerDown($event, node.id)"
+          (dblclick)="startEditing($event, node.id)"
+          (contextmenu)="openCanvasContext($event, 'node', node.id)"
+          (keydown.enter)="activateNode(node.id); $event.stopPropagation()"
+          (keydown.space)="activateNode(node.id); $event.preventDefault(); $event.stopPropagation()"
+        >
+          <div class="thinking-node-heading">
+            <span class="node-icon"
+              ><svg class="icon"><use [attr.href]="'#i-' + editor.definition(node.type).icon" /></svg></span
+            ><span class="thinking-node-type">{{ editor.definition(node.type).name }}</span>
+            @if (node.type === 'agent' && node.config.sessionMode && node.config.sessionMode !== 'isolated') {
+              <span class="node-session-badge">{{
+                t(node.config.sessionMode === 'shared' ? 'общая' : 'форк')
+              }}</span>
+            }
+            @if (nodeStep(node.id); as step) {
+              <span class="node-status" [title]="statusLabel(step.status)">{{
+                step.status === 'completed' ? '✓' : step.status === 'failed' ? '!' : '●'
+              }}</span>
+            }
+          </div>
+          @if (editor.editing() === node.id) {
+            <input
+              #nodeName
+              class="node-name-input"
+              [attr.aria-label]="t('Редактировать название узла')"
+              maxlength="120"
+              [value]="node.label"
+              (change)="editor.updateNode({ label: nodeName.value }, node.id)"
+              (blur)="editor.editing.set(null)"
+              (keydown.enter)="$any($event.target).blur()"
+              (keydown.escape)="editor.editing.set(null); $event.stopPropagation()"
+            />
+          } @else {
+            <span class="thinking-node-label">{{ node.label || t('Без названия') }}</span>
+          }
+          <span class="thinking-node-summary">{{ nodeSummary(node) }}</span>
+          @if (editor.definition(node.type).inputs.length > 0) {
+            <button
+              class="input-port"
+              [title]="editor.definition(node.type).inputs[0]?.name || t('Вход')"
+              [attr.aria-label]="t('Вход узла') + ' ' + node.label"
+              (pointerdown)="$event.stopPropagation()"
+              (click)="pickTarget(node.id, $event)"
+            ></button>
+          }
+          @if (node.type === 'agent') {
+            <button
+              class="input-port compaction-port"
+              [title]="t('Вход сжатия контекста (Сжатие)')"
+              [attr.aria-label]="t('Вход сжатия узла') + ' ' + node.label"
+              (pointerdown)="$event.stopPropagation()"
+              (click)="pickTarget(node.id, $event)"
+            ></button>
+          }
+          @if (isBranchNode(node.type)) {
+            <button
+              class="output-port branch-true"
+              [attr.aria-label]="t('Ветка Да:') + ' ' + node.label"
+              (pointerdown)="startConnection($event, node.id, 'true')"
+              (click)="onPortClick(node.id, $event, 'true')"
+            >
+              <span>{{ t('да') }}</span></button
+            ><button
+              class="output-port branch-false"
+              [attr.aria-label]="t('Ветка Нет:') + ' ' + node.label"
+              (pointerdown)="startConnection($event, node.id, 'false')"
+              (click)="onPortClick(node.id, $event, 'false')"
+            >
+              <span>{{ t('нет') }}</span>
+            </button>
+            <button
+              class="node-next next-true"
+              [attr.aria-label]="t('Добавить шаг в ветку Да:') + ' ' + node.label"
+              [title]="t('Добавить шаг в ветку «Да»')"
+              (pointerdown)="$event.stopPropagation()"
+              (click)="menuStore.addNext(node.id, $event, 'true')"
+            >
+              <svg class="icon small"><use href="#i-plus" /></svg>
+            </button>
+            <button
+              class="node-next next-false"
+              [attr.aria-label]="t('Добавить шаг в ветку Нет:') + ' ' + node.label"
+              [title]="t('Добавить шаг в ветку «Нет»')"
+              (pointerdown)="$event.stopPropagation()"
+              (click)="menuStore.addNext(node.id, $event, 'false')"
+            >
+              <svg class="icon small"><use href="#i-plus" /></svg>
+            </button>
+          } @else if (node.type !== 'output') {
+            <button
+              class="output-port"
+              [attr.aria-label]="t('Выход узла') + ' ' + node.label"
+              (pointerdown)="startConnection($event, node.id)"
+              (click)="onPortClick(node.id, $event)"
+            ></button>
+            <button
+              class="node-next"
+              [attr.aria-label]="t('Добавить следующий шаг:') + ' ' + node.label"
+              [title]="t('Добавить следующий шаг')"
+              (pointerdown)="$event.stopPropagation()"
+              (click)="menuStore.addNext(node.id, $event)"
+            >
+              <svg class="icon small"><use href="#i-plus" /></svg>
+            </button>
+          }
+        </article>
+      }
+      @if (selectionRect(); as box) {
+        <div
+          class="selection-box"
+          [style.left.px]="box.x"
+          [style.top.px]="box.y"
+          [style.width.px]="box.w"
+          [style.height.px]="box.h"
+        ></div>
+      }
+    </div>
+    @if (docStore.nodes().length === 0 && editor.tool() !== 'create') {
+      <div class="empty-state thinking-empty">
+        <div class="empty-illustration" aria-hidden="true">
+          <div class="illustration-node first">
+            <svg class="icon"><use href="#i-note" /></svg>
+          </div>
+          <span class="illustration-line"></span>
+          <div class="illustration-node second">
+            <svg class="icon"><use href="#i-spark" /></svg>
+          </div>
+          <span class="illustration-line"></span>
+          <div class="illustration-node third">
+            <svg class="icon"><use href="#i-check" /></svg>
+          </div>
+        </div>
+        <span class="eyebrow empty-eyebrow">{{ t('НЕ ТОЛЬКО ЧТО ДУМАТЬ. КАК ДУМАТЬ.') }}</span>
+        <h1>{{ t('Соберите ход мысли.') }}</h1>
+        <p>
+          {{ t('Задайте контекст. Разделите роли. Соедините идеи.') }}<br class="desktop-break" />
+          {{ t('Запустите граф и проследите каждый шаг.') }}
+        </p>
+        <div class="empty-actions">
+          <button class="button primary" (click)="openFirstNode($event)">
+            <svg class="icon"><use href="#i-plus" /></svg>{{ t('Добавить первый узел') }}
+          </button>
+          <button class="button primary" (click)="graphs.requestDiagram('research')">
+            <svg class="icon"><use href="#i-spark" /></svg>{{ t('Исследование → синтез') }}</button
+          ><button class="button secondary" (click)="graphs.openDescribe()">
+            <svg class="icon small"><use href="#i-spark" /></svg>{{ t('Собрать по описанию') }}</button
+          ><button class="button secondary" (click)="graphs.requestDiagram('starter')">
+            {{ t('Попробовать без модели') }}<svg class="icon small"><use href="#i-arrow" /></svg>
+          </button>
+        </div>
+        <div class="empty-shortcuts">
+          <span>{{ t('Двойной клик — новый узел') }}</span
+          ><span>{{ t('ПКМ — действия') }}</span
+          ><span><kbd>F</kbd> {{ t('весь граф') }}</span>
+        </div>
+      </div>
+    }
+  </div>
+  @if (selectionToolbar(); as toolbar) {
+    @if (!editor.editing() && !editor.canvasMenu()) {
+      <div
+        class="selection-toolbar"
+        role="toolbar"
+        [attr.aria-label]="t('Действия с выделением')"
+        [style.left.px]="toolbar.x"
+        [style.top.px]="toolbar.y"
+      >
+        <button
+          [title]="t('Настроить')"
+          [attr.aria-label]="t('Настроить выделение')"
+          (click)="editor.configureSelection()"
+        >
+          <svg class="icon small"><use href="#i-settings" /></svg>
+        </button>
+        @if (editor.selectedNode(); as node) {
+          <button
+            [title]="t('Дублировать (Ctrl D)')"
+            [attr.aria-label]="t('Дублировать выделенный узел')"
+            (click)="editor.duplicate()"
+          >
+            <svg class="icon small"><use href="#i-copy" /></svg>
+          </button>
+          <button
+            [title]="t('Все действия')"
+            [attr.aria-label]="t('Действия с узлом')"
+            (click)="openCanvasContext($event, 'node', node.id)"
+          >
+            <span aria-hidden="true">•••</span>
+          </button>
+          <button
+            [title]="t('Результат шага')"
+            [attr.aria-label]="t('Результат выбранного узла')"
+            (click)="showNodeResult(node.id)"
+          >
+            <svg class="icon small"><use href="#i-note" /></svg>
+          </button>
+        } @else {
+          <button
+            [title]="t('Вставить шаг')"
+            [attr.aria-label]="t('Вставить шаг в связь')"
+            (click)="menuStore.insertStep($event)"
+          >
+            <svg class="icon small"><use href="#i-plus" /></svg>
+          </button>
+        }
+        <button
+          [title]="t('Удалить (Del)')"
+          [attr.aria-label]="t('Удалить выделение')"
+          class="danger"
+          (click)="editor.removeSelected()"
+        >
+          <svg class="icon small"><use href="#i-trash" /></svg>
+        </button>
+      </div>
+    }
+  }
+  <div class="tools" role="toolbar" [attr.aria-label]="t('Инструменты графа')">
+    <button
+      class="tool-button"
+      [class.active]="editor.tool() === 'select'"
+      [attr.aria-label]="t('Выделение')"
+      [title]="t('Выделение (V)')"
+      (click)="editor.setTool('select')"
+    >
+      <svg class="icon"><use href="#i-cursor" /></svg></button
+    ><button
+      class="tool-button"
+      [class.active]="editor.tool() === 'hand'"
+      [attr.aria-label]="t('Перемещение холста')"
+      [title]="t('Перемещение (H)')"
+      (click)="editor.setTool('hand')"
+    >
+      <svg class="icon"><use href="#i-hand" /></svg></button
+    ><span class="tool-divider"></span
+    ><button
+      class="tool-button create-tool"
+      [class.active]="editor.tool() === 'create'"
+      [attr.aria-label]="t('Создать узел')"
+      [title]="t('Создать узел (C)')"
+      (click)="editor.setTool('create')"
+    >
+      <svg class="icon"><use href="#i-plus" /></svg><span>{{ t('Узел') }}</span></button
+    ><button
+      class="tool-button"
+      [class.active]="editor.tool() === 'link'"
+      [attr.aria-label]="t('Связать')"
+      [title]="t('Связать (L)')"
+      (click)="editor.setTool('link')"
+    >
+      <svg class="icon"><use href="#i-link" /></svg></button
+    ><span class="tool-divider"></span
+    ><button
+      class="tool-button"
+      [attr.aria-label]="t('Отменить')"
+      [disabled]="!docStore.canUndo()"
+      (click)="editor.undo()"
+    >
+      <svg class="icon"><use href="#i-undo" /></svg></button
+    ><button
+      class="tool-button"
+      [attr.aria-label]="t('Повторить')"
+      [disabled]="!docStore.canRedo()"
+      (click)="editor.redo()"
+    >
+      <svg class="icon"><use href="#i-redo" /></svg></button
+    ><span class="tool-divider"></span
+    ><button
+      class="tool-button"
+      [attr.aria-label]="t('Выровнять граф')"
+      [title]="t('Выровнять граф')"
+      [disabled]="docStore.nodes().length < 2"
+      (click)="editor.autoLayout()"
+    >
+      <svg class="icon"><use href="#i-flow" /></svg>
+    </button>
+  </div>
+  @if (ui.showValidation() && docStore.issues().length) {
+    <div class="validation-popover" [attr.aria-label]="t('Замечания к графу')">
+      <strong>{{ t('Перед запуском') }}</strong>
+      @for (issue of docStore.issues(); track $index) {
+        <button (click)="issue.nodeId ? editor.selectNode(issue.nodeId, true) : null">
+          {{ issue.message }}
+        </button>
+      }
+    </div>
+  }
+  <div class="canvas-bottom">
+    <span class="tools-hint">{{ hint() }}</span>
+    <div class="zoom-controls">
+      <button
+        class="icon-button"
+        [attr.aria-label]="t('Уменьшить масштаб')"
+        [disabled]="viewport.zoomPercent() <= 25"
+        (click)="viewport.zoomBy(-0.1)"
+      >
+        <svg class="icon"><use href="#i-minus" /></svg></button
+      ><button class="zoom-value" [attr.aria-label]="t('Сбросить масштаб')" (click)="viewport.resetZoom()">
+        {{ viewport.zoomPercent() }}%</button
+      ><button
+        class="icon-button"
+        [attr.aria-label]="t('Увеличить масштаб')"
+        [disabled]="viewport.zoomPercent() >= 200"
+        (click)="viewport.zoomBy(0.1)"
+      >
+        <svg class="icon"><use href="#i-plus" /></svg></button
+      ><span class="tool-divider"></span
+      ><button class="icon-button" [attr.aria-label]="t('Показать весь граф')" (click)="editor.fit()">
+        <svg class="icon"><use href="#i-fit" /></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+<ng-content />
+<footer class="editor-status">
+  <span
+    ><span class="status-dot"></span>{{ docStore.nodes().length }} {{ t('узлов') }} ·
+    {{ docStore.links().length }} {{ t('связей') }}</span
+  ><span
+    ><button
+      [class.enabled]="viewport.snap()"
+      [attr.aria-pressed]="viewport.snap()"
+      (click)="viewport.snap.set(!viewport.snap())"
+    >
+      {{ t('Привязка') }} {{ t(viewport.snap() ? 'вкл.' : 'выкл.') }}</button
+    ><span class="status-separator">·</span
+    ><button (click)="graphs.openRunner()">{{ t('Журнал выполнения') }}</button></span
+  >
+</footer>

@@ -1,0 +1,50 @@
+@if (ui.tab() === 'graphs') {
+  <div class="section-label">
+    {{ t('СОХРАНЕНО В SQLITE') }}<span>{{ runStore.library().length }}</span>
+  </div>
+  @for (saved of runStore.library(); track saved.workflow.id) {
+    <div class="saved-graph-item">
+      <button
+        class="saved-graph"
+        [class.active]="saved.workflow.id === docStore.diagram().id"
+        (click)="graphs.requestSaved(saved)"
+      >
+        <svg class="icon"><use href="#i-flow" /></svg
+        ><span
+          ><strong>{{ saved.workflow.title }}</strong
+          ><small>v{{ saved.revision }} · {{ saved.workflow.nodes.length }} {{ t('узлов') }}</small></span
+        ><svg class="icon small"><use href="#i-chevron" /></svg>
+      </button>
+      <button
+        class="icon-button delete-graph"
+        [attr.aria-label]="t('Удалить граф')"
+        [title]="t('Удалить из библиотеки')"
+        (click)="graphs.deleteSavedGraph(saved.workflow.id)"
+      >
+        <svg class="icon small"><use href="#i-trash" /></svg>
+      </button>
+    </div>
+  } @empty {
+    <p class="panel-empty">
+      {{ t('Сохраните первый граф, чтобы вернуться к нему с любого браузера на этом сервере.') }}
+    </p>
+  }
+} @else if (ui.tab() === 'layers') {
+  <div class="section-label">
+    {{ t('УЗЛЫ ГРАФА') }}<span>{{ docStore.nodes().length }}</span>
+  </div>
+  <div class="layer-list">
+    @for (node of filteredNodes(); track node.id) {
+      <button
+        [class.active]="editor.selectedNode()?.id === node.id"
+        (click)="editor.selectNode(node.id, true)"
+      >
+        <span class="layer-dot" [attr.data-color]="node.color"></span
+        ><span>{{ node.label || t('Без названия') }}</span
+        ><svg class="icon small"><use href="#i-chevron" /></svg>
+      </button>
+    } @empty {
+      <p class="panel-empty">{{ t('Здесь появятся узлы вашего графа.') }}</p>
+    }
+  </div>
+}

@@ -1,0 +1,28 @@
+<div class="dropdown" [attr.aria-label]="t('Формат экспорта')">
+  <span class="eyebrow">{{ t('ЭКСПОРТ ГРАФА') }}</span
+  ><button (click)="exportFile('json')">
+    <span class="file-type">JSON</span
+    ><span
+      ><strong>{{ t('Исходный граф') }}</strong
+      ><small>{{ t('Узлы, инструкции и связи') }}</small></span
+    ></button
+  ><button (click)="exportFile('svg')">
+    <span class="file-type">SVG</span
+    ><span
+      ><strong>{{ t('Изображение') }}</strong
+      ><small>{{ t('Для документов и обсуждения') }}</small></span
+    ></button
+  ><button (click)="exportFile('ts')">
+    <span class="file-type">TS</span
+    ><span
+      ><strong>{{ t('Расширение pi.dev') }}</strong
+      ><small>{{ t('defineExtension(...) для headless') }}</small></span
+    ></button
+  ><button (click)="exportFile('bundle')">
+    <span class="file-type">PKG</span
+    ><span
+      ><strong>{{ t('Пакет харнеса') }}</strong
+      ><small>{{ t('Граф, политики и сжатие') }}</small></span
+    >
+  </button>
+</div>

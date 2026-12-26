@@ -127,50 +127,63 @@ test('worldview session memory and phases survive a server restart', { timeout: 
   await runtime.close();
 });
 
-test(
-  'worldview sliding compaction drops old history without a model summary',
-  { timeout: 60000 },
-  async (t) => {
-    await mkdir('.weltsicht/tests', { recursive: true });
-    const root = resolve('.weltsicht/tests/wv-sliding-' + crypto.randomUUID());
-    await mkdir(root, { recursive: true });
-    t.after(() => rm(root, { recursive: true, force: true }).catch(() => undefined));
-    const database = resolve(root, 'runtime.sqlite');
-    const faux = fauxProvider({ provider: 'openai', models: [{ id: 'gpt-6-sol' }], tokensPerSecond: 100000 });
-    const runtime = await open(database, faux);
-    try {
-      const template = worldviewTemplate('thinking-companion', 'ru');
-      const saved = runtime.worldviews.create({
-        worldview: { ...template, compaction: { ...template.compaction, strategy: 'sliding' } },
+for (const locale of ['ru', 'en'] as const)
+  test(
+    `worldview sliding compaction drops old history without a model summary (${locale})`,
+    { timeout: 60000 },
+    async (t) => {
+      await mkdir('.weltsicht/tests', { recursive: true });
+      const root = resolve('.weltsicht/tests/wv-sliding-' + crypto.randomUUID());
+      await mkdir(root, { recursive: true });
+      t.after(() => rm(root, { recursive: true, force: true }).catch(() => undefined));
+      const database = resolve(root, 'runtime.sqlite');
+      const faux = fauxProvider({
+        provider: 'openai',
+        models: [{ id: 'gpt-6-sol' }],
+        tokensPerSecond: 100000,
       });
-      const session = (await runtime.sessions.create({
-        worldviewId: saved.worldview.metadata.id,
-      })) as SessionState;
-      const state = await runtime.worldviewSessionState(session.id);
-      assert.equal(state?.compactionStrategy, 'sliding');
-      faux.setResponses(
-        Array.from({ length: 12 }, () => fauxAssistantMessage('Ответ модели. ' + 'подробности '.repeat(40))),
-      );
-      for (let i = 0; i < 6; i++) {
-        await runtime.sessions.submitMessage(session.id, {
-          content: 'Сообщение ' + i + ' ' + 'текст '.repeat(60),
+      const runtime = await open(database, faux);
+      try {
+        const template = worldviewTemplate('thinking-companion', locale);
+        const saved = runtime.worldviews.create({
+          worldview: { ...template, compaction: { ...template.compaction, strategy: 'sliding' } },
         });
-        await waitFor(
-          async () =>
-            (await runtime.sessions.context(session.id)).entries.filter((e) => e.role === 'assistant').length,
-          (count) => count >= i + 2,
+        const session = (await runtime.sessions.create({
+          worldviewId: saved.worldview.metadata.id,
+        })) as SessionState;
+        const state = await runtime.worldviewSessionState(session.id);
+        assert.equal(state?.compactionStrategy, 'sliding');
+        faux.setResponses(
+          Array.from({ length: 12 }, () =>
+            fauxAssistantMessage('Ответ модели. ' + 'подробности '.repeat(40)),
+          ),
         );
+        for (let i = 0; i < 6; i++) {
+          await runtime.sessions.submitMessage(session.id, {
+            content: 'Сообщение ' + i + ' ' + 'текст '.repeat(60),
+          });
+          await waitFor(
+            async () =>
+              (await runtime.sessions.context(session.id)).entries.filter((e) => e.role === 'assistant')
+                .length,
+            (count) => count >= i + 2,
+          );
+        }
+        const compacted = await runtime.sessions.compact(session.id, {});
+        const compactionEntries = compacted.context.entries.filter((entry) => entry.role === 'compaction');
+        assert.ok(compactionEntries.length >= 1, 'compaction happened');
+        assert.ok(
+          compactionEntries.some((entry) =>
+            entry.text.includes(locale === 'en' ? 'without a summary' : 'без сводки'),
+          ),
+          'sliding leaves the marker',
+        );
+        assert.ok(
+          !compactionEntries.some((entry) => entry.text.includes('Ответ модели')),
+          'no model summary',
+        );
+      } finally {
+        await runtime.close();
       }
-      const compacted = await runtime.sessions.compact(session.id, {});
-      const compactionEntries = compacted.context.entries.filter((entry) => entry.role === 'compaction');
-      assert.ok(compactionEntries.length >= 1, 'compaction happened');
-      assert.ok(
-        compactionEntries.some((entry) => entry.text.includes('без сводки')),
-        'sliding leaves the marker',
-      );
-      assert.ok(!compactionEntries.some((entry) => entry.text.includes('Ответ модели')), 'no model summary');
-    } finally {
-      await runtime.close();
-    }
-  },
-);
+    },
+  );

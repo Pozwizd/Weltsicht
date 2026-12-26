@@ -1,0 +1,370 @@
+<app-fragment-form />
+@if (editor.selectedNodes().length > 1) {
+  <div class="selection-heading">
+    <strong>{{ t('Выбрано узлов:') }} {{ editor.selectedNodes().length }}</strong>
+  </div>
+  <p class="config-hint">
+    {{
+      t(
+        'Перемещайте, копируйте или удаляйте фрагмент целиком. Внутренние связи сохраняются. Shift + клик меняет выделение.'
+      )
+    }}
+  </p>
+  <button class="action-row" (click)="editor.duplicate()">
+    {{ t('Дублировать фрагмент') }}<kbd>Ctrl D</kbd></button
+  ><button class="action-row danger" (click)="editor.removeSelected()">
+    {{ t('Удалить выделение') }}<kbd>Del</kbd>
+  </button>
+} @else if (editor.selectedNode(); as node) {
+  <div class="selection-heading">
+    <span class="selection-icon" [attr.data-color]="node.color"
+      ><svg class="icon"><use [attr.href]="'#i-' + editor.definition(node.type).icon" /></svg
+    ></span>
+    <div>
+      <strong>{{ editor.definition(node.type).name }}</strong
+      ><small>{{ editor.definition(node.type).description }}</small>
+    </div>
+  </div>
+  <label class="field"
+    >{{ t('Название')
+    }}<input
+      appInspectorFocus="name"
+      [attr.aria-label]="t('Название узла')"
+      maxlength="120"
+      [value]="node.label"
+      (change)="editor.updateNode({ label: textValue($event) })"
+  /></label>
+  <label class="field"
+    >{{ t('Тип узла')
+    }}<select [attr.aria-label]="t('Тип узла')" (change)="changeKind($event)">
+      @for (item of editor.shapes(); track item.type) {
+        <option [value]="item.type" [selected]="node.type === item.type">{{ item.name }}</option>
+      }
+    </select></label
+  >
+  <div class="node-config inspector-section">
+    <h2>{{ t('Параметры исполнения') }}</h2>
+    @for (field of editor.definition(node.type).fields; track field.key) {
+      <label class="field"
+        >{{ field.name }}
+        @if (field.key === 'provider') {
+          <select
+            [attr.aria-label]="field.label"
+            [value]="node.config.provider"
+            (change)="setProvider($event)"
+          >
+            @for (option of providerOptions(); track option.value) {
+              <option [value]="option.value" [selected]="node.config.provider === option.value">
+                {{ option.label }}
+              </option>
+            }
+          </select>
+        } @else if (field.editor === 'select') {
+          <select
+            [attr.aria-label]="field.label"
+            [value]="node.config[field.key]"
+            (change)="setConfig(field.key, $event)"
+          >
+            @for (option of field.options ?? []; track option.value) {
+              <option [value]="option.value" [selected]="node.config[field.key] === option.value">
+                {{ option.label }}
+              </option>
+            }
+          </select>
+        } @else if (field.editor === 'number') {
+          <input
+            type="number"
+            [attr.aria-label]="field.label"
+            [min]="field.min ?? 0"
+            [max]="field.max ?? 86400"
+            [value]="node.config[field.key]"
+            (change)="setConfig(field.key, $event)"
+          />
+        } @else if (field.editor === 'textarea') {
+          <textarea
+            [attr.aria-label]="field.label"
+            rows="5"
+            [attr.maxlength]="field.max ?? 20000"
+            [value]="node.config[field.key]"
+            (input)="editConfig(field.key, $event)"
+            (blur)="docStore.finishConfigEdit()"
+          ></textarea>
+        } @else {
+          <input
+            [attr.aria-label]="field.label"
+            [attr.maxlength]="field.max ?? 20000"
+            [value]="node.config[field.key]"
+            (input)="editConfig(field.key, $event)"
+            (blur)="docStore.finishConfigEdit()"
+          />
+        }
+      </label>
+      @if (field.key === 'model' && selectedProviderModels().length) {
+        <label class="field catalog-model-field"
+          >{{ t('Модель из каталога') }} ({{ selectedProviderModels().length }})
+          <select
+            [attr.aria-label]="t('Выбрать модель из каталога')"
+            [value]="hasSelectedCatalogModel() ? node.config.model : ''"
+            (change)="selectCatalogModel($event)"
+          >
+            @if (!hasSelectedCatalogModel()) {
+              <option value="" selected>
+                — {{ t('Выберите модель') }} ({{ selectedProviderModels().length }}) —
+              </option>
+            }
+            @for (item of selectedProviderModels(); track item.id) {
+              <option [value]="item.id" [selected]="node.config.model === item.id">
+                {{ item.name || item.id
+                }}{{ item.contextWindow ? ' · ' + formatContextWindow(item.contextWindow) : ''
+                }}{{ item.available ? ' ✓' : '' }}
+              </option>
+            }
+          </select>
+        </label>
+      }
+    }
+    <p class="config-hint">{{ editor.definition(node.type).hint }}</p>
+    <div class="node-port-summary">
+      <span>{{ t('Входы') }}</span>
+      @for (port of editor.definition(node.type).inputs; track port.id) {
+        <strong>{{ port.name }} · {{ t(port.multiple ? 'несколько ветвей' : 'одна ветвь') }}</strong>
+      } @empty {
+        <strong>{{
+          t(
+            isMemoryNode(node.type)
+              ? 'Модуль памяти (без входящих шагов)'
+              : isCompactionNode(node.type)
+                ? 'Модуль сжатия (без входящих шагов)'
+                : 'Начало графа'
+          )
+        }}</strong>
+      }
+      <span>{{ t('Выходы') }}</span>
+      @for (port of editor.definition(node.type).outputs; track port.id) {
+        <strong
+          >{{ port.name }} ·
+          {{
+            t(
+              port.dataType === 'bundle'
+                ? 'набор результатов'
+                : port.dataType === 'memory'
+                  ? 'память к AI-узлу'
+                  : port.dataType === 'compaction'
+                    ? 'политика сжатия к AI-узлу'
+                    : 'текст'
+            )
+          }}</strong
+        >
+      } @empty {
+        <strong>{{ t('Завершение ветки') }}</strong>
+      }
+    </div>
+    @if (isMemoryNode(node.type)) {
+      @let memBackend = node.config.memoryBackend;
+      @let memConnId = resolveMemoryConnectionId(node);
+      <div class="node-auth-card memory-conn-card">
+        @if (!requiresMemoryConnection(memBackend)) {
+          <span>{{ t('Локальный режим (.md / SQLite) · внешнее подключение не требуется') }}</span>
+        } @else {
+          @let ready = memory.isMemoryConnectionReady(memConnId, memBackend);
+          <span>{{
+            ready
+              ? t('Подключение') + ' ' + memConnId + ' ' + t('активно') + ' ✓'
+              : t('Требуется подключение:') + ' ' + memConnId
+          }}</span>
+          <button type="button" (click)="memory.openMemoryConnections(memConnId, memBackend)">
+            {{ t(ready ? 'Настроить' : 'Подключить') }}<svg class="icon small"><use href="#i-arrow" /></svg>
+          </button>
+        }
+      </div>
+    }
+    @if (node.type === 'agent') {
+      @if (selectedAgentMemoryLinks().length) {
+        <div class="agent-memory-summary">
+          <div class="agent-memory-head">
+            <span class="field-caption">{{ t('Память узла') }}</span>
+            <span
+              class="push-budget-pill"
+              [class.warn]="
+                selectedAgentPushBudget() > warnMemoryPushTokens &&
+                selectedAgentPushBudget() <= maxMemoryPushTokens
+              "
+              [class.err]="selectedAgentPushBudget() > maxMemoryPushTokens"
+            >
+              Push: {{ selectedAgentPushBudget() }} / {{ maxMemoryPushTokens }} {{ t('ток.') }}
+            </span>
+          </div>
+          @for (binding of selectedAgentMemoryLinks(); track binding.link.id) {
+            <button
+              type="button"
+              class="agent-memory-row"
+              (click)="editor.selectLink($event, binding.link.id)"
+            >
+              <strong>{{ binding.source.label }}</strong>
+              <small>{{ binding.link.label || t('без слотов') }}</small>
+            </button>
+          }
+        </div>
+      }
+      <div class="agent-compaction-summary" [attr.aria-label]="t('Сжатие контекста узла')">
+        <div class="agent-memory-head">
+          <span class="field-caption">{{ t('Сжатие контекста узла') }}</span>
+          @if (selectedAgentCompactionLink(); as comp) {
+            <span class="compaction-pill">
+              {{ comp.source.config.compactionStrategy }} ·
+              {{ comp.source.config.compactionReserveTokens }}
+            </span>
+          } @else {
+            <span class="compaction-pill off">{{ t('по умолчанию') }}</span>
+          }
+        </div>
+        @if (selectedAgentCompactionLink(); as comp) {
+          <button
+            type="button"
+            class="agent-memory-row compaction-row"
+            (click)="editor.selectNode(comp.source.id)"
+          >
+            <strong>{{ comp.source.label }}</strong>
+            <small>{{
+              t(comp.source.config.compactionFlushToMemory === 'off' ? 'без flush' : 'flush в память')
+            }}</small>
+          </button>
+        } @else {
+          <div class="agent-compaction-quick">
+            <button type="button" (click)="editor.attachBuiltInCompactionToSelected('compaction_sliding')">
+              {{ t('+ Окно') }}
+            </button>
+            <button type="button" (click)="editor.attachBuiltInCompactionToSelected('compaction_structured')">
+              {{ t('+ Секции') }}
+            </button>
+            <button type="button" (click)="editor.attachBuiltInCompactionToSelected('compaction_llm')">
+              + LLM
+            </button>
+            <button type="button" (click)="memory.openCustomBuilder('compaction')">
+              {{ t('+ Свой тип') }}
+            </button>
+          </div>
+        }
+      </div>
+      @if (nodeSelectableTools().length) {
+        <div class="node-tools">
+          <span class="field-caption">{{ t('Инструменты узла') }}</span>
+          @for (tool of nodeSelectableTools(); track tool.name) {
+            <label class="tool-option">
+              <input
+                type="checkbox"
+                [checked]="node.config.tools.includes(tool.name)"
+                (change)="toggleNodeTool(tool.name)"
+              />
+              <span>
+                <strong
+                  >{{ tool.name }}
+                  @if (tool.source === 'mcp') {
+                    <span class="tool-badge">MCP</span>
+                  } @else if (tool.source === 'workflow') {
+                    <span class="tool-badge">AGENT</span>
+                  } @else if (tool.source === 'extension') {
+                    <span class="tool-badge">EXT</span>
+                  } @else if (tool.source === 'coding') {
+                    <span class="tool-badge">CODE</span>
+                  }
+                </strong>
+                <small>{{ tool.description }}</small>
+              </span>
+            </label>
+          }
+          @if (node.config.tools.includes('knowledge_read') || node.config.tools.includes('knowledge_list')) {
+            <p class="config-hint">
+              {{ t('Документов в базе знаний:') }} {{ runStore.knowledgeDocs().length }}.
+              {{ t('Управляйте ими во вкладке «Мои приёмы».') }}
+            </p>
+          }
+        </div>
+      }
+      @if (node.config.provider === 'openai') {
+        <div class="node-auth-card">
+          <span>{{
+            t(
+              runStore.openaiMethod() === 'chatgpt'
+                ? 'Через подписку ChatGPT'
+                : runStore.openaiMethod() === 'api_key'
+                  ? 'Через API-ключ · отдельная оплата'
+                  : 'OpenAI не подключён'
+            )
+          }}</span
+          ><button (click)="openAuth.emit()">
+            {{ t(runStore.openaiMethod() === 'chatgpt' ? 'Управление подключением' : 'Войти через ChatGPT')
+            }}<svg class="icon small"><use href="#i-arrow" /></svg>
+          </button>
+        </div>
+      } @else if (selectedProviderInfo(); as info) {
+        <div class="node-auth-card">
+          <span>{{
+            info.configured
+              ? info.name +
+                ' · ' +
+                t(info.method === 'oauth' ? 'подписка OAuth' : 'API-ключ') +
+                ' (' +
+                availableModelCount() +
+                ' ' +
+                t('мод.)')
+              : info.name + ' ' + t('не подключён')
+          }}</span
+          ><button (click)="connections.openProvidersAuth(info.id)">
+            {{ t(info.configured ? 'Управление подключением' : 'Подключить провайдера')
+            }}<svg class="icon small"><use href="#i-arrow" /></svg>
+          </button>
+        </div>
+      } @else {
+        <div class="node-auth-card">
+          <span>{{ t('Провайдер') }} {{ node.config.provider }}</span
+          ><button (click)="connections.openProvidersAuth(node.config.provider)">
+            {{ t('Открыть настройки') }}<svg class="icon small"><use href="#i-arrow" /></svg>
+          </button>
+        </div>
+      }
+    }
+    @if (editor.definition(node.type).fields.length) {
+      <div class="variable-reference">
+        <span>{{ t('Переменные шаблонов') }}</span
+        ><code>{{ '{{input}}' }}</code><small>{{ t('исходная задача') }}</small
+        ><code>{{ '{{previous}}' }}</code><small>{{ t('вход / собранные результаты') }}</small
+        ><code>{{ '{{context}}' }}</code><small>{{ t('накопленный контекст') }}</small>
+      </div>
+    }
+  </div>
+  <details class="appearance-details">
+    <summary>{{ t('Оформление и описание') }}</summary>
+    <label class="field"
+      >{{ t('Описание')
+      }}<textarea
+        [attr.aria-label]="t('Описание узла')"
+        rows="2"
+        maxlength="1000"
+        [value]="node.description"
+        (change)="editor.updateNode({ description: textValue($event) })"
+      ></textarea>
+    </label>
+    <div class="color-swatches">
+      @for (color of colors(); track color.id) {
+        <button
+          [style.--swatch]="color.hex"
+          [class.active]="node.color === color.id"
+          [attr.aria-label]="color.name"
+          (click)="setColor(color.id)"
+        >
+          @if (node.color === color.id) {
+            <svg class="icon small"><use href="#i-check" /></svg>
+          }
+        </button>
+      }
+    </div>
+  </details>
+  <div class="inspector-section selection-actions">
+    <button class="action-row" (click)="editor.duplicate()">
+      <svg class="icon"><use href="#i-copy" /></svg>{{ t('Дублировать') }}<kbd>Ctrl D</kbd></button
+    ><button class="action-row danger" (click)="editor.removeSelected()">
+      <svg class="icon"><use href="#i-trash" /></svg>{{ t('Удалить узел') }}<kbd>Del</kbd>
+    </button>
+  </div>
+}

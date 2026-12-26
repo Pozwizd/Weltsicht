@@ -1,0 +1,110 @@
+@if (editor.selectedLink(); as link) {
+  <div class="selection-heading">
+    <span class="selection-icon"
+      ><svg class="icon"><use href="#i-link" /></svg
+    ></span>
+    <div>
+      <strong>{{
+        t(
+          link.targetPort === 'memory'
+            ? 'Привязка памяти к циклу'
+            : link.targetPort === 'compaction'
+              ? 'Привязка сжатия контекста'
+              : 'Связь шагов'
+        )
+      }}</strong
+      ><small>{{
+        t(
+          link.targetPort === 'memory'
+            ? 'Точки врезки модуля памяти в AI-узел'
+            : link.targetPort === 'compaction'
+              ? 'Политика автоматического сжатия контекста AI-узла'
+              : 'Передача результата следующему узлу'
+        )
+      }}</small>
+    </div>
+  </div>
+  <label class="field"
+    >{{ t('Подпись')
+    }}<input
+      #linkLabel
+      appInspectorFocus="name"
+      [attr.aria-label]="t('Подпись связи')"
+      maxlength="120"
+      [value]="link.label"
+      (change)="updateLink({ label: linkLabel.value })"
+  /></label>
+  <p class="config-hint">{{ linkPortNames(link) }}</p>
+  @if (link.targetPort === 'compaction' && selectedCompactionLinkSource(); as compSource) {
+    <div class="inspector-section compaction-link-panel">
+      <h2>{{ t('Параметры сжатия') }}</h2>
+      <p class="config-hint">
+        {{ t('Стратегия:') }} <strong>{{ compSource.config.compactionStrategy }}</strong
+        ><br />Reserve: {{ compSource.config.compactionReserveTokens }} · KeepRecent:
+        {{ compSource.config.compactionKeepRecentTokens }} · Flush:
+        {{ t(compSource.config.compactionFlushToMemory === 'off' ? 'выкл' : 'вкл') }}
+      </p>
+      <button type="button" class="show-skipped" (click)="editor.selectNode(compSource.id)">
+        {{ t('Открыть модуль') }} «{{ compSource.label }}»
+      </button>
+    </div>
+  }
+  @if (link.targetPort === 'memory') {
+    <div class="inspector-section memory-slots-panel" [attr.aria-label]="t('Слоты жизненного цикла памяти')">
+      <h2>{{ t('Слоты врезки в цикл') }}</h2>
+      <div class="memory-slots-list">
+        @for (slot of memorySlotsCatalog(); track slot.id) {
+          <label class="tool-option">
+            <input
+              #slotEnabled
+              type="checkbox"
+              [attr.aria-label]="t('Слот памяти') + ' ' + slot.id"
+              [checked]="selectedMemoryLinkSlots().includes(slot.id)"
+              (change)="toggleMemorySlot(slot.id, slotEnabled.checked)"
+            />
+            <span>{{ slot.label }}</span>
+          </label>
+        }
+      </div>
+    </div>
+  }
+  @if (link.loop) {
+    <p class="config-hint">
+      {{ t('Обратная связь цикла · лимит итераций настраивается в узле решения/подтверждения.') }}
+    </p>
+  }
+  @if (sourceIsCondition()) {
+    <label class="field"
+      >{{ t('Выход решения')
+      }}<select #branch [attr.aria-label]="t('Ветка связи')" (change)="changeOutput(branch.value)">
+        <option value="default" [selected]="link.output === 'default'">
+          {{ t('Выберите ветку') }}
+        </option>
+        <option value="true" [selected]="link.output === 'true'">{{ t('Да') }}</option>
+        <option value="false" [selected]="link.output === 'false'">{{ t('Нет') }}</option>
+      </select></label
+    >
+  }
+  <div class="inspector-section">
+    <h2>{{ t('Линия') }}</h2>
+    <div class="segmented-control">
+      <button [class.active]="link.style === 'curve'" (click)="updateLink({ style: 'curve' })">
+        {{ t('Плавная') }}</button
+      ><button [class.active]="link.style === 'straight'" (click)="updateLink({ style: 'straight' })">
+        {{ t('Прямая') }}
+      </button>
+    </div>
+    <button
+      class="toggle-row"
+      [attr.aria-pressed]="link.dashed"
+      (click)="updateLink({ dashed: !link.dashed })"
+    >
+      {{ t('Пунктирная линия') }}<span class="toggle" [class.on]="link.dashed"></span>
+    </button>
+  </div>
+  <div class="inspector-section">
+    <button class="action-row danger" (click)="editor.removeSelected()">
+      <svg class="icon"><use href="#i-trash" /></svg>{{ t('Удалить связь') }}<kbd>Del</kbd>
+    </button>
+  </div>
+}

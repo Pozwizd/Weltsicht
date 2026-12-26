@@ -1,0 +1,17 @@
+<div class="section-label">
+  {{ t('ГОТОВЫЕ СТРУКТУРЫ') }}<span>{{ templates().length.toString().padStart(2, '0') }}</span>
+</div>
+@for (tpl of templates(); track tpl.id) {
+  <button class="template-card" (click)="graphs.requestDiagram(tpl.id)">
+    @if (tpl.art) {
+      <span class="template-art" [class]="tpl.art"><i></i><b></b><i></i><b></b><i></i></span
+      ><strong>{{ tpl.title }}</strong
+      ><small>{{ tpl.subtitle }}</small
+      ><span class="template-tag">{{ tpl.tag }}</span>
+    } @else {
+      <span class="template-tag">{{ tpl.tag }}</span
+      ><strong>{{ tpl.title }}</strong
+      ><small>{{ tpl.subtitle }}</small>
+    }
+  </button>
+}

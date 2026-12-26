@@ -1,0 +1,95 @@
+@if (ui.tab() === 'patterns') {
+  <div class="section-label">
+    {{ t('БИБЛИОТЕКА ПРИЁМОВ') }}<span>{{ runStore.fragments().length }}</span>
+  </div>
+  @for (fragment of runStore.fragments(); track fragment.id) {
+    <article class="fragment-card">
+      <button (click)="editor.insertFragment(fragment)">
+        <strong>{{ fragment.title }}</strong
+        ><small
+          >{{ fragment.nodes.length }} {{ t('узлов') }} · {{ fragment.inputs.length }} {{ t('входов') }} ·
+          {{ fragment.outputs.length }} {{ t('выходов') }}</small
+        ><span>{{ t('Добавить на холст →') }}</span></button
+      ><button
+        class="icon-button"
+        [attr.aria-label]="t('Удалить приём:') + ' ' + fragment.title"
+        (click)="deleteFragment(fragment.id)"
+      >
+        <svg class="icon small"><use href="#i-trash" /></svg>
+      </button>
+    </article>
+  } @empty {
+    <p class="panel-empty">
+      {{
+        t('Выделите несколько узлов рамкой или Shift + клик и сохраните их как собственный приём мышления.')
+      }}
+    </p>
+  }
+  <div class="knowledge-section">
+    <div class="section-label">
+      {{ t('БАЗА ЗНАНИЙ') }}<span>{{ runStore.knowledgeDocs().length }}</span>
+    </div>
+    <div class="knowledge-actions">
+      <button type="button" class="button secondary" (click)="knowledgeFormOpen.set(!knowledgeFormOpen())">
+        <svg class="icon small"><use href="#i-plus" /></svg>
+        {{ t(knowledgeFormOpen() ? 'Скрыть форму' : 'Добавить документ') }}
+      </button>
+      <label class="button secondary knowledge-upload">
+        <svg class="icon small"><use href="#i-import" /></svg>{{ t('Файл') }}
+        <input type="file" accept=".md,.txt,.json,.csv" hidden (change)="uploadKnowledgeFile($event)" />
+      </label>
+    </div>
+    @if (knowledgeFormOpen()) {
+      <div class="knowledge-form">
+        <input
+          #documentName
+          [attr.aria-label]="t('Имя документа базы знаний')"
+          placeholder="policy.md"
+          maxlength="84"
+          [value]="knowledgeName()"
+          (input)="knowledgeName.set(documentName.value)"
+        />
+        <textarea
+          #documentContent
+          [attr.aria-label]="t('Содержимое документа базы знаний')"
+          rows="4"
+          [placeholder]="t('Текст правил, справочника или контекста…')"
+          [value]="knowledgeContent()"
+          (input)="knowledgeContent.set(documentContent.value)"
+        ></textarea>
+        <button
+          type="button"
+          class="button primary"
+          [disabled]="knowledgeBusy() || !knowledgeName().trim() || !knowledgeContent().trim()"
+          (click)="saveKnowledge()"
+        >
+          {{ t(knowledgeBusy() ? 'Сохраняю…' : 'Сохранить документ') }}
+        </button>
+      </div>
+    }
+    @for (doc of runStore.knowledgeDocs(); track doc.name) {
+      <div class="knowledge-card">
+        <span
+          ><strong>{{ doc.name }}</strong
+          ><small>{{ doc.size }} {{ t('байт') }}</small></span
+        >
+        <button
+          type="button"
+          class="icon-button"
+          [attr.aria-label]="t('Удалить документ:') + ' ' + doc.name"
+          (click)="deleteKnowledge(doc.name)"
+        >
+          <svg class="icon small"><use href="#i-trash" /></svg>
+        </button>
+      </div>
+    } @empty {
+      <p class="panel-empty">
+        {{
+          t(
+            'Добавьте `.md`, `.txt`, `.json` или `.csv`, чтобы AI-узлы могли читать их через инструмент `knowledge_read`.'
+          )
+        }}
+      </p>
+    }
+  </div>
+}
